@@ -177,7 +177,7 @@ class ObjectSource : public Source {
     task.req.key = owned_.Claim(std::to_string(index));
     task.transfer = method_ == "PUT" ? Transfer::kUpload : Transfer::kDownload;
     task.len = settings_.object_size;
-    task.file = index;
+    task.item = index;
     task.attempts = 20;  // enough to get through all the faults
     if (method_ == "PUT") {
       std::memcpy(buffer, Contents(index), task.len);
@@ -189,7 +189,7 @@ class ObjectSource : public Source {
     ++accepted_;
     sabotage_.Accepted(buffer);
     if (method_ == "GET" &&
-        std::memcmp(buffer, Contents(task.file), task.len) != 0) {
+        std::memcmp(buffer, Contents(task.item), task.len) != 0) {
       ++wrong_;
     }
     return FinishAction::kComplete;

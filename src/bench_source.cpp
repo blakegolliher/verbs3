@@ -83,7 +83,7 @@ bool BenchSource::next(Task& t, char* buf)
     t.req.key = key(object);
     t.transfer = put_ ? Transfer::kUpload : Transfer::kDownload;
     t.len = size_;
-    t.file = object;
+    t.item = object;
     mark(buf, size_, put_ ? markOf(object) : ~markOf(object));
     return true;
 }
@@ -96,7 +96,7 @@ FinishAction BenchSource::finish(Task& t, const S3Response& r, char* buf)
     uint64_t first, last;
     memcpy(&first, buf, sizeof first);
     memcpy(&last, buf + size_ - sizeof last, sizeof last);
-    if(first != markOf(t.file) || last != markOf(t.file))
+    if(first != markOf(t.item) || last != markOf(t.item))
         throw Error(t.req.method + " s3://" + url_.bucket + "/" + t.req.key + (put_ ?
             ": the data in the buffer changed during the upload" : " reported success, but delivered the wrong data"));
     SlotCounts& slot = slots_[t.slot];

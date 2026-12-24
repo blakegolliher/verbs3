@@ -42,13 +42,13 @@ class Bench {
     if (!source.next(tasks_[slot], buffers_[slot].data())) {
       return -1;
     }
-    return static_cast<int>(tasks_[slot].file);
+    return static_cast<int>(tasks_[slot].item);
   }
   void End(size_t slot = 0, double latency = 0.001) {
     if (tasks_[slot].req.method == "GET") {
       // What the server would deliver is what was uploaded.
       BenchSource::mark(buffers_[slot].data(), kSize,
-                        source.markOf(tasks_[slot].file));
+                        source.markOf(tasks_[slot].item));
     }
     S3Response response;
     response.status = 200;

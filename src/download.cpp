@@ -17,7 +17,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Downloads one object, part by part, into a temporary file that gets the final name at the end.
+// Downloads one object, part by part, into a temporary file. finish() refuses parts of another version. The drain() that
+// ends last, when toWrite_ gets 0, gives the file its final name, and only that makes the download a success. Without it,
+// the destructor removes the file.
 class DownloadSource : public Source {
 public:
     DownloadSource(const S3Url& from, const ObjectInfo& object, const fs::path& path, uint64_t partSize) :
@@ -35,7 +37,7 @@ public:
     ~DownloadSource() override
     {
         close(fd_);
-        if(filesDone == 0)
+        if(!complete())
             unlink(tmp_.c_str());
     }
 
@@ -87,12 +89,11 @@ public:
             return;
         if(ftruncate(fd_, off_t(object_.size)) || fsync(fd_) || rename(tmp_.c_str(), path_.c_str()))
             throwSystemError(errno, "cannot finish " + path_.string());
-        filesDone = 1;
+        published_ = true;
     }
 
-    bool complete() const override { return filesDone == 1; }
-
-    std::atomic<size_t> filesDone{0};
+    size_t filesDone() const override { return published_ ? 1 : 0; }
+    bool complete() const override { return published_; }
 
 private:
     ObjectRange rangeOf(const Task& t) const { return {t.offset, t.len, object_.size, object_.etag}; }
@@ -105,7 +106,8 @@ private:
     const uint32_t parts_;
     int fd_ = -1;
     std::atomic<uint64_t> next_{0};
-    std::atomic<uint32_t> toWrite_;
+    std::atomic<uint32_t> toWrite_;      // parts
+    std::atomic<bool> published_{false}; // the file has its final name
 };
 
 } // namespace
@@ -131,7 +133,7 @@ int downloadOne(const Options& opt, const S3Url& from, const std::string& path)
     printSetup(opt, s, engine, now() - t0);
 
     DownloadSource source(from, *object, to, part);
-    const Progress progress{"Downloading", object->size, 1, &source.filesDone};
+    const Progress progress{"Downloading", object->size, 1};
     const RunStats st = runTransfer(opt, s, engine, source, &progress);
     printResult("Downloaded", st, opt.transport, 1);
     return 0;

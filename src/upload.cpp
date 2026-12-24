@@ -25,7 +25,14 @@ namespace {
 
 constexpr double ABORT_SECONDS = 60; // for cleaning up after a failed upload
 
-// A file while it is being uploaded. It exists from the first part until the object is complete.
+// A file while it is being uploaded. Several slots work on it at the same time, and its parts can end in any order:
+// - next() creates it together with its first part.
+// - The first fill() opens the file and, if there are several parts, starts the multipart upload.
+// - The fill() that ends last, when toRead gets 0, makes sure that the file didn't change, and closes it.
+// - Every finish() stores the ETag of its own part.
+// - The finish() that comes last, when toFinish gets 0, knows that all parts are stored. If there are several, its
+//   drain() completes the multipart upload.
+// - fileDone() counts the file as uploaded and destroys this. What still exists after an error has to be aborted.
 struct FileUpload {
     FileUpload(const LocalFile& f, const std::string& filePath, const std::string& objectKey, uint32_t partCount) :
         file(f), path(filePath), key(objectKey), parts(partCount), toRead(partCount), toFinish(partCount) {}
@@ -67,7 +74,7 @@ public:
         const uint32_t parts = partCount(file.state.size, partSize_);
         if(nextPart_ == 0)
             uploads_[current_] = std::make_unique<FileUpload>(file, set_.path(file), to_.key + file.name, parts);
-        t.file = current_;
+        t.item = current_;
         t.part = nextPart_++;
         t.offset = t.part * partSize_;
         t.len = std::min(partSize_, file.state.size - t.offset);
@@ -86,7 +93,7 @@ public:
 
     void fill(Task& t, char* buf, S3Conn& control) override
     {
-        FileUpload& f = *uploads_[t.file];
+        FileUpload& f = *uploads_[t.item];
         {
             const std::lock_guard lock(f.mutex);
             if(f.fd < 0)
@@ -121,7 +128,7 @@ public:
 
     FinishAction finish(Task& t, const S3Response& r, char*) override
     {
-        FileUpload& f = *uploads_[t.file];
+        FileUpload& f = *uploads_[t.item];
         if(f.parts > 1) {
             f.etags[t.part] = r.header("etag");
             if(f.etags[t.part].empty())
@@ -132,13 +139,13 @@ public:
             return FinishAction::kComplete;
         if(f.parts > 1)
             return FinishAction::kDrain; // which completes the multipart upload
-        fileDone(t.file);
+        fileDone(t.item);
         return FinishAction::kComplete;
     }
 
     void drain(Task& t, char*, S3Conn& control) override
     {
-        FileUpload& f = *uploads_[t.file];
+        FileUpload& f = *uploads_[t.item];
         try {
             completeUpload(control, to_.bucket, f.key, f.uploadId, f.etags);
         }
@@ -146,10 +153,11 @@ public:
             f.outcomeUnknown = true;
             throw;
         }
-        fileDone(t.file);
+        fileDone(t.item);
     }
 
-    bool complete() const override { return filesDone == set_.files.size(); }
+    size_t filesDone() const override { return filesDone_; }
+    bool complete() const override { return filesDone_ == set_.files.size(); }
 
     // After an error or Ctrl-C. Doesn't throw, so that this error stays the one that the user sees at the end.
     void abortUnfinished(const S3Config& s3) noexcept
@@ -162,13 +170,11 @@ public:
         }
     }
 
-    std::atomic<size_t> filesDone{0};
-
 private:
     void fileDone(size_t file)
     {
         uploads_[file].reset(); // this was the last part, so nobody else uses it
-        filesDone++;
+        filesDone_++;
     }
 
     void tryToAbortUnfinished(const S3Config& s3)
@@ -202,6 +208,7 @@ private:
     size_t current_ = 0;     // the file that next() hands out
     uint32_t nextPart_ = 0;  // and its part
     std::vector<std::unique_ptr<FileUpload>> uploads_; // by file, null before and after its upload
+    std::atomic<size_t> filesDone_{0};
 };
 
 RunStats upload(const Options& opt, const Session& s, const FileSet& set, const S3Url& to)
@@ -219,7 +226,7 @@ RunStats upload(const Options& opt, const Session& s, const FileSet& set, const 
 
     UploadSource source(set, to, part);
     try {
-        const Progress progress{"Uploading", t.bytes, set.files.size(), &source.filesDone};
+        const Progress progress{"Uploading", t.bytes, set.files.size()};
         return runTransfer(opt, s, engine, source, &progress);
     }
     catch(...) {

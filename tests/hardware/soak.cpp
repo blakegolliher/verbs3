@@ -49,7 +49,7 @@ class SoakSource : public Source {
     const size_t index =
         task.slot * kObjectsPerSlot + random() % kObjectsPerSlot;
     Object& object = objects_[index];
-    task.file = index;
+    task.item = index;
     task.req.bucket = owned_.bucket();
     task.req.key = owned_.Claim(std::to_string(index));
     if (object.size == 0 || random() % 2 == 0) {
@@ -74,7 +74,7 @@ class SoakSource : public Source {
   bool needsFill(const Task& task) override { return task.req.method == "PUT"; }
 
   void fill(Task& task, char* buffer, S3Conn&) override {
-    std::memcpy(buffer, Contents(objects_[task.file]), task.len);
+    std::memcpy(buffer, Contents(objects_[task.item]), task.len);
   }
 
   // Comparing takes a while, so it runs on an I/O thread.
@@ -87,7 +87,7 @@ class SoakSource : public Source {
       ++uploads_;
       uploaded_bytes_ += task.len;
     } else {
-      const char* want = Contents(objects_[task.file]) + task.offset;
+      const char* want = Contents(objects_[task.item]) + task.offset;
       if (std::memcmp(buffer, want, task.len) != 0) {
         ++wrong_;
         throw Error("WRONG DATA in " + task.req.key + ", offset " +

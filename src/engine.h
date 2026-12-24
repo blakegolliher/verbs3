@@ -33,7 +33,7 @@ struct Task {
     Transfer transfer = Transfer::kNone;
     size_t len = 0;      // payload bytes, 0 also for an empty object
     uint64_t offset = 0; // in the object
-    size_t file = 0;     // which file, for the Source's own use
+    size_t item = 0;     // which file or object this is a part of. Only the source knows what the number means.
     uint32_t part = 0;   // from 0
     size_t slot = 0;     // where the engine runs it, and only it. Known in next() already.
     int attempts = 4;
@@ -60,6 +60,8 @@ public:
     virtual void drain(Task&, char* /*buf*/, S3Conn& /*control*/) {} // after the request
     // The request of this task failed for good. False: that ends the run.
     virtual bool tolerate(const Task&, const S3Response&, const std::string& /*problem*/) { return false; }
+    // For the progress, while the run goes on
+    virtual size_t filesDone() const { return 0; }
     virtual bool complete() const { return false; } // everything was transferred and finished
 };
 
@@ -69,11 +71,11 @@ struct EngineConfig {
     double (*retryDelay)(int failures) = ::retryDelay; // seconds
 };
 
+// What a run shows of its progress. The source counts the files.
 struct Progress {
-    std::string verb;        // "Uploading"
+    std::string verb; // "Uploading"
     uint64_t totalBytes = 0;
     size_t totalFiles = 0;
-    std::atomic<size_t>* filesDone = nullptr;
 };
 
 struct RetryStats {

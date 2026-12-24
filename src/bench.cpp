@@ -3,7 +3,10 @@
 //
 // verbs3 bench: memory to memory, no disk
 #include <algorithm>
+#include <atomic>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -74,38 +77,50 @@ template<typename Time> void sleepUntil(Time time)
 }
 
 // Deletes all objects, or exactly the known versions if there are any
-struct DeleteSource : Source {
-    const BenchSource& bench;
-    const std::string bucket;
-    const size_t count;
-    std::atomic<size_t> i{0};
-    DeleteSource(const BenchSource& b, const std::string& bucketName) :
-        bench(b), bucket(bucketName), count(b.versions().empty() ? b.attempted() : b.versions().size()) {}
+class DeleteSource : public Source {
+public:
+    DeleteSource(const BenchSource& bench, const std::string& bucket) :
+        bench_(bench), bucket_(bucket), count_(bench.versions().empty() ? bench.attempted() : bench.versions().size()) {}
+
     bool usesBuffers() const override { return false; }
-    bool tolerate(const Task&, const S3Response&, const std::string& problem) override // the other objects still have to go
-    {
-        const std::lock_guard lock(mutex);
-        if(failures++ == 0)
-            firstProblem = problem;
-        return true;
-    }
-    std::mutex mutex;
-    size_t failures = 0;      // guarded by mutex, like the next one
-    std::string firstProblem;
+
     bool next(Task& t, char*) override
     {
-        const size_t n = i++;
-        if(n >= count)
+        const size_t n = next_++;
+        if(n >= count_)
             return false;
         t.req.method = "DELETE";
-        t.req.bucket = bucket;
-        t.req.key = bench.key(n);
-        if(!bench.versions().empty()) {
-            t.req.key = bench.versions()[n].key;
-            t.req.query = {{"versionId", bench.versions()[n].id}};
+        t.req.bucket = bucket_;
+        if(bench_.versions().empty()) {
+            t.req.key = bench_.key(n);
+        } else {
+            t.req.key = bench_.versions()[n].key;
+            t.req.query = {{"versionId", bench_.versions()[n].id}};
         }
         return true;
     }
+
+    bool tolerate(const Task&, const S3Response&, const std::string& problem) override // the others still have to go
+    {
+        const std::lock_guard lock(mutex_);
+        if(failures_++ == 0)
+            firstProblem_ = problem;
+        return true;
+    }
+
+    size_t count() const { return count_; }
+    // Not before the run is over
+    size_t failures() const { return failures_; }
+    const std::string& firstProblem() const { return firstProblem_; }
+
+private:
+    const BenchSource& bench_;
+    const std::string bucket_;
+    const size_t count_;
+    std::atomic<size_t> next_{0};
+    std::mutex mutex_;
+    size_t failures_ = 0; // guarded by mutex_, like the next one
+    std::string firstProblem_;
 };
 
 // Deletes every object that the benchmark may have written, even after Ctrl-C. Returns what went wrong.
@@ -117,12 +132,12 @@ std::string deleteObjects(Engine& engine, const BenchSource& bench, const S3Url&
         engine.cleanUp(source, CLEANUP_SECONDS);
     }
     catch(const std::exception& e) {
-        return strf("could not delete all of the %zu", source.count) + names + e.what();
+        return strf("could not delete all of the %zu", source.count()) + names + e.what();
     }
-    if(source.failures)
-        return strf("could not delete %zu of %zu", source.failures, source.count) + names + source.firstProblem;
-    if(bench.attempted() > source.count) // uploads whose answer never came, and with it the version
-        return strf("there may be old versions of up to %zu", bench.attempted() - source.count) + names +
+    if(source.failures())
+        return strf("could not delete %zu of %zu", source.failures(), source.count()) + names + source.firstProblem();
+    if(bench.attempted() > source.count()) // uploads whose answer never came, and with it the version
+        return strf("there may be old versions of up to %zu", bench.attempted() - source.count()) + names +
             "their uploads were interrupted";
     return "";
 }

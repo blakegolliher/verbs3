@@ -42,7 +42,7 @@ class JobSource : public Source {
     task.req.bucket = "bucket";
     task.req.key = std::to_string(object);
     task.transfer = transfer_;
-    task.file = object;
+    task.item = object;
     task.len = DataOf(object).size();
     return true;
   }
@@ -50,10 +50,10 @@ class JobSource : public Source {
     return transfer_ == Transfer::kUpload;
   }
   void fill(Task& task, char* buffer, S3Conn&) override {
-    if (task.file == fail_at) {
+    if (task.item == fail_at) {
       throw Error("injected fill failure");
     }
-    std::memcpy(buffer, DataOf(task.file).data(), task.len);
+    std::memcpy(buffer, DataOf(task.item).data(), task.len);
   }
   FinishAction finish(Task&, const S3Response&, char*) override {
     if (transfer_ == Transfer::kDownload) {
@@ -63,10 +63,10 @@ class JobSource : public Source {
     return FinishAction::kComplete;
   }
   void drain(Task& task, char* buffer, S3Conn&) override {
-    if (task.file == fail_at) {
+    if (task.item == fail_at) {
       throw 42;  // not even an exception
     }
-    wrong_ += std::string(buffer, task.len) == DataOf(task.file) ? 0 : 1;
+    wrong_ += std::string(buffer, task.len) == DataOf(task.item) ? 0 : 1;
     ++done_;
   }
 

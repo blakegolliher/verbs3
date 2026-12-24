@@ -498,13 +498,12 @@ struct ConnectionSource : Source {
     bool tolerate(const Task&, const S3Response& r, const std::string&) override { return r.status == 403; }
 };
 
-void printProgress(const Progress& p, uint64_t bytes, double current, double average, bool tty, bool last)
+void printProgress(const Progress& p, size_t files, uint64_t bytes, double current, double average, bool tty, bool last)
 {
     std::string line = strf("%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average", p.verb.c_str(),
         p.totalBytes ? 100.0 * double(bytes) / double(p.totalBytes) : 100.0, humanBytes(bytes).c_str(),
         humanBytes(p.totalBytes).c_str(), current / 1e9, average / 1e9);
-    if(p.filesDone)
-        line += strf(", %zu/%zu files", p.filesDone->load(), p.totalFiles);
+    line += strf(", %zu/%zu files", files, p.totalFiles);
     printf(tty ? "\r\033[K%s%s" : "%s%s", line.c_str(), tty && !last ? "" : "\n");
     fflush(stdout);
 }
@@ -512,14 +511,16 @@ void printProgress(const Progress& p, uint64_t bytes, double current, double ave
 // The line that shows how far a transfer is, for somebody who watches. In a file it is one line every 5 seconds.
 class ProgressLine {
 public:
-    ProgressLine(const Progress* progress, double start) : progress(progress), start(start), shown(start) {}
+    ProgressLine(const Progress* progress, const Source& source, double start) :
+        progress(progress), source(source), start(start), shown(start) {}
 
     void update(uint64_t bytes)
     {
         const double t = now();
         if(!progress || t - shown < (tty ? 0.25 : 5))
             return;
-        printProgress(*progress, bytes, double(bytes - shownBytes) / (t - shown), double(bytes) / (t - start), tty, false);
+        printProgress(*progress, source.filesDone(), bytes, double(bytes - shownBytes) / (t - shown),
+            double(bytes) / (t - start), tty, false);
         shown = t;
         shownBytes = bytes;
     }
@@ -528,11 +529,12 @@ public:
     {
         const double average = double(bytes) / seconds;
         if(progress && tty)
-            printProgress(*progress, bytes, average, average, tty, true);
+            printProgress(*progress, source.filesDone(), bytes, average, average, tty, true);
     }
 
 private:
     const Progress* const progress; // null: show nothing
+    const Source& source;
     const double start;
     const bool tty = isatty(STDOUT_FILENO);
     double shown; // when, and how many bytes it was then
@@ -615,7 +617,7 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
         finished++;
     });
     try {
-        ProgressLine line(progress, start);
+        ProgressLine line(progress, source, start);
         for(; finished < threads.size(); usleep(2000)) {
             if(interrupt && *interrupt && !stop_)
                 fail(std::make_exception_ptr(Interrupted()));

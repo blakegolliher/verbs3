@@ -51,32 +51,32 @@ class StrictSource : public Source {
     task.req.key = std::to_string(index);
     task.transfer = transfer_;
     task.len = kSize;
-    task.file = index;
+    task.item = index;
     Enter(task.slot, Step::kNone,
           NeedsFill(index) ? Step::kFilling : Step::kRequest);
     return true;
   }
-  bool needsFill(const Task& task) override { return NeedsFill(task.file); }
+  bool needsFill(const Task& task) override { return NeedsFill(task.item); }
   void fill(Task& task, char* buffer, S3Conn& control) override {
     const Call call(*this);
-    std::memset(buffer, static_cast<char>(task.file), task.len);
+    std::memset(buffer, static_cast<char>(task.item), task.len);
     WaitIfEndless(Step::kFilling, control);
     Enter(task.slot, Step::kFilling, Step::kRequest);
   }
   FinishAction finish(Task& task, const S3Response&, char*) override {
     const Call call(*this);
-    const bool drain = endless_step_ == Step::kDraining || task.file % 2 == 0;
+    const bool drain = endless_step_ == Step::kDraining || task.item % 2 == 0;
     Enter(task.slot, Step::kRequest, drain ? Step::kDraining : Step::kNone);
     if (drain) {
       return FinishAction::kDrain;
     }
-    ++completed_[task.file];
+    ++completed_[task.item];
     return FinishAction::kComplete;
   }
   void drain(Task& task, char*, S3Conn& control) override {
     const Call call(*this);
     WaitIfEndless(Step::kDraining, control);
-    ++completed_[task.file];
+    ++completed_[task.item];
     Enter(task.slot, Step::kDraining, Step::kNone);
   }
 
