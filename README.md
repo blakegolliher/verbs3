@@ -244,13 +244,10 @@ build/soak_test s3://mybucket/test/ 600         # mixed uploads and downloads, e
 - On a bonded NIC verbs3 opens a single DC target, so uploads may use only one of the ports. Not tested.
 - No GPU memory. No download of whole prefixes, and no deleting.
 
-## Credits and license
-
-`src/rdma.cpp` started from the host-memory RDMA client of the
-[Versity S3 Gateway](https://github.com/versity/versitygw). Thanks to its authors. `THIRD_PARTY_NOTICES` has the
-details, also for the libraries in the release binary.
+## License
 
 Copyright (C) 2026 Blake Golliher ([blakegolliher](https://github.com/blakegolliher)).
-Licensed under the [GNU General Public License v3.0 only](LICENSE).
+Licensed under the [GNU General Public License v3.0 only](LICENSE). The release binary also contains OpenSSL, curl and
+the GCC runtime, see `THIRD_PARTY_NOTICES`.
 
 NVIDIA, ConnectX, cuObject and CUDA are trademarks of NVIDIA Corporation.

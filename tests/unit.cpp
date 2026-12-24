@@ -23,10 +23,10 @@ static void equal(const char* what, uint64_t got, uint64_t want) { equal(what, s
 
 int main()
 {
-    // The example from the format's description in versitygw: every field has a different value.
-    const uint8_t gid1[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-    equal("token, all fields", formatToken(0x0102030405060708, 0x01020304, 0x01020304, 0x0102, 0x010203, gid1),
-        "0102030405060708:01020304:01020304:0102:010203:1:0102030405060708090a0b0c0d0e0f10");
+    // Every field and every byte has a different value, so that nothing can be swapped unnoticed.
+    const uint8_t gid1[16] = {0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef};
+    equal("token, all fields", formatToken(0x1a2b3c4d5e6f7081, 0x92a3b4c5, 0xd6f80919, 0x2a3c, 0x4b5d6e, gid1),
+        "1a2b3c4d5e6f7081:92a3b4c5:d6f80919:2a3c:4b5d6e:1:e0e1e2e3e4e5e6e7e8e9eaebecedeeef");
     // RoCE: LID 0 and an IPv4-mapped GID (192.0.2.5). Short values keep their leading zeros.
     const uint8_t gid2[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 5};
     equal("token, RoCE", formatToken(0x7f8cd8e00000, 0x100000, 0xabc, 0, 0x9, gid2),

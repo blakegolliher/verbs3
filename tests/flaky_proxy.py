@@ -59,6 +59,7 @@ def serve(client):
             if head is None:
                 return
             if hang and head.startswith(b"POST"):
+                print("got a POST", flush=True)
                 threading.Event().wait()
             data_request = b"x-amz-rdma-token" in head
             fault = random.choice(["drop", "early", "503"]) if data_request and not hang and random.random() < 0.125 else ""

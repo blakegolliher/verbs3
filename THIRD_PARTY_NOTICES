@@ -1,23 +1,10 @@
 THIRD-PARTY NOTICES FOR VERBS3
 
-verbs3 is licensed under the GNU General Public License, version 3 only. See LICENSE. It contains, or in the
-release binary is linked with, the following works by others.
+verbs3 is licensed under the GNU General Public License, version 3 only. See LICENSE. Its source code contains
+no works by others. The release binary is linked with the following ones.
 
 ----------------------------------------------------------------------------------------------------
-1. Versity S3 Gateway (versitygw)                                                  (source code, modified)
-
-https://github.com/versity/versitygw, commit 2571bb0
-License: Apache License, Version 2.0. The full text is at the end of this file.
-
-Its NOTICE file says:
-
-versitygw - Versity S3 Gateway
-Copyright 2023 Versity Software
-
-Used in: src/rdma.cpp
-
-----------------------------------------------------------------------------------------------------
-2. OpenSSL 3.5.10                                                      (linked into the release binary)
+1. OpenSSL 3.5.10                                                      (linked into the release binary)
 
 https://www.openssl.org
 Copyright (c) 1998-2026 The OpenSSL Project Authors
@@ -25,7 +12,7 @@ Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson
 License: Apache License, Version 2.0. The full text is at the end of this file.
 
 ----------------------------------------------------------------------------------------------------
-3. curl / libcurl 8.24.0                                               (linked into the release binary)
+2. curl / libcurl 8.24.0                                               (linked into the release binary)
 
 https://curl.se
 
@@ -53,7 +40,7 @@ be used in advertising or otherwise to promote the sale, use or other dealings
 in this Software without prior written authorization of the copyright holder.
 
 ----------------------------------------------------------------------------------------------------
-4. GCC runtime libraries, libstdc++ and libgcc                         (linked into the release binary)
+3. GCC runtime libraries, libstdc++ and libgcc                         (linked into the release binary)
 
 https://gcc.gnu.org
 Copyright (C) Free Software Foundation, Inc.

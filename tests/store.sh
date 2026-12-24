@@ -132,10 +132,12 @@ t_retries() {
     done
     kill $proxy; wait $proxy 2> /dev/null; tail -n 1 "$D/proxy.log" | sed 's/^/          /'
 
-    python3 "$(dirname "$0")/flaky_proxy.py" "$AWS_ENDPOINT_URL" 9201 hang > /dev/null 2>&1 & proxy=$!
+    python3 "$(dirname "$0")/flaky_proxy.py" "$AWS_ENDPOINT_URL" 9201 hang > "$D/hang.log" 2>&1 & proxy=$!
     sleep 0.5
     "$V" cp "$D/f" "$BASE/retry/h" --endpoint "http://$(rdma_ip):9201" > "$D/out" 2>&1 & local pid=$!
-    sleep 1; kill -INT $pid; local t0=$SECONDS; wait $pid; local rc=$?
+    # Before the request is out there is nothing to warn about, and on a busy machine that can take a while.
+    for((i = 0; i < 150; i++)); do grep -q "got a POST" "$D/hang.log" && break; sleep 0.2; done
+    kill -INT $pid; local t0=$SECONDS; wait $pid; local rc=$?
     check "Ctrl-C while the server doesn't answer: exit $rc after $((SECONDS - t0)) s" [ $rc = 130 -a $((SECONDS - t0)) -le 6 ]
     check "  it says that an upload may be left" grep -q "may be left" "$D/out"
     kill $proxy; wait $proxy 2> /dev/null
