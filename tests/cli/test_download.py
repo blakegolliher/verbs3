@@ -3,6 +3,7 @@
 """verbs3 cp from the store: a file appears only if it is complete and right."""
 
 import dataclasses
+import threading
 
 from cli_test import CliTest, MIB
 from fake_s3 import Reply
@@ -92,3 +93,117 @@ class ObjectLength(DownloadTest):
         self.store.put("key", b"data")
         self.store.hook = lambda r: Reply(204) if r.method == "GET" else None
         self.assert_refused(self.download(), "0 bytes instead of 4")
+
+
+class Ranges(DownloadTest):
+    """W03: every part is the right range of the same version of the object."""
+
+    PART = 5 * MIB
+    DATA = b"A" * PART + b"Z"
+    ETAG = '"snapshot"'
+    FIRST = f"bytes=0-{PART - 1}"
+    LAST = f"bytes={PART}-{PART}"
+
+    def setUp(self):
+        super().setUp()
+        self.reset()
+
+    def reset(self):
+        self.target.write_bytes(OLD)
+        self.store.requests.clear()
+        self.store.put("key", self.DATA, self.ETAG)
+
+    def changed(self, reply, headers=None, **fields):
+        """The reply with other fields. Headers are merged, and None removes one."""
+        merged = {**reply.headers, **(headers or {})}
+        merged = {k: v for k, v in merged.items() if v is not None}
+        return dataclasses.replace(reply, headers=merged, **fields)
+
+    def change_part(self, wanted, **changes):
+        """Changes the reply to one of the two ranges."""
+        def hook(request):
+            if request.headers.get("range") != wanted:
+                return None
+            return self.changed(self.store.perform(request), **changes)
+        self.store.hook = hook
+
+    def test_parts_are_pinned_to_the_version_of_the_head_request(self):
+        self.assert_downloaded(self.download(), self.DATA)
+        asked = [(r.headers.get("range"), r.headers.get("if-match")) for r in self.store.sent("GET")]
+        self.assertCountEqual(asked, [(self.FIRST, self.ETAG), (self.LAST, self.ETAG)])
+
+    def test_one_request_for_an_object_of_exactly_one_part(self):
+        self.store.put("key", self.DATA[1:])
+        self.assert_downloaded(self.download(), self.DATA[1:])
+        self.assertEqual([r.headers.get("range") for r in self.store.sent("GET")], [None])
+
+    def test_last_part_arrives_first(self):
+        last_done = threading.Event()
+
+        def hook(request):
+            if request.headers.get("range") == self.LAST:
+                last_done.set()
+            elif request.headers.get("range") == self.FIRST:
+                self.assertTrue(last_done.wait(10))
+            return None
+        self.store.hook = hook
+        self.assert_downloaded(self.download(), self.DATA)
+
+    def test_wrong_ranges_are_refused(self):
+        part, size = self.PART, len(self.DATA)
+        for interval in (
+                f"bytes 0-{part - 1}/{size}",  # another part
+                f"bytes {part}-{part + 1}/{size}", f"bytes {part - 1}-{part}/{size}",
+                f"bytes {part}-{part}/{size + 1}", f"bytes {part}-{part}/*", f"bytes */{size}",
+                f"bytes {part}-{part}", f"bytes {part}-{part}/{size}x", f"bytes={part}-{part}/{size}",
+                f"items {part}-{part}/{size}", f"{part}-{part}/{size}", "bytes", "", None):
+            with self.subTest(interval=interval):
+                self.reset()
+                self.change_part(self.LAST, headers={"Content-Range": interval})
+                self.assert_refused(self.download(), "range")
+
+    def test_server_ignores_the_range(self):
+        # The same number of bytes that the range has, but from the start of the object
+        self.change_part(self.LAST, status=200, body=b"A", headers={"Content-Range": None})
+        self.assert_refused(self.download(), "ignored the range.*HTTP 200")
+
+    def test_server_ignores_the_range_and_sends_everything(self):
+        self.change_part(self.LAST, status=200, body=self.DATA, headers={"Content-Range": None})
+        self.assert_refused(self.download(), "more than the expected 1 bytes")
+        self.assertLessEqual(len(self.store.sent("GET")), 2, "asking again can't help")
+
+    def test_object_replaced_between_the_parts(self):
+        for pins_versions in (True, False):
+            with self.subTest(pins_versions=pins_versions):
+                self.reset()
+                first_done = threading.Event()
+
+                def hook(request):
+                    if request.headers.get("range") == self.FIRST:
+                        reply = self.store.perform(request)
+                        self.store.put("key", self.DATA.lower())
+                        first_done.set()
+                        return reply
+                    if request.headers.get("range") == self.LAST:
+                        self.assertTrue(first_done.wait(10))
+                        if not pins_versions:
+                            request.headers.pop("if-match", None)
+                    return None
+                self.store.hook = hook
+                self.assert_refused(self.download(), "changed")
+                self.assertEqual(len(self.store.sent("GET")), 2)
+
+    def test_part_without_an_etag(self):
+        self.change_part(self.LAST, headers={"ETag": None})
+        self.assert_refused(self.download(), "ETag")
+
+    def test_object_without_a_usable_etag(self):
+        for etag in (None, "", 'W/"weak"'):
+            with self.subTest(etag=etag):
+                self.reset()
+                self.store.hook = lambda r: self.changed(self.store.perform(r), {"ETag": etag})
+                self.assert_refused(self.download(), f"ETag.*--part-size {len(self.DATA)}")
+                self.assertEqual(self.store.sent("GET"), [])
+                # The advice in the message works, because one reply belongs to one version.
+                advised = self.tcp("cp", "s3://bucket/key", self.target, "--part-size", len(self.DATA))
+                self.assert_downloaded(advised, self.DATA)

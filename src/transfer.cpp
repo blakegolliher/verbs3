@@ -12,6 +12,7 @@
 #include "engine.h"
 #include "ops.h"
 #include "options.h"
+#include "range.h"
 #include "util.h"
 
 namespace fs = std::filesystem;
@@ -225,19 +226,19 @@ public:
         t.req.method = "GET";
         t.transfer = Transfer::kDownload;
         if(f.parts > 1)
-            t.req.headers = {{"Range", strf("bytes=%llu-%llu", (unsigned long long)t.offset,
-                (unsigned long long)(t.offset + t.len - 1))}};
+            t.req.headers = rangeHeaders(rangeOf(f, t));
     }
 
     bool finish(Task& t, const S3Response& r, char*) override
     {
-        const std::string etag = r.header("etag");
-        if(!etag.empty() && !etag_.empty() && etag != etag_)
-            throw Error("the object changed while it was being downloaded");
-        const std::string range = r.header("content-range");
-        if(files_[t.file]->parts > 1 && !range.empty() &&
-            !range.starts_with(strf("bytes %llu-", (unsigned long long)t.offset)))
-            throw Error("the server sent the wrong range: " + range);
+        const File& f = *files_[t.file];
+        std::string problem;
+        if(f.parts > 1)
+            problem = rangeProblem(rangeOf(f, t), r, std::holds_alternative<RdmaTransfer>(t.req.payload));
+        else if(const std::string etag = r.header("etag"); !etag.empty() && !etag_.empty() && etag != etag_)
+            problem = "the object changed while it was being downloaded";
+        if(!problem.empty())
+            throw Error("GET s3://" + bucket_ + "/" + f.key + ": " + problem);
         return true;
     }
 
@@ -267,7 +268,9 @@ public:
     }
 
 private:
-    const std::string etag_;
+    ObjectRange rangeOf(const File& f, const Task& t) const { return {t.offset, t.len, f.size, etag_}; }
+
+    const std::string etag_; // of the object when its size was read
     std::string tmp_;
 };
 
@@ -414,6 +417,10 @@ int downloadOne(const Options& opt, const S3Url& from, fs::path to)
         files.push_back(std::move(f));
     }
     const uint64_t part = choosePartSize(opt, files);
+    if(const uint64_t size = files[0]->size; size > part && !identifiesVersion(etag))
+        throw Error("the server gives no strong ETag for s3://" + from.bucket + "/" + from.key + ", so several requests "
+            "could return parts of different versions of it. Download it in one request, with --part-size " +
+            std::to_string(size));
     const Totals t = totals(files, part);
     Engine engine(s.s3, engineConfig(opt, t, part), s.rdma.get());
     engine.connect(from.bucket);

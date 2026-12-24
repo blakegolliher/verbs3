@@ -229,6 +229,8 @@ std::string S3Response::error() const
             text += ": wrong credentials or no permission";
         else if(status == 404)
             text += ": not found";
+        if(status == 412) // we ask for a certain version only when we download it in parts
+            text += " (the object changed while it was being downloaded)";
     }
     std::replace_if(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; }, ' ');
     return text;

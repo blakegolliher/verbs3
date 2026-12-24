@@ -95,6 +95,11 @@ download. The client's CPU never touches the data.
 PutObject, UploadPart and GetObject (including ranges) use RDMA. Everything else is plain HTTP. So is a transfer of an
 empty object, because it has no data that RDMA could move.
 
+A download in several parts must not mix two versions of an object. So every part asks for the ETag that the object
+had at the start (`If-Match`), and the server has to answer with that ETag and with a `Content-Range` that states
+exactly the requested bytes. If it can't, the download fails and the old file stays. An object that fits in one
+`--part-size` needs none of this.
+
 ### The protocol
 
 It is the protocol that NVIDIA introduced with cuObject, and that several object stores support. Published

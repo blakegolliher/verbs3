@@ -13,7 +13,7 @@ static constexpr int ATTEMPTS = 4;
 bool retryable(const S3Response& r, bool rdma)
 {
     const RdmaReply reply = classifyReply(r.header("x-amz-rdma-reply"));
-    if(r.curl == CURLE_ABORTED_BY_CALLBACK) // cancelled
+    if(r.curl == CURLE_ABORTED_BY_CALLBACK || r.curl == CURLE_WRITE_ERROR) // cancelled, or a body we didn't ask for
         return false;
     if(rdma && (reply == RdmaReply::Declined || (reply == RdmaReply::Absent && r.status / 100 == 2)))
         return false;
