@@ -8,7 +8,13 @@
 #include <fstream>
 #include <random>
 #include <sys/resource.h>
+#include <system_error>
 #include <unistd.h>
+
+void throwSystemError(int error, const std::string& what)
+{
+    throw Error(what + ": " + std::generic_category().message(error));
+}
 
 std::string strf(const char* fmt, ...)
 {

@@ -76,6 +76,10 @@ foreach(f mmap munmap curl_multi_init curl_multi_cleanup curl_easy_init curl_eas
   target_link_options(engine_failure_test PRIVATE LINKER:--wrap=${f})
 endforeach()
 set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
+target_sources(file_failure_test PRIVATE tests/support/file_failures.cpp)
+foreach(f open fstat posix_fallocate pread pwrite ftruncate fsync rename)
+  target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
+endforeach()
 
 # The real program against a fake store. One test for each file, so that they can run at the same time.
 if(NOT STATIC_DEPS) # the container that builds the release has no Python

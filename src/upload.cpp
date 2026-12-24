@@ -4,14 +4,16 @@
 // Uploads of one file or a directory tree
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <fcntl.h>
 #include <filesystem>
+#include <limits>
 #include <mutex>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
 #include "engine.h"
+#include "local_files.h"
 #include "ops.h"
 #include "transfer.h"
 #include "util.h"
@@ -22,74 +24,75 @@ namespace {
 
 constexpr double ABORT_SECONDS = 60; // for cleaning up after a failed upload
 
-struct File {
-    fs::path path;
-    std::string key;
-    uint64_t size = 0;
-    timespec mtime{};
-    uint32_t parts = 1;
-    uint32_t started = 0; // parts handed out; guarded by the source's mutex
+// A file while it is being uploaded. It exists from the first part until the object is complete.
+struct FileUpload {
+    FileUpload(const LocalFile& f, const std::string& filePath, const std::string& objectKey, uint32_t partCount) :
+        file(f), path(filePath), key(objectKey), parts(partCount), toRead(partCount), toFinish(partCount) {}
+    ~FileUpload() { closeFile(); }
+    FileUpload(const FileUpload&) = delete;
+    FileUpload& operator=(const FileUpload&) = delete;
+
+    void closeFile()
+    {
+        if(fd >= 0)
+            close(fd);
+        fd = -1;
+    }
+
+    const LocalFile& file;
+    const std::string path, key;
+    const uint32_t parts;
 
     std::mutex mutex; // for opening the file and creating the multipart upload
     int fd = -1;
-    std::string uploadId;
+    std::string uploadId; // empty if there is only one part
     std::vector<std::string> etags;
-    std::atomic<uint32_t> toRead{0}, toFinish{0};
-    std::atomic<bool> done{false};
+    std::atomic<uint32_t> toRead, toFinish; // parts
     std::atomic<bool> outcomeUnknown{false}; // of completing the multipart upload
 };
-using Files = std::vector<std::unique_ptr<File>>;
 
 // Hands out the files part by part, in order.
 class UploadSource : public Source {
 public:
-    UploadSource(Files& files, const std::string& bucket, uint64_t partSize) :
-        files_(files), bucket_(bucket), partSize_(partSize)
-    {
-        for(auto& f : files_)
-            f->toRead = f->toFinish = f->parts = partCount(f->size, partSize);
-    }
-    ~UploadSource() override
-    {
-        for(auto& f : files_)
-            if(f->fd >= 0)
-                close(f->fd);
-    }
+    UploadSource(const FileSet& set, const S3Url& to, uint64_t partSize) :
+        set_(set), to_(to), partSize_(partSize), uploads_(set.files.size()) {}
 
     bool next(size_t, Task& t, char*) override
     {
         const std::lock_guard lock(mutex_);
-        while(current_ < files_.size() && files_[current_]->started == files_[current_]->parts)
-            current_++;
-        if(current_ == files_.size())
+        if(current_ == set_.files.size())
             return false;
-        File& f = *files_[current_];
+        const LocalFile& file = set_.files[current_];
+        const uint32_t parts = partCount(file.state.size, partSize_);
+        if(nextPart_ == 0)
+            uploads_[current_] = std::make_unique<FileUpload>(file, set_.path(file), to_.key + file.name, parts);
         t.file = current_;
-        t.part = f.started++;
+        t.part = nextPart_++;
         t.offset = t.part * partSize_;
-        t.len = std::min(partSize_, f.size - t.offset);
+        t.len = std::min(partSize_, file.state.size - t.offset);
         t.transfer = Transfer::kUpload;
         t.req.method = "PUT";
-        t.req.bucket = bucket_;
-        t.req.key = f.key;
+        t.req.bucket = to_.bucket;
+        t.req.key = uploads_[current_]->key;
+        if(nextPart_ == parts) {
+            nextPart_ = 0;
+            current_++;
+        }
         return true;
     }
-    bool complete() const override { return filesDone == files_.size(); }
-
-    std::atomic<size_t> filesDone{0};
 
     bool needsFill(const Task&) override { return true; }
 
     void fill(Task& t, char* buf, S3Conn& control) override
     {
-        File& f = *files_[t.file];
+        FileUpload& f = *uploads_[t.file];
         {
             const std::lock_guard lock(f.mutex);
             if(f.fd < 0)
                 f.fd = openDirect(f.path, O_RDONLY);
             if(f.parts > 1 && f.uploadId.empty()) {
                 f.etags.resize(f.parts);
-                f.uploadId = createUpload(control, bucket_, f.key);
+                f.uploadId = createUpload(control, to_.bucket, f.key);
             }
         }
         if(f.parts > 1)
@@ -102,54 +105,50 @@ public:
             if(n < 0 && errno == EINTR)
                 continue;
             if(n < 0)
-                throwErrno("cannot read " + f.path.string());
+                throwSystemError(errno, "cannot read " + f.path);
             if(n == 0)
-                throw Error(f.path.string() + " got shorter while it was being uploaded");
+                throw Error(f.path + " got shorter before or while it was being uploaded");
             got += n;
         }
         if(--f.toRead == 0) {
-            // All parts are read. If the file changed meanwhile, the object would be a mix.
-            struct stat st{};
-            fstat(f.fd, &st);
-            close(f.fd);
-            f.fd = -1;
-            if(uint64_t(st.st_size) != f.size || st.st_mtim.tv_sec != f.mtime.tv_sec ||
-                st.st_mtim.tv_nsec != f.mtime.tv_nsec)
-                throw Error(f.path.string() + " changed while it was being uploaded");
+            // All parts are read. If the file changed since its size was looked up, the object could be a mix.
+            if(!stateOf(f.fd, f.path).sameContent(f.file.state))
+                throw Error(f.path + " changed before or while it was being uploaded");
+            f.closeFile();
         }
     }
 
     FinishAction finish(Task& t, const S3Response& r, char*) override
     {
-        File& f = *files_[t.file];
+        FileUpload& f = *uploads_[t.file];
         if(f.parts > 1) {
             f.etags[t.part] = r.header("etag");
             if(f.etags[t.part].empty())
                 throw Error(strf("the server stored part %u of s3://%s/%s, but sent no ETag, so the upload can't be "
-                    "completed", t.part + 1, bucket_.c_str(), f.key.c_str()));
+                    "completed", t.part + 1, to_.bucket.c_str(), f.key.c_str()));
         }
         if(--f.toFinish)
             return FinishAction::kComplete;
         if(f.parts > 1)
-            return FinishAction::kDrain;
-        f.done = true;
-        filesDone++;
+            return FinishAction::kDrain; // which completes the multipart upload
+        fileDone(t.file);
         return FinishAction::kComplete;
     }
 
     void drain(Task& t, char*, S3Conn& control) override
     {
-        File& f = *files_[t.file];
+        FileUpload& f = *uploads_[t.file];
         try {
-            completeUpload(control, bucket_, f.key, f.uploadId, f.etags);
+            completeUpload(control, to_.bucket, f.key, f.uploadId, f.etags);
         }
         catch(const OutcomeUnknown&) {
             f.outcomeUnknown = true;
             throw;
         }
-        f.done = true;
-        filesDone++;
+        fileDone(t.file);
     }
+
+    bool complete() const override { return filesDone == set_.files.size(); }
 
     // After an error or Ctrl-C. Doesn't throw, so that this error stays the one that the user sees at the end.
     void abortUnfinished(const S3Config& s3) noexcept
@@ -162,16 +161,24 @@ public:
         }
     }
 
+    std::atomic<size_t> filesDone{0};
+
 private:
+    void fileDone(size_t file)
+    {
+        uploads_[file].reset(); // this was the last part, so nobody else uses it
+        filesDone++;
+    }
+
     void tryToAbortUnfinished(const S3Config& s3)
     {
         const double deadline = now() + ABORT_SECONDS; // for all of them
         std::unique_ptr<S3Conn> c;
-        for(auto& f : files_) {
-            if(f->uploadId.empty() || f->done)
+        for(const auto& f : uploads_) {
+            if(!f || f->uploadId.empty())
                 continue;
             if(f->outcomeUnknown) {
-                fprintf(stderr, "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n", bucket_.c_str(),
+                fprintf(stderr, "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n", to_.bucket.c_str(),
                     f->key.c_str(), f->uploadId.c_str());
                 continue;
             }
@@ -179,38 +186,40 @@ private:
                 c = std::make_unique<S3Conn>(s3, 0);
                 c->cancelAt(deadline);
             }
-            if(abortUpload(*c, bucket_, f->key, f->uploadId))
+            if(abortUpload(*c, to_.bucket, f->key, f->uploadId))
                 fprintf(stderr, "verbs3: aborted the unfinished upload of %s\n", f->key.c_str());
             else
-                fprintf(stderr, "verbs3: could NOT abort the upload of s3://%s/%s, upload ID %s\n", bucket_.c_str(),
+                fprintf(stderr, "verbs3: could NOT abort the upload of s3://%s/%s, upload ID %s\n", to_.bucket.c_str(),
                     f->key.c_str(), f->uploadId.c_str());
         }
     }
 
-    Files& files_;
-    const std::string bucket_;
+    const FileSet& set_;
+    const S3Url to_; // the key is the beginning of every key
     const uint64_t partSize_;
-    std::mutex mutex_; // for the next two and File::started
-    size_t current_ = 0;
+    std::mutex mutex_;       // for the next two
+    size_t current_ = 0;     // the file that next() hands out
+    uint32_t nextPart_ = 0;  // and its part
+    std::vector<std::unique_ptr<FileUpload>> uploads_; // by file, null before and after its upload
 };
 
-RunStats upload(const Options& opt, const Session& s, const std::string& bucket, Files& files)
+RunStats upload(const Options& opt, const Session& s, const FileSet& set, const S3Url& to)
 {
     const double t0 = now();
     uint64_t largest = 0;
-    for(const auto& f : files)
-        largest = std::max(largest, f->size);
+    for(const LocalFile& f : set.files)
+        largest = std::max(largest, f.state.size);
     const uint64_t part = choosePartSize(opt, largest);
     Totals t;
-    for(const auto& f : files)
-        add(t, f->size, part);
+    for(const LocalFile& f : set.files)
+        add(t, f.state.size, part);
     Engine engine(s.s3, engineConfig(opt, t, part), s.rdma.get());
-    engine.connect(bucket);
+    engine.connect(to.bucket);
     printSetup(opt, s, engine, std::min(part, std::max<uint64_t>(t.largest, 1)), now() - t0);
 
-    UploadSource source(files, bucket, part);
+    UploadSource source(set, to, part);
     try {
-        return runTransfer(opt, s, engine, source, {"Uploading", t.bytes, files.size(), &source.filesDone});
+        return runTransfer(opt, s, engine, source, {"Uploading", t.bytes, set.files.size(), &source.filesDone});
     }
     catch(...) {
         printf("\n");
@@ -219,7 +228,7 @@ RunStats upload(const Options& opt, const Session& s, const std::string& bucket,
     }
 }
 
-// Runs the check that follows an upload. The upload is over, so Ctrl-C can't undo it any more.
+// Runs the check that follows an upload. Whatever happens there can't undo the upload.
 template<typename Check> auto verifyUpload(Check check)
 {
     try {
@@ -228,37 +237,75 @@ template<typename Check> auto verifyUpload(Check check)
     catch(const Interrupted&) {
         throw Interrupted(". Everything was uploaded, but it is not verified.");
     }
+    catch(const Error& e) {
+        throw Error(std::string("everything was uploaded, but it is not verified: ") + e.what());
+    }
 }
 
-std::unique_ptr<File> localFile(const fs::path& path, const std::string& key)
+// Removes the files that the bucket has with the same size and a later date. That is all it looks at, and a file can
+// still change afterwards.
+size_t removeUnchanged(FileSet& set, S3Conn& control, const S3Url& to)
 {
-    struct stat st{};
-    if(stat(path.c_str(), &st))
-        throwErrno("cannot read " + path.string());
-    auto f = std::make_unique<File>();
-    f->path = path;
-    f->key = key;
-    f->size = st.st_size;
-    f->mtime = st.st_mtim;
-    return f;
+    std::vector<bool> upToDate(set.files.size());
+    listObjects(control, to.bucket, to.key, [&](const ListedObject& object) {
+        if(!object.key.starts_with(to.key))
+            return;
+        if(const LocalFile* f = set.find(object.key.substr(to.key.size())))
+            upToDate[size_t(f - set.files.data())] =
+                object.size == f->state.size && object.modified > f->state.modified.tv_sec;
+    });
+    // The listing can take minutes. So look at the files again: what changed since then has to be uploaded.
+    std::vector<LocalFile> rest;
+    for(size_t i = 0; i < set.files.size(); i++) {
+        throwIfInterrupted();
+        LocalFile& f = set.files[i];
+        const FileState current = stateOf(set.path(f));
+        if(upToDate[i] && current == f.state)
+            continue;
+        f.state = current;
+        rest.push_back(std::move(f));
+    }
+    const size_t removed = set.files.size() - rest.size();
+    set.files = std::move(rest);
+    return removed;
+}
+
+// Returns how many objects are missing or have the wrong size, after printing each of them.
+size_t countWrongObjects(FileSet& set, S3Conn& control, const S3Url& to)
+{
+    constexpr uint64_t MISSING = std::numeric_limits<uint64_t>::max();
+    std::vector<uint64_t> stored(set.files.size(), MISSING);
+    listObjects(control, to.bucket, to.key, [&](const ListedObject& object) {
+        if(object.key.starts_with(to.key))
+            if(const LocalFile* f = set.find(object.key.substr(to.key.size())))
+                stored[size_t(f - set.files.data())] = object.size;
+    });
+    size_t wrong = 0;
+    for(size_t i = 0; i < stored.size(); i++) {
+        const uint64_t size = set.files[i].state.size;
+        if(stored[i] == size)
+            continue;
+        wrong++;
+        const std::string problem = stored[i] == MISSING ? "missing in the bucket" :
+            "stored with " + std::to_string(stored[i]) + " bytes instead of " + std::to_string(size);
+        fprintf(stderr, "verbs3: %s%s is %s\n", to.key.c_str(), set.files[i].name.c_str(), problem.c_str());
+    }
+    return wrong;
 }
 
 } // namespace
 
-int uploadOne(const Options& opt, const std::string& file, S3Url to)
+int uploadOne(const Options& opt, const std::string& path, S3Url to)
 {
-    const fs::path path = file;
     if(!fs::is_regular_file(path))
-        throw Error(fs::is_directory(path) ? path.string() + " is a directory. Use: verbs3 sync" :
-                                             "no such file: " + path.string());
+        throw Error(fs::is_directory(path) ? path + " is a directory. Use: verbs3 sync" : "no such file: " + path);
     if(to.key.empty() || to.key.back() == '/')
-        to.key += path.filename();
-    Session s(opt, opt.rdma);
-    Files files;
-    files.push_back(localFile(path, to.key));
-    const RunStats st = upload(opt, s, to.bucket, files);
+        to.key += fs::path(path).filename();
+    const Session s(opt, opt.rdma);
+    const FileSet set{path, {{"", stateOf(path)}}}; // no name, because path and key are already complete
+    const RunStats st = upload(opt, s, set, to);
     const auto o = verifyUpload([&] { return headObject(*controlConnection(s), to.bucket, to.key); });
-    if(!o || o->size != files[0]->size)
+    if(!o || o->size != set.files[0].state.size)
         throw Error("the stored object has the wrong size");
     printResult("Uploaded", st, opt.rdma, 1);
     return 0;
@@ -268,61 +315,29 @@ int runSync(const Options& opt)
 {
     if(opt.args.size() != 2 || opt.args[0].starts_with("s3://"))
         throw Error("usage: verbs3 sync <dir> s3://bucket/prefix/");
-    const fs::path root = opt.args[0];
+    if(!fs::is_directory(opt.args[0]))
+        throw Error("not a directory: " + opt.args[0]);
     const S3Url to = parseS3Prefix(opt.args[1]);
-    if(!fs::is_directory(root))
-        throw Error("not a directory: " + root.string());
+    auto [set, skipped] = readDirectory(opt.args[0]);
 
-    Files files;
-    std::vector<std::string> skipped;
-    for(const auto& e : fs::recursive_directory_iterator(root)) { // doesn't follow symlinks
-        throwIfInterrupted();
-        const std::string rel = e.path().lexically_relative(root);
-        if(e.is_symlink())
-            skipped.push_back(rel + " (symlink)");
-        else if(e.is_regular_file())
-            files.push_back(localFile(e.path(), to.key + rel));
-        else if(!e.is_directory())
-            skipped.push_back(rel + " (not a regular file)");
-        else if(fs::is_empty(e.path()))
-            skipped.push_back(rel + " (empty directory)");
-    }
-    std::sort(files.begin(), files.end(), [](auto& a, auto& b) { return a->key < b->key; });
-
-    Session s(opt, opt.rdma);
+    const Session s(opt, opt.rdma);
     const auto control = controlConnection(s);
-    size_t unchanged = 0;
-    if(opt.skipUnchanged) {
-        const auto remote = listPrefix(*control, to.bucket, to.key);
-        unchanged = std::erase_if(files, [&](auto& f) {
-            const auto it = remote.find(f->key);
-            return it != remote.end() && it->second.size == f->size && it->second.modified > f->mtime.tv_sec;
-        });
-    }
-    for(const auto& name : skipped)
+    const size_t unchanged = opt.skipUnchanged ? removeUnchanged(set, *control, to) : 0;
+    for(const std::string& name : skipped)
         printf("Skipped %s\n", name.c_str());
     if(unchanged)
         printf("Skipped %zu unchanged file%s\n", unchanged, unchanged == 1 ? "" : "s");
     throwIfInterrupted();
-    if(files.empty()) {
+    if(set.files.empty()) {
         printf("Nothing to upload.\n");
         return 0;
     }
-    const RunStats st = upload(opt, s, to.bucket, files);
 
-    const auto remote = verifyUpload([&] { return listPrefix(*control, to.bucket, to.key); });
-    size_t wrong = 0;
-    for(auto& f : files) {
-        const auto it = remote.find(f->key);
-        if(it != remote.end() && it->second.size == f->size)
-            continue;
-        wrong++;
-        fprintf(stderr, "verbs3: %s is %s\n", f->key.c_str(), it == remote.end() ? "missing in the bucket" :
-            ("stored with " + std::to_string(it->second.size) + " bytes instead of " + std::to_string(f->size)).c_str());
-    }
-    printResult("Uploaded", st, opt.rdma, files.size());
+    const RunStats st = upload(opt, s, set, to);
+    const size_t wrong = verifyUpload([&, &set = set] { return countWrongObjects(set, *control, to); });
+    printResult("Uploaded", st, opt.rdma, set.files.size());
     if(wrong)
-        throw Error(strf("%zu of %zu objects are missing or have the wrong size", wrong, files.size()));
-    printf("Verified: all %zu objects are listed with the right size.\n", files.size());
+        throw Error(strf("%zu of %zu objects are missing or have the wrong size", wrong, set.files.size()));
+    printf("Verified: all %zu objects are listed with the right size.\n", set.files.size());
     return 0;
 }

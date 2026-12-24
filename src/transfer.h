@@ -16,7 +16,6 @@ inline constexpr uint64_t MIB = 1024 * 1024;
 inline constexpr uint64_t DISK_BLOCK = 4096;    // O_DIRECT alignment
 inline constexpr uint64_t DISK_CHUNK = 1 * MIB; // size of one read or write call
 
-[[noreturn]] void throwErrno(const std::string& what);
 int openDirect(const std::string& path, int flags, mode_t mode = 0); // throws Error
 
 struct Totals {

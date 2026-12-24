@@ -4,17 +4,17 @@
 // S3 control requests. They are plain HTTP, blocking, and retried on transient failures.
 #pragma once
 #include <ctime>
-#include <map>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "s3.h"
+#include "xml.h"
 
 struct ObjectInfo {
     uint64_t size = 0;
     std::string etag;
-    time_t modified = 0;
 };
 
 // What an answer says about its request
@@ -30,7 +30,20 @@ Answer classify(const S3Response& r); // by the status and the error code, witho
 bool retryable(const S3Response& r, bool rdma);
 
 std::optional<ObjectInfo> headObject(S3Conn& c, const std::string& bucket, const std::string& key);
-std::map<std::string, ObjectInfo> listPrefix(S3Conn& c, const std::string& bucket, const std::string& prefix);
+
+struct ListedObject {
+    std::string key;
+    uint64_t size = 0;
+    time_t modified = 0;
+};
+struct ListingPage {
+    std::vector<ListedObject> objects;
+    std::string next; // the token to ask for the next page with, empty: this is the last one
+};
+ListingPage parseListingPage(const XmlElement& root); // throws Error if anything in it is missing or makes no sense
+// Calls visit() for every object with this prefix. It never holds more than one page, however many objects there are.
+void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix,
+    const std::function<void(const ListedObject&)>& visit);
 
 std::string createUpload(S3Conn& c, const std::string& bucket, const std::string& key);
 // Returns only if the server confirmed that the object is complete. Throws OutcomeUnknown if nobody can tell, and any

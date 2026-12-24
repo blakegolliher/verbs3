@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "ops.h"
 
+#include <charconv>
+#include <cstring>
+#include <set>
 #include <utility>
 
 #include "cancel.h"
@@ -137,52 +140,97 @@ static std::string urlDecode(const std::string& s)
 {
     std::string out;
     for(size_t i = 0; i < s.size(); i++) {
-        if(s[i] == '%' && i + 2 < s.size()) {
-            out += char(strtol(s.substr(i + 1, 2).c_str(), nullptr, 16));
-            i += 2;
-        }
-        else
+        if(s[i] != '%') {
             out += s[i] == '+' ? ' ' : s[i];
+            continue;
+        }
+        const std::string digits = s.substr(i + 1, 2);
+        unsigned value = 0;
+        const char* const end = digits.data() + digits.size();
+        if(digits.size() != 2 || std::from_chars(digits.data(), end, value, 16).ptr != end)
+            throw Error("the name '" + s + "' is not encoded correctly");
+        out += char(value);
+        i += 2;
     }
     return out;
 }
 
-std::map<std::string, ObjectInfo> listPrefix(S3Conn& c, const std::string& bucket, const std::string& prefix)
+// Like 2026-12-31T23:59:59.000Z. Fractions of a second don't matter here.
+static std::optional<time_t> parseTime(const std::string& s)
 {
-    std::map<std::string, ObjectInfo> out;
-    std::string next;
+    tm t{};
+    const char* rest = strptime(s.c_str(), "%Y-%m-%dT%H:%M:%S", &t);
+    if(rest && *rest == '.')
+        rest += 1 + strspn(rest + 1, "0123456789");
+    if(!rest || std::string_view(rest) != "Z")
+        return {};
+    return timegm(&t);
+}
+
+static ListedObject parseListedObject(const XmlElement& item, bool encoded)
+{
+    const XmlElement* const name = item.child("Key");
+    if(!name || name->text.empty()) // not trimmed: a key may consist of spaces
+        throw Error("there is an object without a name");
+    ListedObject o;
+    o.key = encoded ? urlDecode(name->text) : name->text;
+    const std::string stated = item.child("Size") ? item.child("Size")->text : "";
+    const auto size = parseByteCount(stated);
+    if(!size)
+        throw Error("the size of " + o.key + " is '" + stated + "'");
+    const auto modified = parseTime(item.value("LastModified"));
+    if(!modified)
+        throw Error("the date of " + o.key + " is '" + item.value("LastModified") + "'");
+    o.size = *size;
+    o.modified = *modified;
+    return o;
+}
+
+ListingPage parseListingPage(const XmlElement& root)
+{
+    ListingPage page;
+    const bool encoded = root.value("EncodingType") == "url";
+    for(const XmlElement& item : root.children)
+        if(item.name == "Contents")
+            page.objects.push_back(parseListedObject(item, encoded));
+    const std::string more = root.value("IsTruncated");
+    if(more != "true" && more != "false")
+        throw Error("the server doesn't say whether there are more objects");
+    if(more == "true") {
+        page.next = root.value("NextContinuationToken");
+        if(page.next.empty())
+            throw Error("there are more objects, but the server doesn't say how to get them");
+    }
+    return page;
+}
+
+void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix,
+    const std::function<void(const ListedObject&)>& visit)
+{
+    const std::string failure = "cannot list " + where(bucket, prefix) + ": ";
+    std::set<std::string> tokens; // of all pages, so that a list that never ends is noticed
+    ListingPage page;
     do {
         S3Request req = request("GET", bucket, "");
         req.maxBody = 64 * 1024 * 1024;
         req.query = {{"list-type", "2"}, {"prefix", prefix}, {"encoding-type", "url"}};
-        if(!next.empty())
-            req.query.push_back({"continuation-token", next});
+        if(!page.next.empty())
+            req.query.push_back({"continuation-token", page.next});
         const Operation op = perform(c, req, "ListBucketResult");
         throwIfCancelled(c, op);
         if(op.answer != Answer::kSuccess)
-            throw Error("cannot list " + where(bucket, prefix) + ": " + op.error);
-        const XmlElement& page = op.document;
-        const bool encoded = page.value("EncodingType") == "url";
-        for(const XmlElement& item : page.children) {
-            if(item.name != "Contents")
-                continue;
-            const XmlElement* name = item.child("Key");
-            const std::string key = name ? name->text : ""; // not trimmed: a key may end with a space
-            const auto size = parseByteCount(item.value("Size"));
-            if(!size)
-                throw Error("cannot list " + where(bucket, prefix) + ": the size of " + key + " is '" +
-                    item.value("Size") + "'");
-            ObjectInfo o;
-            o.size = *size;
-            o.etag = item.value("ETag");
-            tm t{};
-            if(strptime(item.value("LastModified").c_str(), "%Y-%m-%dT%H:%M:%S", &t))
-                o.modified = timegm(&t);
-            out[encoded ? urlDecode(key) : key] = o;
+            throw Error(failure + op.error);
+        try {
+            page = parseListingPage(op.document);
         }
-        next = page.value("IsTruncated") == "true" ? page.value("NextContinuationToken") : "";
-    } while(!next.empty());
-    return out;
+        catch(const Error& e) {
+            throw Error(failure + e.what());
+        }
+        if(!page.next.empty() && !tokens.insert(page.next).second)
+            throw Error(failure + "the server wants to send the same page again");
+        for(const ListedObject& object : page.objects)
+            visit(object);
+    } while(!page.next.empty());
 }
 
 std::string createUpload(S3Conn& c, const std::string& bucket, const std::string& key)

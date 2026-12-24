@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -24,10 +25,11 @@ public:
         partSize_(partSize), parts_(partCount(object.size, partSize)), toWrite_(parts_)
     {
         fd_ = openDirect(tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
-        if(object_.size && posix_fallocate(fd_, 0, off_t(object_.size))) {
+        // Doesn't set errno, but returns the error
+        if(const int error = object_.size ? posix_fallocate(fd_, 0, off_t(object_.size)) : 0) {
             close(fd_);
             unlink(tmp_.c_str());
-            throw Error("not enough space for " + humanBytes(object_.size) + " at " + path_.string());
+            throwSystemError(error, "cannot reserve " + humanBytes(object_.size) + " for " + path_.string());
         }
     }
     ~DownloadSource() override
@@ -78,13 +80,13 @@ public:
             if(n < 0 && errno == EINTR)
                 continue;
             if(n <= 0)
-                throwErrno("cannot write " + tmp_);
+                throwSystemError(n < 0 ? errno : ENOSPC, "cannot write " + tmp_);
             put += n;
         }
         if(--toWrite_)
             return;
         if(ftruncate(fd_, off_t(object_.size)) || fsync(fd_) || rename(tmp_.c_str(), path_.c_str()))
-            throwErrno("cannot finish " + path_.string());
+            throwSystemError(errno, "cannot finish " + path_.string());
         filesDone = 1;
     }
 

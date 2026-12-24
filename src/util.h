@@ -12,6 +12,9 @@ struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// For calls that failed: "<what>: No such file or directory"
+[[noreturn]] void throwSystemError(int error, const std::string& what);
+
 // printf into a std::string
 std::string strf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 

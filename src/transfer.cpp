@@ -4,17 +4,11 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <cstring>
 #include <fcntl.h>
 
 #include "util.h"
 
 static constexpr uint64_t MAX_PARTS = 10000;
-
-void throwErrno(const std::string& what)
-{
-    throw Error(what + ": " + strerror(errno));
-}
 
 int openDirect(const std::string& path, int flags, mode_t mode)
 {
@@ -22,7 +16,7 @@ int openDirect(const std::string& path, int flags, mode_t mode)
     if(fd < 0 && errno == EINVAL) // e.g. tmpfs
         fd = open(path.c_str(), flags | O_CLOEXEC, mode);
     if(fd < 0)
-        throwErrno("cannot open " + path);
+        throwSystemError(errno, "cannot open " + path);
     return fd;
 }
 
