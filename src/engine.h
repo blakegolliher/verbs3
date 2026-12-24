@@ -235,6 +235,3 @@ private:
 
     std::unique_ptr<IoPool> pool_; // last, so that its threads end before anything they use
 };
-
-// Keep this process (and the memory it touches first) on the NIC's NUMA node.
-void bindToNode(int numaNode);

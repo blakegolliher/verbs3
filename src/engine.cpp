@@ -6,7 +6,6 @@
 #include <cstring>
 #include <limits>
 #include <new>
-#include <sched.h>
 #include <unistd.h>
 #include <utility>
 
@@ -15,23 +14,6 @@
 #include "protocol.h"
 #include "thread.h"
 #include "util.h"
-
-void bindToNode(int node)
-{
-    // cpulist looks like "0-63,128-191"
-    const std::string list = readLine("/sys/devices/system/node/node" + std::to_string(node) + "/cpulist");
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    for(const char* p = list.c_str(); *p;) {
-        char* e;
-        const long a = strtol(p, &e, 10), b = *e == '-' ? strtol(e + 1, &e, 10) : a;
-        for(long c = a; c <= b && c < CPU_SETSIZE; c++)
-            CPU_SET(c, &set);
-        p = *e == ',' ? e + 1 : e + strlen(e);
-    }
-    if(CPU_COUNT(&set))
-        sched_setaffinity(0, sizeof(set), &set);
-}
 
 // Empty if every sample of the buffer changed since it was stamped
 static std::string missingDataProblem(const char* buf, size_t size, uint64_t stamp)

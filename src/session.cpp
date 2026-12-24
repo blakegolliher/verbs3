@@ -3,10 +3,31 @@
 #include "session.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <sched.h>
 
-#include "engine.h"
 #include "route.h"
 #include "util.h"
+
+// Keeps this process, and with it the memory that it touches first, on the NUMA node of the NIC. That is only faster, so
+// a failure doesn't matter.
+static void bindToNode(int node)
+{
+    // Such as "0-63,128-191"
+    const std::string list = readLine("/sys/devices/system/node/node" + std::to_string(node) + "/cpulist");
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for(const char* p = list.c_str(); *p;) {
+        char* e;
+        const long a = strtol(p, &e, 10), b = *e == '-' ? strtol(e + 1, &e, 10) : a;
+        for(long c = a; c <= b && c < CPU_SETSIZE; c++)
+            CPU_SET(c, &set);
+        p = *e == ',' ? e + 1 : e + strlen(e);
+    }
+    if(CPU_COUNT(&set))
+        sched_setaffinity(0, sizeof(set), &set);
+}
 
 void Session::chooseNics(const Options& opt)
 {
