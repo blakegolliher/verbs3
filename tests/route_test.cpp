@@ -7,12 +7,9 @@
 
 #include <dlfcn.h>
 #include <netinet/in.h>
-#include <stdlib.h>
 #include <sys/socket.h>
 
 #include <atomic>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -22,6 +19,7 @@
 #include "ops.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
+#include "support/fake_system.h"
 #include "support/testing.h"
 
 namespace {
@@ -41,52 +39,7 @@ extern "C" int bind(int fd, const sockaddr* address, socklen_t size) noexcept {
 namespace verbs3 {
 namespace {
 
-namespace fs = std::filesystem;
-
 const std::string kZeroGid = "0000:0000:0000:0000:0000:0000:0000:0000";
-
-// A directory with what the system says about its NICs
-class FakeSystem {
- public:
-  FakeSystem() {
-    char name[] = "/tmp/verbs3-test-XXXXXX";
-    EXPECT(mkdtemp(name) != nullptr);
-    root_ = name;
-  }
-  ~FakeSystem() { fs::remove_all(root_); }
-
-  // `gid` is an IPv4 address or a complete GID.
-  void AddGid(const std::string& device, int port, int index,
-              const std::string& gid, const std::string& netdev,
-              const std::string& type = "RoCE v2") {
-    const fs::path at =
-        root_ / "class/infiniband" / device / "ports" / std::to_string(port);
-    Write(at / "gids" / std::to_string(index), AsGid(gid));
-    Write(at / "gid_attrs/types" / std::to_string(index), type);
-    Write(at / "gid_attrs/ndevs" / std::to_string(index), netdev);
-    Write(at / "rate", "200 Gb/sec (4X HDR)");
-    Write(root_ / "class/infiniband" / device / "device/numa_node", "1");
-    Write(root_ / "class/net" / netdev / "mtu", "9000");
-  }
-  std::vector<Nic> Nics() const { return roceNics(root_); }
-  std::string root() const { return root_; }
-
- private:
-  static std::string AsGid(const std::string& text) {
-    unsigned b[4];
-    if (sscanf(text.c_str(), "%u.%u.%u.%u", b, b + 1, b + 2, b + 3) != 4) {
-      return text;
-    }
-    return strf("0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x", b[0], b[1],
-                b[2], b[3]);
-  }
-  static void Write(const fs::path& file, const std::string& line) {
-    fs::create_directories(file.parent_path());
-    std::ofstream(file) << line << "\n";
-  }
-
-  fs::path root_;
-};
 
 // Two NICs like those of a real host, with the entries that don't count
 void AddTwoNics(FakeSystem& system) {

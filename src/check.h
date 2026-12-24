@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #pragma once
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include "nic.h"
@@ -15,7 +16,12 @@ struct CheckTarget {
     Rdma& rdma;
     S3Url parent; // the test object gets a random name below this
     int verbose = 0;
+    std::string sysfs = "/sys"; // where the counters of the NICs are
 };
-// Uploads, checks and downloads one object over one path, and deletes it again. Prints every step. Returns the number
-// of steps that failed. Throws Error if there is no way to go on, and Interrupted.
-int checkPath(const CheckTarget& target, size_t path);
+struct CheckResult {
+    int failed = 0;
+    int unknown = 0; // steps that could not be done. So far, only a NIC without counters is a reason for that.
+};
+// Uploads, checks and downloads one object over one path, and deletes it again. Prints every step. Throws Error if there
+// is no way to go on, and Interrupted.
+CheckResult checkPath(const CheckTarget& target, size_t path);

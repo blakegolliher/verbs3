@@ -22,9 +22,9 @@ class PlanTest(CliTest):
         return path
 
     def test_small_jobs(self):
-        for size, buffers in ((0, r"1 buffers of up to 1 B \(2.0 MiB"),
-                              (5 * MIB, r"1 buffers of up to 5.0 MiB \(6.0 MiB"),
-                              (5 * MIB + 1, r"2 buffers of up to 5.0 MiB \(12.0 MiB")):
+        for size, buffers in ((0, r"1 request slots, with buffers for up to 0 B each \(2.0 MiB"),
+                              (5 * MIB, r"1 request slots, .* 5.0 MiB each \(6.0 MiB"),
+                              (5 * MIB + 1, r"2 request slots, .* 5.0 MiB each \(12.0 MiB")):
             with self.subTest(size):
                 result = self.verbs3("cp", self.file(size), "s3://bucket/a", "--transport", "tcp",
                                      "--part-size", 5 * MIB)

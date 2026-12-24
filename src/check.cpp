@@ -10,6 +10,7 @@
 
 #include "buffer.h"
 #include "cancel.h"
+#include "counters.h"
 #include "ops.h"
 #include "protocol.h"
 #include "scratch.h"
@@ -56,7 +57,7 @@ public:
         fillRandom(data.data(), SIZE);
     }
 
-    int run()
+    CheckResult run()
     {
         try {
             if(uploadByRdma())
@@ -69,7 +70,7 @@ public:
             throw;
         }
         deleteTestObject();
-        return failures;
+        return steps;
     }
 
 private:
@@ -77,7 +78,7 @@ private:
     {
         auto buffer = std::make_unique<TransferBuffer>(HUGE_PAGE, &target.rdma);
         memcpy(buffer->data(), data.data(), SIZE);
-        const Counters before = readCounters(nics);
+        const std::vector<PortCounters> before = readCounters(nics, target.sysfs);
         maybeStored = true; // also if there is never an answer
         const bool ok = moveByRdma("PUT", buffer);
         if(ok)
@@ -96,7 +97,7 @@ private:
     {
         auto buffer = std::make_unique<TransferBuffer>(HUGE_PAGE, &target.rdma);
         memset(buffer->data(), PATTERN, SIZE);
-        const Counters before = readCounters(nics);
+        const std::vector<PortCounters> before = readCounters(nics, target.sysfs);
         if(!moveByRdma("GET", buffer))
             return;
         checkCounters("NIC counters for the GET", false, before);
@@ -187,10 +188,15 @@ private:
 
     void result(bool ok, const std::string& what, const std::string& detail)
     {
-        printf("  %s  %-34s %s\n", ok ? "PASS" : "FAIL", what.c_str(), detail.c_str());
-        fflush(stdout);
+        print(ok ? "PASS" : "FAIL", what, detail);
         if(!ok)
-            failures++;
+            steps.failed++;
+    }
+
+    static void print(const char* verdict, const std::string& what, const std::string& detail)
+    {
+        printf("  %-4s  %-34s %s\n", verdict, what.c_str(), detail.c_str());
+        fflush(stdout);
     }
 
     bool resultOfComparison(const std::string& what, const unsigned char* got)
@@ -215,15 +221,26 @@ private:
     }
 
     // Did the NIC move about SIZE bytes in the direction that this operation needs?
-    void checkCounters(const char* what, bool put, const Counters& before)
+    void checkCounters(const char* what, bool put, const std::vector<PortCounters>& before)
     {
-        Counters d = readCounters(nics) - before;
+        const std::vector<PortChanges> changes = changesBetween(before, readCounters(nics, target.sysfs));
+        const auto increase = [&](const char* name) {
+            const auto& by = changes.at(0).by; // of the only NIC
+            const auto found = by.find(name);
+            return found == by.end() ? std::nullopt : found->second;
+        };
         // When the server is on this very NIC (local tests), all data counts as received only.
         const char* moved = put && conn.path().ip != nics[0].ipv4 ? "port_xmit_data" : "port_rcv_data";
-        const char* ops = put ? "rx_read_requests" : "rx_write_requests";
-        result(d[moved] >= SIZE && d[ops] > 0, what,
-            strf("%s +%s, %s +%llu%s", moved, humanBytes(d[moved]).c_str(), ops, (unsigned long long)d[ops],
-                d[moved] > 2 * SIZE ? "  (includes other traffic on this port)" : ""));
+        const char* operations = put ? "rx_read_requests" : "rx_write_requests";
+        const std::optional<uint64_t> bytes = increase(moved), count = increase(operations);
+        if(!bytes || !count) {
+            print("n/a", what, std::string("this NIC doesn't tell: ") + (bytes ? operations : moved));
+            steps.unknown++;
+            return;
+        }
+        result(*bytes >= SIZE && *count > 0, what,
+            strf("%s +%s, %s +%llu%s", moved, humanBytes(*bytes).c_str(), operations, (unsigned long long)*count,
+                *bytes > 2 * SIZE ? "  (includes other traffic on this port)" : ""));
     }
 
     const CheckTarget& target;
@@ -234,12 +251,12 @@ private:
     bool maybeStored = false; // an upload was sent
     bool stored = false;      // the server says so
     std::string version;
-    int failures = 0;
+    CheckResult steps;
 };
 
 } // namespace
 
-int checkPath(const CheckTarget& target, size_t path)
+CheckResult checkPath(const CheckTarget& target, size_t path)
 {
     return PathCheck(target, path).run();
 }
@@ -253,8 +270,8 @@ int runCheck(const Options& opt)
     fputs(session.about().c_str(), stdout);
     requireUnversionedBucket(*controlConnection(session), url.bucket);
 
-    const CheckTarget target{session.s3, session.nics, *session.rdma, url, opt.verbose};
-    size_t bad = 0;
+    const CheckTarget target{session.s3, session.nics, *session.rdma, url, opt.verbose, "/sys"};
+    size_t bad = 0, unconfirmed = 0;
     const size_t n = session.s3.paths.size();
     for(size_t i = 0; i < n; i++) {
         throwIfInterrupted();
@@ -262,11 +279,14 @@ int runCheck(const Options& opt)
         const Endpoint& e = session.s3.endpoints[p.endpoint];
         printf("\nPath %zu of %zu: %s://%s at %s, through %s\n", i + 1, n, e.tls ? "https" : "http",
             e.authority().c_str(), p.ip.c_str(), session.nics[p.nic].ibdev.c_str());
-        bad += checkPath(target, i) > 0;
+        const CheckResult steps = checkPath(target, i);
+        bad += steps.failed > 0;
+        unconfirmed += steps.unknown > 0;
     }
     if(bad)
         printf("\nRDMA is NOT working%s.\n", bad == n ? "" : strf(" on %zu of %zu paths", bad, n).c_str());
     else
-        printf("\nRDMA works in both directions%s.\n", n == 1 ? "" : strf(" on all %zu paths", n).c_str());
+        printf("\nRDMA works in both directions%s.%s\n", n == 1 ? "" : strf(" on all %zu paths", n).c_str(),
+            unconfirmed ? " All data arrived, but there are no NIC counters that confirm how." : "");
     return bad ? 1 : 0;
 }

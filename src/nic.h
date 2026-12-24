@@ -3,7 +3,6 @@
 #pragma once
 #include <array>
 #include <cstdint>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -31,9 +30,3 @@ void readDetails(Nic& nic, const std::string& sysfs = "/sys"); // the rest
 
 // The 16 bytes of the RoCE GID of an IPv4 address
 std::array<uint8_t, 16> gidOf(const std::string& ipv4);
-
-// Port counters from sysfs. They are device-wide, so other traffic shows up in them too.
-using Counters = std::map<std::string, uint64_t>;
-Counters readCounters(const std::vector<Nic>& nics); // the sum
-Counters operator-(const Counters& after, const Counters& before);
-void printCounters(const Counters& delta, const char* period = "this run");

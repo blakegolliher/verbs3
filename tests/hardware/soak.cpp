@@ -10,6 +10,7 @@
 #include <mutex>
 #include <random>
 
+#include "counters.h"
 #include "engine.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
@@ -153,7 +154,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
   engine.openConnections(target.parent.bucket);
   OwnedObjects owned(target.s3, target.parent, "soak");
   SoakSource source(owned, settings, engine.slots());
-  const Counters before = readCounters(target.nics);
+  const std::vector<PortCounters> before = readCounters(target.nics);
   std::string error;
   source.Start(settings.seconds);
   try {
@@ -163,7 +164,10 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
   }
   source.Report();
   if (!target.nics.empty()) {
-    printCounters(readCounters(target.nics) - before);
+    std::fputs(counterText(changesBetween(before, readCounters(target.nics)),
+                           "this run")
+                   .c_str(),
+               stdout);
   }
   if (error.empty() && source.verified() == 0) {
     error = "no download was verified, so this run shows nothing";

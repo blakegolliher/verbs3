@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <fcntl.h>
 
+#include "counters.h"
 #include "util.h"
 
 int openDirect(const std::string& path, int flags, mode_t mode)
@@ -51,11 +52,12 @@ std::unique_ptr<S3Conn> controlConnection(const Session& s)
 RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress* progress,
                      const char* period)
 {
-    if(!opt.verbose || s.nics.empty())
+    if(!opt.verbose)
         return engine.run(source, progress);
-    const Counters before = readCounters(s.nics);
+    const std::vector<PortCounters> before = readCounters(s.nics);
     RunStats stats = engine.run(source, progress);
-    printCounters(readCounters(s.nics) - before, period);
+    fputs(slotTimeText(stats).c_str(), stdout);
+    fputs(counterText(changesBetween(before, readCounters(s.nics)), period).c_str(), stdout);
     return stats;
 }
 
@@ -70,9 +72,9 @@ void printSetup(const Options& opt, const Session& s, const Engine& e, double se
     const BufferPlan& plan = e.buffers();
     if(opt.verbose)
         fputs(s.about().c_str(), stdout);
-    printf("Setup took %.2f s: %zu %sbuffers of up to %s (%s%s), %zu connections\n", seconds, plan.slots(),
-        s.rdma ? "registered " : "", humanBytes(std::max<uint64_t>(plan.requestSize, 1)).c_str(),
-        humanBytes(plan.bytes()).c_str(), e.hugePages() ? ", huge pages" : "", plan.slots());
+    printf("Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each (%s%s)\n", seconds, plan.slots(),
+        s.rdma ? "registered " : "", humanBytes(plan.requestSize).c_str(), humanBytes(plan.bytes()).c_str(),
+        e.hugePages() ? ", huge pages" : "");
     printLimit(plan);
 }
 
@@ -82,10 +84,6 @@ void printResult(const char* verb, const RunStats& st, bool rdma, size_t files)
     printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb, humanBytes(st.bytes).c_str(), files,
         files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, rdma ? "RDMA" : "TCP");
     printRetries(st.retries);
-    const double both = st.waitingForDisk + st.waitingForNetwork;
-    if(st.seconds > 0.5 && both > 0 && st.waitingForDisk / both > 0.6)
-        printf("The local disk was the limit: on average %.0f%% of the active buffers were waiting for it, and only "
-               "%.0f%% for the network.\n", 100 * st.waitingForDisk / both, 100 * st.waitingForNetwork / both);
 }
 
 int runCp(const Options& opt)

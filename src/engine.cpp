@@ -174,10 +174,15 @@ void Engine::throwFailure()
 // Hands the slot to an I/O thread, until handleReturnedSlots() or shutDown() takes it back.
 void Engine::submit(Worker& w, Slot& s, IoOperation operation)
 {
-    pool_->submit([this, &w, &s, operation](S3Conn& control) {
+    pool_->submit([this, &w, &s, operation, queued = now()](S3Conn& control) {
+        const double start = now(), controlBefore = control.busySeconds();
         runIo(s, operation, control);
+        const double end = now(), controlSeconds = control.busySeconds() - controlBefore;
         {
             const std::lock_guard lock(w.mutex);
+            w.ioSeconds.queue += start - queued;
+            w.ioSeconds.files += end - start - controlSeconds;
+            w.ioSeconds.control += controlSeconds;
             w.returned.push_back(&s);
             w.slotReturned.notify_one();
         }
@@ -250,8 +255,10 @@ void Engine::startDueRetries(Worker& w)
     if(w.count(SlotState::kBackoff) == 0)
         return;
     for(auto& s : w.slots)
-        if(s->state == SlotState::kBackoff && now() >= s->retryAt)
+        if(const double time = now(); s->state == SlotState::kBackoff && time >= s->retryAt) {
+            w.backoffSeconds += time - s->backoffSince;
             startRequest(w, *s);
+        }
 }
 
 bool Engine::handleFinishedRequests(Worker& w)
@@ -358,6 +365,7 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
     checkMulti(curl_multi_remove_handle(w.multi.get(), s.conn->handle()), "end a request");
     enter(w, s, SlotState::kIdle);
     const S3Response r = s.conn->finish(result);
+    w.dataSeconds += r.seconds;
     const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
 
     std::string problem = payloadProblem(s.task.req, r);
@@ -400,7 +408,8 @@ void Engine::retry(Worker& w, Slot& s, const std::string& problem)
     }
     if(cfg_.verbose)
         fprintf(stderr, "retrying %s\n", problem.c_str());
-    s.retryAt = now() + cfg_.retryDelay(s.failures);
+    s.backoffSince = now();
+    s.retryAt = s.backoffSince + cfg_.retryDelay(s.failures);
     enter(w, s, SlotState::kBackoff);
 }
 
@@ -481,16 +490,13 @@ void printProgress(const Progress& p, uint64_t bytes, double current, double ave
     fflush(stdout);
 }
 
-// What the main thread does while the workers work
-class Watch {
+// The line that shows how far a transfer is, for somebody who watches. In a file it is one line every 5 seconds.
+class ProgressLine {
 public:
-    Watch(const Progress* progress, double start) : progress(progress), start(start), shown(start) {}
+    ProgressLine(const Progress* progress, double start) : progress(progress), start(start), shown(start) {}
 
-    void sample(size_t slotsWaitingForDisk, size_t slotsWaitingForNetwork, uint64_t bytes)
+    void update(uint64_t bytes)
     {
-        disk += double(slotsWaitingForDisk);
-        network += double(slotsWaitingForNetwork);
-        samples++;
         const double t = now();
         if(!progress || t - shown < (tty ? 0.25 : 5))
             return;
@@ -499,11 +505,9 @@ public:
         shownBytes = bytes;
     }
 
-    void finish(RunStats& stats, uint64_t bytes) const
+    void finish(uint64_t bytes, double seconds) const
     {
-        stats.waitingForDisk = disk / std::max(samples, 1.0);
-        stats.waitingForNetwork = network / std::max(samples, 1.0);
-        const double average = double(bytes) / stats.seconds;
+        const double average = double(bytes) / seconds;
         if(progress && tty)
             printProgress(*progress, bytes, average, average, tty, true);
     }
@@ -512,7 +516,6 @@ private:
     const Progress* const progress; // null: show nothing
     const double start;
     const bool tty = isatty(STDOUT_FILENO);
-    double disk = 0, network = 0, samples = 0;
     double shown; // when, and how many bytes it was then
     uint64_t shownBytes = 0;
 };
@@ -531,6 +534,27 @@ void printRetries(const RetryStats& stats)
         printf("  %s\n", reason.c_str());
     if(stats.retries > stats.reasons.size())
         printf("  ...\n");
+}
+
+std::string slotTimeText(const RunStats& stats)
+{
+    if(stats.slots == 0 || stats.seconds <= 0)
+        return "";
+    const SlotSeconds& s = stats.slotSeconds;
+    const double busy = s.queue + s.files + s.control + s.data + s.backoff;
+    const double all = double(stats.slots) * stats.seconds;
+    const std::pair<double, const char*> parts[] = {
+        {s.data, "moved data"},
+        {s.files, "read or wrote files"},
+        {s.queue, "waited for an I/O thread"},
+        {s.control, "made control requests"},
+        {s.backoff, "waited before another attempt"},
+        {std::max(0.0, all - busy), "had nothing to do"},
+    };
+    std::string text = strf("Of the %zu request slots, on average over %.2f s:\n", stats.slots, stats.seconds);
+    for(const auto& [seconds, what] : parts)
+        text += strf("  %8.2f  %s\n", seconds / stats.seconds, what);
+    return text;
 }
 
 void Engine::openConnections(const std::string& bucket)
@@ -559,8 +583,11 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
     stop_ = false;
     failure_ = nullptr;
     retries_ = {};
-    for(auto& w : workers_)
+    for(auto& w : workers_) {
         w->bytes = 0;
+        w->dataSeconds = w->backoffSeconds = 0;
+        w->ioSeconds = {};
+    }
     RunStats stats;
     std::atomic<size_t> finished{0};
     const double start = now();
@@ -569,19 +596,16 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
         finished++;
     });
     try {
-        Watch watch(progress, start);
+        ProgressLine line(progress, start);
         for(; finished < threads.size(); usleep(2000)) {
             if(interrupt && *interrupt && !stop_)
                 fail(std::make_exception_ptr(Interrupted()));
             if(now() > deadline && !stop_)
                 fail(std::make_exception_ptr(Error("there was not enough time")));
-            size_t disk = 0, network = 0;
-            for(const auto& w : workers_)
-                disk += w->slotsInIo(), network += w->count(SlotState::kSending);
-            watch.sample(disk, network, bytesDone());
+            line.update(bytesDone());
         }
         stats.seconds = now() - start;
-        watch.finish(stats, bytesDone());
+        line.finish(bytesDone(), stats.seconds);
     }
     catch(...) {
         fail(std::current_exception());
@@ -590,6 +614,8 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
     source_ = nullptr;
 
     stats.bytes = bytesDone();
+    stats.slots = slots();
+    stats.slotSeconds = slotSeconds();
     stats.retries = std::move(retries_);
     try {
         throwFailure();
@@ -599,6 +625,20 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
             throw;
     }
     return stats;
+}
+
+SlotSeconds Engine::slotSeconds()
+{
+    SlotSeconds sum;
+    for(auto& w : workers_) {
+        const std::lock_guard lock(w->mutex);
+        sum.queue += w->ioSeconds.queue;
+        sum.files += w->ioSeconds.files;
+        sum.control += w->ioSeconds.control;
+        sum.data += w->dataSeconds;
+        sum.backoff += w->backoffSeconds;
+    }
+    return sum;
 }
 
 uint64_t Engine::bytesDone() const

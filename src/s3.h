@@ -120,7 +120,8 @@ public:
     void cancelOn(const std::atomic<bool>* flag) { cancelFlag = flag; }
     void cancelAt(double time) { deadline = time; }
     bool cancelled() const { return (cancelFlag && *cancelFlag) || now() >= deadline; }
-    void pause(double seconds) const; // returns early if cancelled
+    void pause(double seconds); // returns early if cancelled
+    double busySeconds() const { return busy; } // how long all requests and pauses took so far
     bool verbose() const { return cfg.verbose > 0; }
     const Path& path() const { return route; }
 
@@ -158,6 +159,7 @@ private:
     const S3Request* request = nullptr;
     S3Response response;
     double started = 0, cancelSeen = 0;
+    double busy = 0;
     bool callbackFailed = false;
 };
 

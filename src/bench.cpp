@@ -192,9 +192,9 @@ int runBench(const Options& opt)
         s.s3.paths.size() == 1 ? "" : "s", cfg.buffers.threads, cfg.buffers.concurrency,
         humanBytes(opt.partSize).c_str());
     fputs(s.about().c_str(), stdout);
-    printf("Setup took %.2f s: %zu %sbuffers (%s%s), %zu connections\n", now() - t0, engine.slots(),
-        s.rdma ? "registered " : "", humanBytes(cfg.buffers.bytes()).c_str(), engine.hugePages() ? ", huge pages" : "",
-        engine.slots());
+    printf("Setup took %.2f s: %zu request slots, each with a connection and a %sbuffer (%s%s)\n", now() - t0,
+        engine.slots(), s.rdma ? "registered " : "", humanBytes(cfg.buffers.bytes()).c_str(),
+        engine.hugePages() ? ", huge pages" : "");
     printLimit(cfg.buffers);
 
     BenchSource::Setup setup;

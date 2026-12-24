@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // The check command with a fake store and a fake NIC. That NIC has no counters,
-// so the two steps that look at them always fail here.
+// unless a test makes some.
 #include "check.h"
 
 #include <chrono>
@@ -11,28 +11,30 @@
 #include "cancel.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
+#include "support/fake_system.h"
 #include "support/testing.h"
 
 namespace verbs3 {
 namespace {
-
-constexpr int kCounterSteps = 2;
 
 struct Fixture {
   FakeNic nic;
   FakeStore store{&nic};
   S3Config config = store.Config();
   std::vector<Nic> nics{1};
+  std::string sysfs = "/nothing-here";
 
-  int Check() {
-    return checkPath({config, nics, nic, {"bucket", "test/"}, 0}, 0);
+  CheckResult Check() {
+    return checkPath({config, nics, nic, {"bucket", "test/"}, 0, sysfs}, 0);
   }
 };
 
 TEST(EverythingWorks) {
   Fixture f;
   f.store.Put("test/mine", "stays");
-  EXPECT_EQ(f.Check(), kCounterSteps);
+  const CheckResult steps = f.Check();
+  EXPECT_EQ(steps.failed, 0);
+  EXPECT_EQ(steps.unknown, 2);  // no counters
   EXPECT_EQ(f.store.objects().size(), 1u);
   EXPECT_EQ(f.store.Count("PUT"), 1u);
   EXPECT_EQ(f.store.Count("HEAD"), 1u);
@@ -52,7 +54,7 @@ TEST(ObjectIsDeletedAfterAnUploadWithoutAnAnswer) {
   lost.answer = false;
   f.store.set_faults(
       [&](const StoreRequest& r) { return FaultFor(r, "PUT", lost); });
-  EXPECT_EQ(f.Check(), 1);
+  EXPECT_EQ(f.Check().failed, 1);
   EXPECT(f.store.objects().empty());
   EXPECT_EQ(f.store.Count("DELETE"), 1u);
 }
@@ -63,9 +65,42 @@ TEST(MissingDataIsNoticed) {
   nothing_moved.rdma_bytes = 0;
   f.store.set_faults(
       [&](const StoreRequest& r) { return FaultFor(r, "GET", nothing_moved); });
-  EXPECT_EQ(f.Check(), kCounterSteps + 1);
+  EXPECT_EQ(f.Check().failed, 1);
   EXPECT(f.store.objects().empty());
   EXPECT_EQ(f.nic.live_registrations(), 0u);
+}
+
+// W17: a counter that doesn't move is a failure, unlike one that isn't there.
+TEST(CountersHaveToMove) {
+  for (const bool move : {true, false}) {
+    FakeSystem system;
+    system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
+    Fixture f;
+    f.nics = system.Nics();
+    f.sysfs = system.root();
+    const auto count = [&](const std::string& data, const std::string& requests,
+                           int value) {
+      system.SetCounter("mlx5_0", 1, "counters/" + data,
+                        std::to_string(value * (1 << 20) / 4));
+      system.SetCounter("mlx5_0", 1, "hw_counters/" + requests,
+                        std::to_string(value));
+    };
+    count("port_xmit_data", "rx_read_requests", 1);
+    count("port_rcv_data", "rx_write_requests", 1);
+    f.store.set_faults([&](const StoreRequest& request) {
+      if (move && request.headers.count("x-amz-rdma-token") > 0) {
+        if (request.method == "PUT") {
+          count("port_xmit_data", "rx_read_requests", 2);
+        } else {
+          count("port_rcv_data", "rx_write_requests", 2);
+        }
+      }
+      return Fault{};
+    });
+    const CheckResult steps = f.Check();
+    EXPECT_EQ(steps.failed, move ? 0 : 2);
+    EXPECT_EQ(steps.unknown, 0);
+  }
 }
 
 TEST(OnlyTheOwnVersionIsDeleted) {

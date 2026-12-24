@@ -226,6 +226,9 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
   (DC target number and GID; the LID is 0 on Ethernet).
 - **server verb** is inferred from the protocol. The client can't observe which operation the server posts,
   but the counters below show it.
+- **Request slots**: every slot has one request at a time, with a buffer of its own. verbs3 prints on average how many
+  of them moved data, read or wrote files, waited for one of the I/O threads (16 at most), made other S3 requests, or
+  waited before another attempt. That says where the time went, but not what would make it faster.
 - **NIC counters** cover the whole port for the duration of the run, so other traffic counts too:
 
 | Counter | Meaning |
@@ -250,7 +253,8 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 | HTTP works, but RDMA requests fail with HTTP 500 or time out | MTU mismatch, wrong `--dc-key`, or a firewall that blocks RoCE (UDP port 4791) |
 | `could not register a ... buffer` | The locked memory limit is too low. Check `ulimit -l`. |
 | Certificate error | Install the CA certificate on this host, point `SSL_CERT_FILE` to it, or use `--insecure` if you accept the risk. |
-| `The local disk was the limit` | Not an error. `bench` shows what the network can do. |
+| `cp` or `sync` is slower than `bench` | `-v` shows what the request slots did. If many of them read or wrote files, look at the disk. |
+| `n/a` for a NIC counter | This NIC or its driver doesn't have the counter, or it was reset. Nothing is wrong with the data. |
 
 ## Build from source
 

@@ -424,6 +424,7 @@ S3Response S3Conn::finish(CURLcode result)
         response.curlError = "can't connect from the local address " + route.source + ": " + response.curlError;
     checkLocalAddress();
     response.seconds = now() - started;
+    busy += response.seconds;
     response.requestHead = withoutSecrets(response.requestHead);
     response.responseHead = withoutSecrets(response.responseHead);
     return std::move(response);
@@ -515,11 +516,12 @@ int S3Conn::onProgress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_
     return 1;
 }
 
-void S3Conn::pause(double seconds) const
+void S3Conn::pause(double seconds)
 {
-    const double end = now() + seconds;
+    const double start = now(), end = start + seconds;
     for(double left = seconds; left > 0 && !cancelled(); left = end - now())
         usleep(useconds_t(std::min(left, 0.02) * 1e6) + 1);
+    busy += now() - start;
 }
 
 int S3Conn::onDebug(CURL*, curl_infotype type, char* data, size_t size, void* self)

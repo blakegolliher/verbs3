@@ -82,12 +82,24 @@ struct RetryStats {
 };
 void printRetries(const RetryStats& stats); // nothing if there were none
 
+// What the slots did, in seconds, added up over all of them. What is missing to slots x time had nothing to do.
+struct SlotSeconds {
+    double queue = 0;   // waited for an I/O thread
+    double files = 0;   // was in fill() or drain(), but not in a control request there
+    double control = 0; // control requests of fill() and drain(), with the pauses between their attempts
+    double data = 0;    // requests of the engine, every attempt from its start to its complete reply
+    double backoff = 0; // waited before another attempt
+};
+
 struct RunStats {
     uint64_t bytes = 0;
     double seconds = 0;
-    double waitingForDisk = 0, waitingForNetwork = 0; // average number of slots
+    size_t slots = 0;
+    SlotSeconds slotSeconds; // incomplete if the run failed
     RetryStats retries;
 };
+// Several lines for the user, or nothing if nothing was measured
+std::string slotTimeText(const RunStats& stats);
 
 class Engine {
 public:
@@ -142,7 +154,7 @@ private:
         Task task;
         SlotState state = SlotState::kIdle;
         int failures = 0; // of the task's request
-        double retryAt = 0;
+        double backoffSince = 0, retryAt = 0;
 
         char* data() const { return buffer ? buffer->data() : nullptr; }
     };
@@ -154,13 +166,15 @@ private:
         std::unique_ptr<CURLM, MultiCleanup> multi; // above the slots, so that their connections end first
         std::vector<std::unique_ptr<Slot>> slots;
         std::unordered_map<CURL*, Slot*> slotOf;
-        std::array<std::atomic<size_t>, SLOT_STATES> slotsIn{}; // only the worker changes it, others may read it
-        std::atomic<uint64_t> bytes{0};                         // the same
+        std::array<size_t, SLOT_STATES> slotsIn{};
+        double dataSeconds = 0, backoffSeconds = 0; // see SlotSeconds
+        std::atomic<uint64_t> bytes{0};             // only the worker changes it, others may read it
 
         // The slots whose fill or drain ended. An I/O thread that puts one here is done with it.
         std::mutex mutex;
         std::condition_variable slotReturned;
         std::vector<Slot*> returned; // guarded by mutex; has room for all slots, so adding one can't fail
+        SlotSeconds ioSeconds;       // guarded by mutex
 
         size_t count(SlotState state) const { return slotsIn[size_t(state)]; }
         size_t slotsInIo() const { return count(SlotState::kFilling) + count(SlotState::kDraining); }
@@ -174,6 +188,7 @@ private:
     RunStats execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline);
 
     uint64_t bytesDone() const;
+    SlotSeconds slotSeconds();
 
     void work(Worker& w) noexcept;
     void handleReturnedSlots(Worker& w);
