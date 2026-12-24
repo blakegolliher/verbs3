@@ -55,6 +55,8 @@ public:
     virtual void fill(Task&, char* /*buf*/, S3Conn& /*control*/) {} // before the request
     virtual FinishAction finish(Task&, const S3Response&, char* /*buf*/) { return FinishAction::kComplete; }
     virtual void drain(Task&, char* /*buf*/, S3Conn& /*control*/) {} // after the request
+    // The request of this task failed for good. False: that ends the run.
+    virtual bool tolerate(const Task&, const std::string& /*problem*/) { return false; }
     virtual bool complete() const { return false; } // everything was transferred and finished
     virtual double start() const { return 0; }      // latencies of earlier requests don't count
 };
@@ -75,7 +77,8 @@ struct Progress {
 };
 
 struct RetryStats {
-    uint64_t retries = 0;             // a request can have several
+    uint64_t requests = 0; // that had to be sent more than once
+    uint64_t retries = 0;  // how often in all
     std::vector<std::string> reasons; // of the first few
 };
 void printRetries(const RetryStats& stats); // nothing if there were none
@@ -102,7 +105,7 @@ public:
     // Runs until the source has no more work. Throws the first error, or Interrupted after Ctrl-C. The engine can be
     // used again in every case.
     RunStats run(Source& source, const Progress* progress = nullptr);
-    // The same for work that has to be done even after Ctrl-C. Gives up after `seconds`.
+    // The same for work that has to be done even after Ctrl-C, but with an end: gives up after `seconds`.
     void cleanUp(Source& source, double seconds);
 
     void fillBuffers(); // with random data
@@ -188,6 +191,7 @@ private:
     void startRequest(Worker& w, Slot& s);
     void requestDone(Worker& w, Slot& s, CURLcode result);
     void retry(Worker& w, Slot& s, const std::string& problem);
+    void retireBuffer(Slot& s);
     void replaceBuffer(Slot& s);
     void taskDone(Worker& w, Slot& s);
     void logRequest(const Slot& s, const S3Response& r);

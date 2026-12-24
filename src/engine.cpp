@@ -83,8 +83,10 @@ Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma) :
     // Faulting the pages in is most of the cost of registering them, so do that in parallel.
     startThreads([this](Worker& w) {
         for(const auto& s : w.slots)
-            if(!stop_)
+            if(!stop_) {
+                throwIfInterrupted();
                 prepare(w, *s, true);
+            }
     }).clear();
     throwFailure();
     // Measured on one NVMe drive: 8 to 32 threads read at full speed, 64 at little more than half of it.
@@ -303,11 +305,9 @@ void Engine::shutDown(Worker& w) noexcept
     }
     for(auto& s : w.slots) {
         enter(w, *s, SlotState::kIdle);
-        if(!s->exposed)
-            continue;
-        s->exposed = false;
         try {
-            TransferBuffer::retire(std::move(s->buffer));
+            if(s->exposed)
+                retireBuffer(*s);
         }
         catch(...) {
             fail(std::current_exception());
@@ -383,9 +383,13 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
             strf(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "";
         problem = q.method + " s3://" + q.bucket + "/" + q.key + range + ": " + problem;
         s.failures++;
-        if(s.failures >= s.task.attempts || !retryable(r, rdma))
+        if(s.failures < s.task.attempts && retryable(r, rdma))
+            return retry(w, s, problem);
+        if(!source_->tolerate(s.task, problem))
             throw Error(problem);
-        return retry(w, s, problem);
+        if(s.exposed)
+            retireBuffer(s);
+        return begin(w, s);
     }
 
     s.exposed = false; // the server says that it is done, and all of the data is there
@@ -403,6 +407,7 @@ void Engine::retry(Worker& w, Slot& s, const std::string& problem)
         replaceBuffer(s);
     {
         const std::lock_guard lock(mutex_);
+        retries_.requests += s.failures == 1;
         retries_.retries++;
         if(retries_.reasons.size() < 20)
             retries_.reasons.push_back(problem);
@@ -413,15 +418,21 @@ void Engine::retry(Worker& w, Slot& s, const std::string& problem)
     enter(w, s, SlotState::kBackoff);
 }
 
-// The server may still use the old buffer, see buffer.h.
+// The server may still use the buffer, see buffer.h. If the slot needs another one, prepare() makes it.
+void Engine::retireBuffer(Slot& s)
+{
+    s.exposed = false;
+    TransferBuffer::retire(std::move(s.buffer));
+}
+
 void Engine::replaceBuffer(Slot& s)
 {
     // While the old registration still exists, so that the new one can't get the same key
     auto fresh = std::make_unique<TransferBuffer>(bufSize_, rdma_);
     if(s.task.transfer == Transfer::kUpload)
         memcpy(fresh->data(), s.data(), s.task.len);
-    s.exposed = false;
-    TransferBuffer::retire(std::exchange(s.buffer, std::move(fresh)));
+    retireBuffer(s);
+    s.buffer = std::move(fresh);
 }
 
 void Engine::taskDone(Worker& w, Slot& s)
@@ -525,7 +536,10 @@ void printRetries(const RetryStats& stats)
 {
     if(!stats.retries)
         return;
-    printf("%llu request%s had to be retried:\n", (unsigned long long)stats.retries, stats.retries == 1 ? "" : "s");
+    printf("%llu request%s had to be retried", (unsigned long long)stats.requests, stats.requests == 1 ? "" : "s");
+    if(stats.retries > stats.requests)
+        printf(", %llu times in all", (unsigned long long)stats.retries);
+    printf(":\n");
     for(const std::string& reason : stats.reasons)
         printf("  %s\n", reason.c_str());
     if(stats.retries > stats.reasons.size())
@@ -552,6 +566,8 @@ void Engine::cleanUp(Source& source, double seconds)
 
 RunStats Engine::execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline)
 {
+    if(interrupt && *interrupt)
+        throw Interrupted();
     source_ = &source;
     stop_ = false;
     failure_ = nullptr;
@@ -596,7 +612,7 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
         throwFailure();
     }
     catch(const Interrupted&) {
-        if(!source.complete()) // otherwise there was nothing left that it could stop
+        if(!source.complete()) // otherwise it came too late to stop anything
             throw;
     }
     return stats;

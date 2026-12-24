@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "cancel.h"
 
-#include <algorithm>
 #include <csignal>
 #include <unistd.h>
 
@@ -23,12 +22,10 @@ void installSignalHandlers()
     signal(SIGPIPE, SIG_IGN);
 }
 
-void sleepUnless(const CancelFlag* cancel, double seconds)
+void throwIfInterrupted()
 {
-    static constexpr double LONGEST_NAP = 0.02;
-    const double end = now() + seconds;
-    for(double left = seconds; left > 0 && !(cancel && *cancel); left = end - now())
-        usleep(useconds_t(std::min(left, LONGEST_NAP) * 1e6) + 1);
+    if(interrupted)
+        throw Interrupted();
 }
 
 double retryDelay(int failures)

@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "ops.h"
 
-#include <unistd.h>
 #include <utility>
 
+#include "cancel.h"
 #include "protocol.h"
 #include "util.h"
 #include "xml.h"
@@ -93,9 +93,16 @@ static Operation perform(S3Conn& c, const S3Request& req, const std::string& exp
         if(c.verbose())
             fprintf(stderr, "retrying %s %s: %s\n", req.method.c_str(), where(req.bucket, req.key).c_str(),
                 op.error.c_str());
-        usleep(100000 << (2 * (op.attempts - 1)));
+        c.pause(retryDelay(op.attempts));
     }
     return op;
+}
+
+// For operations that change nothing, so it doesn't matter how far they got
+static void throwIfCancelled(const S3Conn& c, const Operation& op)
+{
+    if(op.answer != Answer::kSuccess && c.cancelled())
+        throw Interrupted();
 }
 
 static S3Request request(const char* method, const std::string& bucket, const std::string& key)
@@ -112,6 +119,7 @@ std::optional<ObjectInfo> headObject(S3Conn& c, const std::string& bucket, const
     const Operation op = perform(c, request("HEAD", bucket, key));
     if(op.response.status == 404)
         return {};
+    throwIfCancelled(c, op);
     if(op.answer != Answer::kSuccess)
         throw Error(where(bucket, key) + ": " + op.error);
     const std::string length = op.response.header("content-length");
@@ -150,6 +158,7 @@ std::map<std::string, ObjectInfo> listPrefix(S3Conn& c, const std::string& bucke
         if(!next.empty())
             req.query.push_back({"continuation-token", next});
         const Operation op = perform(c, req, "ListBucketResult");
+        throwIfCancelled(c, op);
         if(op.answer != Answer::kSuccess)
             throw Error("cannot list " + where(bucket, prefix) + ": " + op.error);
         const XmlElement& page = op.document;
@@ -226,14 +235,14 @@ void completeUpload(S3Conn& c, const std::string& bucket, const std::string& key
 bool abortUpload(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& id)
 {
     // A part that was in flight can still land after the abort, so check and abort again if needed.
-    for(int i = 0; i < 10; i++) {
+    for(int i = 0; i < 10 && !c.cancelled(); i++) {
         S3Request req = request("DELETE", bucket, key);
         req.query = {{"uploadId", id}};
         perform(c, req);
         req.method = "GET"; // ListParts
         if(perform(c, req).response.status == 404)
             return true;
-        usleep(200000);
+        c.pause(0.2);
     }
     return false;
 }

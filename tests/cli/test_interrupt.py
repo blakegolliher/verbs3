@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+"""Ctrl-C in every phase of a command, and failures while cleaning up. W10
+
+The first Ctrl-C ends the command with exit code 130, unless its result is
+already published. It still cleans up. The second one ends it at once.
+"""
+
+import os
+import signal
+import threading
+import time
+import unittest
+
+from cli_test import CliTest, KIB, MIB
+from fake_s3 import NO_ANSWER, Reply, error, wait_until
+
+SOON = 8  # seconds: much less than any timeout, but enough for a busy computer
+
+
+class InterruptTest(CliTest):
+
+    def setUp(self):
+        super().setUp()
+        self.process = None
+        self.reached = threading.Event()  # the request to interrupt has arrived
+        self.release = threading.Event()  # it can be answered
+        self.addCleanup(self.release.set)
+
+    def hold(self, matches, reply=None):
+        """Makes the first request that matches wait, until the test ends."""
+        def hook(request):
+            if not matches(request) or self.reached.is_set():
+                return None
+            self.reached.set()
+            self.release.wait(30)
+            return reply
+        self.store.hook = hook
+
+    def interrupt(self, process):
+        self.assertTrue(self.reached.wait(20), "the program never got there")
+        time.sleep(0.05)
+        self.interrupted_at = time.monotonic()
+        process.send_signal(signal.SIGINT)
+
+    def run_interrupted(self, command, *args, **options):
+        result = self.tcp(command, *args, while_running=self.interrupt, **options)
+        self.assertLess(time.monotonic() - self.interrupted_at, SOON, self.describe(result))
+        return result
+
+    def tree(self, files=3, size=KIB):
+        root = self.directory / "tree"
+        root.mkdir()
+        for i in range(files):
+            (root / f"file-{i}").write_bytes(bytes([i]) * size)
+        return root
+
+    def assert_no_upload_left(self):
+        self.assertEqual(self.store.uploads, {})
+
+
+class BeforePublication(InterruptTest):
+
+    def test_while_reading_the_directory(self):
+        root = self.tree(1)
+        for i in range(20000):
+            (root / f"empty-{i}").touch()
+
+        def interrupt(process):
+            time.sleep(0.01)
+            process.send_signal(signal.SIGINT)
+        result = self.tcp("sync", root, "s3://bucket/x/", while_running=interrupt)
+        self.assertIn(result.code, (130, -signal.SIGINT))  # the latter before main() starts
+        self.assertEqual(self.store.sent("PUT"), [])
+
+    def test_first_page_of_a_listing(self):
+        self.hold(lambda r: "list-type" in r.query)
+        result = self.run_interrupted("sync", self.tree(), "s3://bucket/x/", "--skip-unchanged")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(self.store.sent("PUT"), [])
+
+    def test_second_page_of_a_listing(self):
+        self.store.page_size = 1
+        self.store.put("x/a", b"1")
+        self.store.put("x/b", b"2")
+        self.hold(lambda r: "continuation-token" in r.query)
+        result = self.run_interrupted("sync", self.tree(), "s3://bucket/x/", "--skip-unchanged")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(self.store.sent("PUT"), [])
+
+    def test_everything_is_skipped(self):
+        root = self.tree(1)
+        self.store.put("x/file-0", (root / "file-0").read_bytes(), modified="2099-01-01T00:00:00.000Z")
+        listing = self.store.perform
+
+        def hook(request):
+            if "list-type" in request.query and not self.reached.is_set():
+                reply = listing(request)
+                self.reached.set()
+                return reply
+            return None
+        self.store.hook = hook
+        # Too late or not: either the exit code says that it was interrupted, or everything was done.
+        result = self.tcp("sync", root, "s3://bucket/x/", "--skip-unchanged",
+                          while_running=lambda p: (self.reached.wait(20), p.send_signal(signal.SIGINT)))
+        self.assertIn(result.code, (0, 130), self.describe(result))
+        self.assertEqual(self.store.sent("PUT"), [])
+
+    def test_head_before_a_download(self):
+        self.store.put("a", b"data")
+        self.hold(lambda r: r.method == "HEAD" and r.key == "a")
+        result = self.run_interrupted("cp", "s3://bucket/a", self.directory / "copy")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(os.listdir(self.directory), [])
+
+    def test_pause_before_another_attempt(self):
+        """The third pause alone takes 1.6 seconds."""
+        self.store.put("a", b"data")
+
+        def hook(request):
+            if request.method == "HEAD" and request.key == "a":
+                if len(self.store.sent("HEAD")) >= 3:
+                    self.reached.set()
+                return Reply(503, length=0)
+            return None
+        self.store.hook = hook
+        result = self.run_interrupted("cp", "s3://bucket/a", self.directory / "copy")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertLess(time.monotonic() - self.interrupted_at, 1)
+
+    def test_start_of_a_multipart_upload(self):
+        """The answer has the ID, so the program waits a moment for it."""
+        source = self.directory / "file"
+        source.write_bytes(bytes(6 * MIB))
+
+        def hook(request):
+            if "uploads" in request.query:
+                self.reached.set()
+                time.sleep(0.5)
+            return None
+        self.store.hook = hook
+        result = self.run_interrupted("cp", source, "s3://bucket/a", "--part-size", "5M")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(len(self.store.sent("POST", "uploads")), 1)
+        self.assert_no_upload_left()
+
+    def test_data_of_an_upload(self):
+        source = self.directory / "file"
+        source.write_bytes(bytes(6 * MIB))
+        self.hold(lambda r: "partNumber" in r.query)
+        result = self.run_interrupted("cp", source, "s3://bucket/a", "--part-size", "5M")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assert_no_upload_left()
+        self.assertEqual(self.store.objects, {})
+
+    def test_data_of_a_download(self):
+        self.store.put("a", bytes(MIB))
+        self.hold(lambda r: r.method == "GET")
+        result = self.run_interrupted("cp", "s3://bucket/a", self.directory / "copy")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(os.listdir(self.directory), [])
+
+    def test_backoff_of_a_data_request(self):
+        self.store.put("a", bytes(MIB))
+
+        def hook(request):
+            if request.method == "GET":
+                if len(self.store.sent("GET")) == 3:
+                    self.reached.set()
+                return Reply(503)
+            return None
+        self.store.hook = hook
+        result = self.run_interrupted("cp", "s3://bucket/a", self.directory / "copy")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(len(self.store.sent("GET")), 3)
+        self.assertEqual(os.listdir(self.directory), [])
+
+
+class AroundPublication(InterruptTest):
+
+    def test_completion_that_answers_in_time(self):
+        """Then the object is complete, and the program says so."""
+        source = self.directory / "file"
+        source.write_bytes(bytes(6 * MIB))
+
+        def hook(request):
+            if request.method == "POST" and "uploadId" in request.query:
+                self.reached.set()
+                time.sleep(0.5)
+            return None
+        self.store.hook = hook
+        result = self.run_interrupted("cp", source, "s3://bucket/a", "--part-size", "5M")
+        self.assert_failed(result, "interrupted.*uploaded.*not verified", code=130)
+        self.assertEqual(len(self.store.objects["a"].data), 6 * MIB)
+
+    def test_completion_without_an_answer(self):
+        source = self.directory / "file"
+        source.write_bytes(bytes(6 * MIB))
+        self.hold(lambda r: r.method == "POST" and "uploadId" in r.query)
+        result = self.run_interrupted("cp", source, "s3://bucket/a", "--part-size", "5M")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertRegex(result.err, "left the upload of s3://bucket/a alone, upload ID")
+
+    def test_verification_of_an_upload(self):
+        source = self.directory / "file"
+        source.write_bytes(b"data")
+        self.hold(lambda r: r.method == "HEAD" and r.key == "a")
+        result = self.run_interrupted("cp", source, "s3://bucket/a")
+        self.assert_failed(result, "interrupted.*uploaded.*not verified", code=130)
+        self.assertEqual(self.store.objects["a"].data, b"data")
+
+    def test_verification_of_a_sync(self):
+        self.hold(lambda r: "list-type" in r.query)
+        result = self.run_interrupted("sync", self.tree(), "s3://bucket/x/")
+        self.assert_failed(result, "interrupted.*uploaded.*not verified", code=130)
+        self.assertEqual(len(self.store.objects), 3)
+
+
+class SecondInterrupt(InterruptTest):
+
+    def test_it_ends_the_program_at_once(self):
+        source = self.directory / "file"
+        source.write_bytes(bytes(6 * MIB))
+        in_cleanup = threading.Event()
+
+        def hook(request):
+            if "partNumber" in request.query:
+                self.reached.set()
+                self.release.wait(30)
+            if request.method == "DELETE":
+                in_cleanup.set()
+                self.release.wait(30)
+            return None
+        self.store.hook = hook
+
+        def twice(process):
+            self.interrupt(process)
+            self.assertTrue(in_cleanup.wait(10), "no attempt to clean up")
+            self.interrupted_at = time.monotonic()
+            process.send_signal(signal.SIGINT)
+        result = self.tcp("cp", source, "s3://bucket/a", "--part-size", "5M", while_running=twice)
+        self.assertEqual(result.code, 130)
+        self.assertLess(time.monotonic() - self.interrupted_at, 2)
+
+
+class Bench(InterruptTest):
+
+    def bench(self, *args, **options):
+        return self.tcp("bench", "s3://bucket/x/", "--part-size", "64K", "--duration", 1, *args, **options)
+
+    def test_interrupted_benchmark_deletes_its_objects(self):
+        def hook(request):
+            if len(self.store.sent("PUT")) > 20:
+                self.reached.set()
+            return None
+        self.store.hook = hook
+        result = self.bench(while_running=self.interrupt)
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertGreater(len(self.store.sent("PUT")), 20)
+        self.assertEqual(self.store.objects, {})
+
+    def test_failed_delete_does_not_hide_the_first_error(self):
+        def hook(request):
+            if request.method == "PUT" and len(self.store.sent("PUT")) > 20:
+                return error(403, "AccessDenied", "the quota is used up")
+            if request.method == "DELETE" and request.key.endswith("/000003"):
+                return error(403, "AccessDenied", "this one stays")
+            return None
+        self.store.hook = hook
+        result = self.bench()
+        self.assert_failed(result, "the quota is used up\n$")
+        self.assertRegex(result.err, r"could not delete 1 of \d+ objects .*s3://bucket/x/verbs3-bench-")
+        self.assertRegex(result.err, "this one stays")
+        self.assertRegex(" ".join(self.store.objects), "^x/verbs3-bench-[0-9a-f]+/000003$")
+
+    def test_upload_without_an_answer_is_deleted_too(self):
+        """The store has the object, although the program never learned that."""
+        lost = []
+
+        def hook(request):
+            if request.method == "PUT" and (request.key in lost or not lost):
+                lost.append(request.key)
+                self.store.perform(request)
+                return NO_ANSWER
+            return None
+        self.store.hook = hook
+        result = self.bench()
+        self.assert_failed(result, "PUT s3://bucket/x/verbs3-bench-.*Empty reply")
+        self.assertGreaterEqual(len(lost), 4)
+        self.assertEqual(self.store.objects, {})
+
+
+class FailedCleanup(InterruptTest):
+
+    def test_failed_abort_is_reported_with_the_first_error(self):
+        source = self.directory / "file"
+        source.write_bytes(bytes(6 * MIB))
+
+        def hook(request):
+            if "partNumber" in request.query:
+                return error(403, "AccessDenied", "no parts today")
+            if request.method == "DELETE":
+                return error(403, "AccessDenied", "no aborts either")
+            return None
+        self.store.hook = hook
+        result = self.tcp("cp", source, "s3://bucket/a", "--part-size", "5M")
+        self.assert_failed(result, "no parts today\n$")
+        self.assertRegex(result.err, "could NOT abort the upload of s3://bucket/a, upload ID id-")
+
+
+if __name__ == "__main__":
+    unittest.main()

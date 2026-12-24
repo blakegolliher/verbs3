@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <curl/curl.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -114,9 +115,12 @@ public:
     CURL* start(const S3Request& req);
     S3Response finish(CURLcode result);
     CURL* handle() const { return curl.get(); }
-    // Once the flag is true, a request has 3 more seconds: enough for a healthy server to say what happened to it
+    // Once the flag is true or the time (see now()) is over, requests that only read end at once. Others have 3 more
+    // seconds, which is enough for a healthy server to say what happened to them.
     void cancelOn(const std::atomic<bool>* flag) { cancelFlag = flag; }
-    bool cancelled() const { return cancelFlag && *cancelFlag; }
+    void cancelAt(double time) { deadline = time; }
+    bool cancelled() const { return (cancelFlag && *cancelFlag) || now() >= deadline; }
+    void pause(double seconds) const; // returns early if cancelled
     bool verbose() const { return cfg.verbose > 0; }
     const Path& path() const { return route; }
 
@@ -147,7 +151,8 @@ private:
     std::unique_ptr<CURL, Cleanup> curl;
     SigningKey signingKey;
     const std::atomic<bool>* cancelFlag = nullptr;
-    // The request in flight, and when it noticed the flag
+    double deadline = std::numeric_limits<double>::infinity();
+    // The request in flight, and when it noticed that it is cancelled
     const S3Request* request = nullptr;
     S3Response response;
     double cancelSeen = 0;

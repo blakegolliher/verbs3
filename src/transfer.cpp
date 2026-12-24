@@ -23,6 +23,7 @@ constexpr uint64_t MIB = 1024 * 1024;
 constexpr uint64_t MAX_PARTS = 10000;
 constexpr uint64_t DISK_BLOCK = 4096;      // O_DIRECT alignment
 constexpr uint64_t DISK_CHUNK = 1 * MIB;   // size of one read or write call
+constexpr double ABORT_SECONDS = 60;       // for cleaning up after a failed upload
 
 [[noreturn]] void throwErrno(const std::string& what)
 {
@@ -193,9 +194,21 @@ public:
         filesDone++;
     }
 
-    // After an error or Ctrl-C
-    void abortUnfinished(const S3Config& s3)
+    // After an error or Ctrl-C. Doesn't throw, so that this error stays the one that the user sees at the end.
+    void abortUnfinished(const S3Config& s3) noexcept
     {
+        try {
+            tryToAbortUnfinished(s3);
+        }
+        catch(const std::exception& e) {
+            fprintf(stderr, "verbs3: could NOT abort all unfinished uploads: %s\n", e.what());
+        }
+    }
+
+private:
+    void tryToAbortUnfinished(const S3Config& s3)
+    {
+        const double deadline = now() + ABORT_SECONDS; // for all of them
         std::unique_ptr<S3Conn> c;
         for(auto& f : files_) {
             if(f->uploadId.empty() || f->done)
@@ -205,8 +218,10 @@ public:
                     f->key.c_str(), f->uploadId.c_str());
                 continue;
             }
-            if(!c)
+            if(!c) {
                 c = std::make_unique<S3Conn>(s3, 0);
+                c->cancelAt(deadline);
+            }
             if(abortUpload(*c, bucket_, f->key, f->uploadId))
                 fprintf(stderr, "verbs3: aborted the unfinished upload of %s\n", f->key.c_str());
             else
@@ -378,6 +393,25 @@ RunStats upload(const Options& opt, Session& s, const std::string& bucket, Files
     }
 }
 
+// A connection for requests before and after the transfer, which end with Ctrl-C
+std::unique_ptr<S3Conn> controlConnection(const Session& s)
+{
+    auto c = std::make_unique<S3Conn>(s.s3, 0);
+    c->cancelOn(&interrupted);
+    return c;
+}
+
+// Runs the check that follows an upload. The upload is over, so Ctrl-C can't undo it any more.
+template<typename Check> auto verifyUpload(Check check)
+{
+    try {
+        return check();
+    }
+    catch(const Interrupted&) {
+        throw Interrupted(". Everything was uploaded, but it is not verified.");
+    }
+}
+
 std::unique_ptr<File> localFile(const fs::path& path, const std::string& key)
 {
     struct stat st{};
@@ -402,8 +436,7 @@ int uploadOne(const Options& opt, const fs::path& path, S3Url to)
     Files files;
     files.push_back(localFile(path, to.key));
     const RunStats st = upload(opt, s, to.bucket, files);
-    S3Conn c(s.s3, 0);
-    const auto o = headObject(c, to.bucket, to.key);
+    const auto o = verifyUpload([&] { return headObject(*controlConnection(s), to.bucket, to.key); });
     if(!o || o->size != files[0]->size)
         throw Error("the stored object has the wrong size");
     printResult("Uploaded", st, opt.rdma, 1);
@@ -421,8 +454,7 @@ int downloadOne(const Options& opt, const S3Url& from, fs::path to)
     std::string etag;
     Files files;
     {
-        S3Conn c(s.s3, 0);
-        const auto o = headObject(c, from.bucket, from.key);
+        const auto o = headObject(*controlConnection(s), from.bucket, from.key);
         if(!o)
             throw Error("no such object: s3://" + from.bucket + "/" + from.key);
         auto f = std::make_unique<File>();
@@ -477,6 +509,7 @@ int runSync(const Options& opt)
     Files files;
     std::vector<std::string> skipped;
     for(const auto& e : fs::recursive_directory_iterator(root)) { // doesn't follow symlinks
+        throwIfInterrupted();
         const std::string rel = e.path().lexically_relative(root);
         if(e.is_symlink())
             skipped.push_back(rel + " (symlink)");
@@ -490,10 +523,10 @@ int runSync(const Options& opt)
     std::sort(files.begin(), files.end(), [](auto& a, auto& b) { return a->key < b->key; });
 
     Session s(opt, opt.rdma);
-    S3Conn control(s.s3, 0);
+    const auto control = controlConnection(s);
     size_t unchanged = 0;
     if(opt.skipUnchanged) {
-        const auto remote = listPrefix(control, to.bucket, to.key);
+        const auto remote = listPrefix(*control, to.bucket, to.key);
         unchanged = std::erase_if(files, [&](auto& f) {
             const auto it = remote.find(f->key);
             return it != remote.end() && it->second.size == f->size && it->second.modified > f->mtime.tv_sec;
@@ -503,13 +536,14 @@ int runSync(const Options& opt)
         printf("Skipped %s\n", name.c_str());
     if(unchanged)
         printf("Skipped %zu unchanged file%s\n", unchanged, unchanged == 1 ? "" : "s");
+    throwIfInterrupted();
     if(files.empty()) {
         printf("Nothing to upload.\n");
         return 0;
     }
     const RunStats st = upload(opt, s, to.bucket, files);
 
-    const auto remote = listPrefix(control, to.bucket, to.key);
+    const auto remote = verifyUpload([&] { return listPrefix(*control, to.bucket, to.key); });
     size_t wrong = 0;
     for(auto& f : files) {
         const auto it = remote.find(f->key);

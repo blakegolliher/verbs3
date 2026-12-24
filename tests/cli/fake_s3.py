@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import sys
 import threading
 import time
 import traceback
@@ -104,7 +105,8 @@ class FakeS3(ThreadingHTTPServer):
         return f"http://127.0.0.1:{self.server_port}"
 
     def handle_error(self, request, client_address):
-        self.failures.append(traceback.format_exc())
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # a client may leave at any time
+            self.failures.append(traceback.format_exc())
 
     def put(self, key, data, etag=None, **attributes):
         with self.lock:
@@ -249,19 +251,19 @@ class _Handler(BaseHTTPRequestHandler):
     def _serve(self):
         url = urlsplit(self.path)
         bucket, _, key = unquote(url.path).lstrip("/").partition("/")
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
+        if len(body) < length:
+            raise ConnectionAbortedError("the client left in the middle of its request")
         request = Request(
             self.command, self.path, key, dict(parse_qsl(url.query, keep_blank_values=True)),
-            {name.lower(): value for name, value in self.headers.items()},
-            self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            {name.lower(): value for name, value in self.headers.items()}, body)
         reply = self.server.answer(request) if bucket == BUCKET else error(404, "NoSuchBucket")
         if reply is NO_ANSWER:
             self.close_connection = True
             return
         request.status = reply.status
-        try:
-            self._send(reply)
-        except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True  # a client may leave when it doesn't like the headers
+        self._send(reply)
 
     do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = _serve
 

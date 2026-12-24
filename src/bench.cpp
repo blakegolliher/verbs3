@@ -68,7 +68,8 @@ public:
     double start() const override { return start_; }
     double deadline() const { return deadline_; }
 
-    std::string key(size_t i) const { return url_.key + strf("verbs3-bench-%016llx/%06zu", (unsigned long long)seed_, i); }
+    std::string prefix() const { return url_.key + strf("verbs3-bench-%016llx/", (unsigned long long)seed_); }
+    std::string key(size_t i) const { return prefix() + strf("%06zu", i); }
     size_t objects() const { return written_; } // in all phases; a later phase can write fewer than an earlier one
     uint64_t bytesInTime() const { return bytes_; }
 
@@ -124,6 +125,16 @@ struct DeleteSource : Source {
     std::atomic<size_t> i{0};
     DeleteSource(const BenchSource& b, const std::string& bucket, size_t n) : bench(b), bucket(bucket), count(n) {}
     bool usesBuffers() const override { return false; }
+    bool tolerate(const Task&, const std::string& problem) override // the other objects still have to go
+    {
+        const std::lock_guard lock(mutex);
+        if(failures++ == 0)
+            firstProblem = problem;
+        return true;
+    }
+    std::mutex mutex;
+    size_t failures = 0;      // guarded by mutex, like the next one
+    std::string firstProblem;
     bool next(size_t, Task& t, char*) override
     {
         const size_t n = i++;
@@ -133,6 +144,22 @@ struct DeleteSource : Source {
         return n < count;
     }
 };
+
+// Deletes every object that the benchmark may have written, even after Ctrl-C. Returns what went wrong.
+std::string deleteObjects(Engine& engine, const BenchSource& bench, const S3Url& url)
+{
+    DeleteSource source(bench, url.bucket, bench.objects());
+    const std::string names = " objects whose names start with s3://" + url.bucket + "/" + bench.prefix() + ": ";
+    try {
+        engine.cleanUp(source, CLEANUP_SECONDS);
+    }
+    catch(const std::exception& e) {
+        return strf("could not delete all of the %zu", source.count) + names + e.what();
+    }
+    if(source.failures == 0)
+        return "";
+    return strf("could not delete %zu of %zu", source.failures, source.count) + names + source.firstProblem;
+}
 
 struct Result {
     std::string name;
@@ -186,7 +213,7 @@ int runBench(const Options& opt)
     engine.fillBuffers();
 
     std::vector<Result> results;
-    std::string error;
+    std::exception_ptr failure;
     try {
         for(const bool rdma : {true, false}) {
             if(!opt.compare && rdma != opt.rdma)
@@ -224,15 +251,15 @@ int runBench(const Options& opt)
             }
         }
     }
-    catch(const Error& e) {
-        error = e.what();
+    catch(...) {
+        failure = std::current_exception();
     }
-
-    // Even after Ctrl-C. A second Ctrl-C quits at once.
-    DeleteSource del(source, url.bucket, source.objects());
-    engine.cleanUp(del, CLEANUP_SECONDS);
-    if(!error.empty())
-        throw Error(error);
+    const std::string leftOver = deleteObjects(engine, source, url);
+    if(failure) {
+        if(!leftOver.empty())
+            fprintf(stderr, "verbs3: %s\n", leftOver.c_str());
+        std::rethrow_exception(failure);
+    }
 
     printf("\n%-26s", "");
     for(const auto& r : results)
@@ -251,5 +278,7 @@ int runBench(const Options& opt)
     row("CPU cores, verbs3 only", results, 2, [](const Result& r) { return r.process; });
     if(s.s3.endpoints[0].tls)
         printf("\nThe endpoint is HTTPS: the TCP payload was encrypted on the wire, the RDMA payload was not.\n");
-    return 0;
+    if(!leftOver.empty())
+        throw Error(leftOver);
+    return interrupted ? 130 : 0; // while deleting, which went on
 }

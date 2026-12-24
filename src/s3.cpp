@@ -488,12 +488,22 @@ bool S3Conn::addBody(const char* data, size_t size)
 int S3Conn::onProgress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 {
     S3Conn& c = *static_cast<S3Conn*>(self);
-    if(c.cancelled() && c.cancelSeen == 0)
+    if(!c.cancelled())
+        return 0;
+    if(c.cancelSeen == 0)
         c.cancelSeen = now();
-    if(!c.cancelled() || now() - c.cancelSeen < 3)
+    const bool onlyReads = c.request->method == "GET" || c.request->method == "HEAD";
+    if(!onlyReads && now() - c.cancelSeen < 3)
         return 0;
     c.response.curlError = "cancelled"; // short enough to need no memory
     return 1;
+}
+
+void S3Conn::pause(double seconds) const
+{
+    const double end = now() + seconds;
+    for(double left = seconds; left > 0 && !cancelled(); left = end - now())
+        usleep(useconds_t(std::min(left, 0.02) * 1e6) + 1);
 }
 
 int S3Conn::onDebug(CURL*, curl_infotype type, char* data, size_t size, void* self)
