@@ -39,7 +39,7 @@ public:
             unlink(tmp_.c_str());
     }
 
-    bool next(size_t, Task& t, char*) override
+    bool next(Task& t, char*) override
     {
         const uint64_t part = next_++;
         if(part >= parts_)

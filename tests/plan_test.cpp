@@ -312,7 +312,7 @@ class FailingJob : public Source {
 
   explicit FailingJob(Transfer transfer) : transfer_(transfer) {}
 
-  bool next(size_t, Task& task, char* buffer) override {
+  bool next(Task& task, char* buffer) override {
     const size_t i = next_++;
     if (i >= kObjects) {
       return false;

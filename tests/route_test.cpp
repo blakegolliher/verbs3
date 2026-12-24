@@ -331,7 +331,7 @@ TEST(AddressThatIsGoneFailsAtOnce) {
 // Downloads one object by "RDMA".
 class OneDownload : public Source {
  public:
-  bool next(size_t, Task& task, char*) override {
+  bool next(Task& task, char*) override {
     if (done_.exchange(true)) {
       return false;
     }

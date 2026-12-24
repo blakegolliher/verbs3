@@ -40,12 +40,13 @@ class SoakSource : public Source {
     deadline_ = started_ + seconds;
   }
 
-  bool next(size_t slot, Task& task, char*) override {
+  bool next(Task& task, char*) override {
     if (now() >= deadline_ || wrong_ > 0) {
       return false;
     }
-    std::mt19937_64& random = random_[slot];
-    const size_t index = slot * kObjectsPerSlot + random() % kObjectsPerSlot;
+    std::mt19937_64& random = random_[task.slot];
+    const size_t index =
+        task.slot * kObjectsPerSlot + random() % kObjectsPerSlot;
     Object& object = objects_[index];
     task.file = index;
     task.req.bucket = owned_.bucket();

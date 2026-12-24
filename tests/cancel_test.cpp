@@ -110,7 +110,7 @@ TEST(CancelledWritesCanStillGetTheirAnswer) {
 // that need one.
 class SingleObject : public Source {
  public:
-  bool next(size_t, Task& task, char*) override {
+  bool next(Task& task, char*) override {
     task.req.method = "PUT";
     task.req.bucket = "bucket";
     task.req.key = "key";

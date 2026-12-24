@@ -33,7 +33,7 @@ class JobSource : public Source {
   explicit JobSource(Transfer transfer) : transfer_(transfer) {}
   ~JobSource() override { transfer_ = Transfer::kNone; }
 
-  bool next(size_t, Task& task, char*) override {
+  bool next(Task& task, char*) override {
     const size_t object = next_++;
     if (object >= kObjects) {
       return false;

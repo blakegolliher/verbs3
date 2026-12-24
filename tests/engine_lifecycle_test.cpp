@@ -38,9 +38,9 @@ class StrictSource : public Source {
         slots_(slots) {}
   ~StrictSource() override { EXPECT_EQ(active_calls_, 0); }
 
-  bool next(size_t slot, Task& task, char* buffer) override {
+  bool next(Task& task, char* buffer) override {
     const Call call(*this);
-    Enter(slot, Step::kNone, Step::kNone);
+    Enter(task.slot, Step::kNone, Step::kNone);
     const size_t index = next_++;
     if (index >= completed_.size()) {
       return false;
@@ -52,8 +52,7 @@ class StrictSource : public Source {
     task.transfer = transfer_;
     task.len = kSize;
     task.file = index;
-    task.part = static_cast<uint32_t>(slot);
-    Enter(slot, Step::kNone,
+    Enter(task.slot, Step::kNone,
           NeedsFill(index) ? Step::kFilling : Step::kRequest);
     return true;
   }
@@ -62,12 +61,12 @@ class StrictSource : public Source {
     const Call call(*this);
     std::memset(buffer, static_cast<char>(task.file), task.len);
     WaitIfEndless(Step::kFilling, control);
-    Enter(task.part, Step::kFilling, Step::kRequest);
+    Enter(task.slot, Step::kFilling, Step::kRequest);
   }
   FinishAction finish(Task& task, const S3Response&, char*) override {
     const Call call(*this);
     const bool drain = endless_step_ == Step::kDraining || task.file % 2 == 0;
-    Enter(task.part, Step::kRequest, drain ? Step::kDraining : Step::kNone);
+    Enter(task.slot, Step::kRequest, drain ? Step::kDraining : Step::kNone);
     if (drain) {
       return FinishAction::kDrain;
     }
@@ -78,7 +77,7 @@ class StrictSource : public Source {
     const Call call(*this);
     WaitIfEndless(Step::kDraining, control);
     ++completed_[task.file];
-    Enter(task.part, Step::kDraining, Step::kNone);
+    Enter(task.slot, Step::kDraining, Step::kNone);
   }
 
   bool EachCompletedOnce() const {
@@ -284,7 +283,7 @@ TEST(CtrlCEndsARunInEveryState) {
 class DeleteSource : public Source {
  public:
   bool usesBuffers() const override { return false; }
-  bool next(size_t, Task& task, char*) override {
+  bool next(Task& task, char*) override {
     task.req.method = "DELETE";
     task.req.bucket = "bucket";
     task.req.key = std::to_string(next_++);

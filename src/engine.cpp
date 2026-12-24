@@ -321,7 +321,8 @@ void Engine::begin(Worker& w, Slot& s)
     if(stop_)
         return;
     prepare(w, s, source_->usesBuffers());
-    if(!source_->next(s.index, s.task, s.data()))
+    s.task.slot = s.index;
+    if(!source_->next(s.task, s.data()))
         return;
     if(source_->needsFill(s.task))
         submit(w, s, IoOperation::kFill);
@@ -460,11 +461,11 @@ struct ConnectionSource : Source {
     std::string bucket;
     std::vector<char> started;
     bool usesBuffers() const override { return false; }
-    bool next(size_t slot, Task& t, char*) override
+    bool next(Task& t, char*) override
     {
-        if(started[slot])
+        if(started[t.slot])
             return false;
-        started[slot] = 1;
+        started[t.slot] = 1;
         t.req.method = "HEAD";
         t.req.bucket = bucket;
         t.attempts = 2;

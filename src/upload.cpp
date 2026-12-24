@@ -57,7 +57,7 @@ public:
     UploadSource(const FileSet& set, const S3Url& to, uint64_t partSize) :
         set_(set), to_(to), partSize_(partSize), uploads_(set.files.size()) {}
 
-    bool next(size_t, Task& t, char*) override
+    bool next(Task& t, char*) override
     {
         const std::lock_guard lock(mutex_);
         if(current_ == set_.files.size())

@@ -34,6 +34,7 @@ struct Task {
     uint64_t offset = 0; // in the object
     size_t file = 0;     // which file, for the Source's own use
     uint32_t part = 0;   // from 0
+    size_t slot = 0;     // where the engine runs it, and only it. Known in next() already.
     int attempts = 4;
 };
 
@@ -51,7 +52,7 @@ public:
     virtual ~Source() = default;
     // False: no task has a payload, and `buf` may be null. Such work can be done even if memory is short.
     virtual bool usesBuffers() const { return true; }
-    virtual bool next(size_t slot, Task& t, char* buf) = 0; // false: nothing left to do
+    virtual bool next(Task& t, char* buf) = 0; // false: nothing left to do
     virtual bool needsFill(const Task&) { return false; }
     virtual void fill(Task&, char* /*buf*/, S3Conn& /*control*/) {} // before the request
     virtual FinishAction finish(Task&, const S3Response&, char* /*buf*/) { return FinishAction::kComplete; }

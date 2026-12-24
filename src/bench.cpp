@@ -80,7 +80,7 @@ public:
     };
     const std::vector<Version>& versions() const { return versions_; } // not while a phase runs
 
-    bool next(size_t, Task& t, char* buf) override
+    bool next(Task& t, char* buf) override
     {
         if(now() >= deadline_)
             return false;
@@ -152,7 +152,7 @@ struct DeleteSource : Source {
     std::mutex mutex;
     size_t failures = 0;      // guarded by mutex, like the next one
     std::string firstProblem;
-    bool next(size_t, Task& t, char*) override
+    bool next(Task& t, char*) override
     {
         const size_t n = i++;
         if(n >= count)

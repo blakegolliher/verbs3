@@ -24,7 +24,7 @@ class ListSource : public Source {
     }
   }
 
-  bool next(size_t, Task& task, char* buffer) override {
+  bool next(Task& task, char* buffer) override {
     const size_t i = next_++;
     if (i >= keys_.size()) {
       return false;

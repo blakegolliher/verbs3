@@ -167,7 +167,7 @@ class ObjectSource : public Source {
     accepted_ = 0;
   }
 
-  bool next(size_t, Task& task, char* buffer) override {
+  bool next(Task& task, char* buffer) override {
     const size_t index = next_object_++;
     if (index >= settings_.objects) {
       return false;
