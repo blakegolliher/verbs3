@@ -45,6 +45,7 @@ public:
     virtual bool finish(Task&, const S3Response&, char*) { return false; } // true: call drain()
     virtual void drain(Task&, char*, S3Conn&) {}            // after the request
     virtual bool complete() const { return false; }         // everything was transferred and finished
+    virtual double start() const { return 0; }              // latencies of earlier requests don't count
 };
 
 struct EngineConfig {

@@ -37,8 +37,9 @@ Cpu readCpu()
 }
 
 // Each phase runs this long before measuring starts. Counting from a standing start would miss the
-// requests that are in flight at the end, which is a lot of data with large parts.
-constexpr double WARMUP = 1;
+// requests that are in flight at the end, which is a lot of data with large parts. And after some idle
+// minutes, a server can need more than a second until it takes uploads at full speed.
+constexpr double WARMUP = 3;
 
 template<typename F> void sleepUntil(F t) // t() is read again and again, because it can be cancelled
 {
@@ -61,7 +62,7 @@ public:
         deadline_ = start_ + seconds;
     }
     void cancel() { start_ = deadline_ = 0; }
-    double start() const { return start_; }
+    double start() const override { return start_; }
     double deadline() const { return deadline_; }
 
     std::string key(size_t i) const { return url_.key + strf("verbs3-bench-%016llx/%06zu", (unsigned long long)seed_, i); }

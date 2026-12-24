@@ -288,7 +288,7 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode code)
         logRequest(s, r, token);
 
     if(problem.empty()) {
-        if(s.task.len)
+        if(s.task.len && s.t0 >= source_->start())
             w.latencies.push_back(float(seconds));
         if(source_->finish(s.task, r, s.buf))
             submit(w, s, false);

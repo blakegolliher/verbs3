@@ -49,22 +49,25 @@ separated by commas. verbs3 spreads its connections across all of them.
 
 ## Measured results
 
-`verbs3 bench --compare` with the release binary and default settings (64 requests of 128 MiB in flight),
+`verbs3 bench --compare` with default settings (64 requests of 128 MiB in flight),
 median of three runs of 10 seconds per phase, December 2026:
 
 | | RDMA PUT | RDMA GET | TCP PUT | TCP GET |
 |---|---:|---:|---:|---:|
-| Throughput (GB/s) | 24.52 | 23.39 | 24.71 | 24.84 |
-| Share of the 200 Gb/s link | 98% | 94% | 99% | 99% |
-| CPU cores, whole machine | 0.01 | 0.24 | 5.03 | 9.26 |
-| Latency p50 (ms) | 350 | 264 | 200 | 344 |
-| Latency p99 (ms) | 434 | 819 | 989 | 795 |
+| Throughput (GB/s) | 24.33 | 23.50 | 24.78 | 24.75 |
+| Share of the 200 Gb/s link | 97% | 94% | 99% | 99% |
+| CPU cores, whole machine | 0.01 | 0.24 | 5.42 | 9.32 |
+| Latency p50 (ms) | 350 | 260 | 189 | 190 |
+| Latency p99 (ms) | 431 | 811 | 1322 | 806 |
 
 - **RDMA's gain here is CPU time, not throughput.** One client fills its link either way. TCP needs 5 to 9 cores
   for that.
 - **With two NICs** (`--nics`, 128 requests), RDMA moved 29.8 GB/s up and 32.0 GB/s down, and TCP 29.7 and 47.6.
   RDMA downloads were limited by the server side of this setup: one server address delivers 11 to 14 GB/s
   over RDMA, and more over TCP.
+- **After a pause, uploads can start slower.** When it had received no large uploads for about 6 minutes, the server
+  tested here took them at only 60% of the speed for the first second, over RDMA and TCP alike. So `bench` warms
+  up for 3 seconds before it measures each phase.
 - **With files, the disk decides.** Uploads ran at 4.6 GB/s and downloads at 1.45 GB/s on an NVMe drive that `fio`
   measured at 4.9 GB/s for reads and 1.5 GB/s for writes.
 
@@ -130,7 +133,7 @@ verbs3 --version
 | `--part-size SIZE` | Part size for uploads and range size for downloads. Default 128M, minimum 5M. |
 | `--skip-unchanged` | `sync`: skip files whose remote copy has the same size and is newer |
 | `--compare` | `bench`: run RDMA, then TCP |
-| `--duration SEC` | `bench`: length of each phase. Default 10. |
+| `--duration SEC` | `bench`: length of each phase, after 3 seconds of warm-up. Default 10. |
 | `--insecure` | Skip TLS certificate checks |
 | `--nics LIST` | Spread the work over these NICs, such as `mlx5_0,mlx5_1`. Default: the NIC that the route to the server uses. |
 | `--traffic-class N` | RoCE traffic class, if the system doesn't set one. See below. |
