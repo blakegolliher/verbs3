@@ -2,10 +2,22 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "arrival.h"
 
-#include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "util.h"
+
+// Random when the program starts, then another number for every request. Fresh random numbers would cost much more
+// than the stamps of a small request.
+static uint64_t nextSeed()
+{
+    static std::atomic<uint64_t> next = [] {
+        uint64_t start;
+        fillRandom(&start, sizeof(start));
+        return start;
+    }();
+    return next++;
+}
 
 // Differs for every request and position, so a retry uses other stamps.
 static uint64_t stampAt(uint64_t seed, size_t i) { return (seed ^ i) * 0x9E3779B97F4A7C15ull; }
@@ -23,8 +35,7 @@ template<typename F> static void eachStamp(size_t len, F f)
 
 uint64_t stampBuffer(char* buf, size_t len)
 {
-    uint64_t seed;
-    fillRandom(&seed, sizeof(seed));
+    const uint64_t seed = nextSeed();
     eachStamp(len, [&](size_t at, size_t n) {
         const uint64_t v = stampAt(seed, at);
         memcpy(buf + at, &v, n);
