@@ -55,6 +55,9 @@ class FakeStore {
   FakeStore(const FakeStore&) = delete;
   FakeStore& operator=(const FakeStore&) = delete;
 
+  // Called at the start of each thread of the store, if set
+  static inline void (*on_thread_start)() = nullptr;
+
   // For S3Conn and Engine. `paths` connections in a row use different paths.
   S3Config Config(size_t paths = 1) const;
   int port() const { return port_; }

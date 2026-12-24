@@ -40,8 +40,8 @@ bool Receive(int connection, std::string& buffer) {
 
 bool Send(int connection, const std::string& data) {
   for (size_t sent = 0; sent < data.size();) {
-    const ssize_t n = send(connection, data.data() + sent, data.size() - sent,
-                           MSG_NOSIGNAL);
+    const ssize_t n =
+        send(connection, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
     if (n <= 0) {
       return false;
     }
@@ -135,7 +135,12 @@ FakeStore::FakeStore(FakeNic* nic) : nic_(nic) {
     throw Error("the fake store can't listen on a loopback port");
   }
   port_ = ntohs(address.sin_port);
-  acceptor_ = std::thread([this] { Accept(); });
+  acceptor_ = std::thread([this] {
+    if (on_thread_start != nullptr) {
+      on_thread_start();
+    }
+    Accept();
+  });
 }
 
 FakeStore::~FakeStore() {
@@ -211,7 +216,12 @@ void FakeStore::Accept() {
     setsockopt(connection, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
     const std::lock_guard lock(mutex_);
     connections_.push_back(connection);
-    threads_.emplace_back([this, connection] { Serve(connection); });
+    threads_.emplace_back([this, connection] {
+      if (on_thread_start != nullptr) {
+        on_thread_start();
+      }
+      Serve(connection);
+    });
   }
 }
 
@@ -359,8 +369,9 @@ StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
 
 StoreReply FakeStore::List(const StoreRequest& request) {
   StoreReply reply;
-  reply.body = "<ListBucketResult><IsTruncated>false</IsTruncated>"
-               "<EncodingType>url</EncodingType>";
+  reply.body =
+      "<ListBucketResult><IsTruncated>false</IsTruncated>"
+      "<EncodingType>url</EncodingType>";
   const std::string prefix =
       request.Has("prefix") ? request.query.at("prefix") : "";
   for (const auto& [key, data] : objects_) {
@@ -384,9 +395,8 @@ StoreReply FakeStore::Complete(const StoreRequest& request) {
   objects_[upload->second.key] = data;
   uploads_.erase(upload);
   StoreReply reply;
-  reply.body =
-      "<CompleteMultipartUploadResult><Bucket>bucket</Bucket><ETag>" +
-      FakeEtag(data) + "</ETag></CompleteMultipartUploadResult>";
+  reply.body = "<CompleteMultipartUploadResult><Bucket>bucket</Bucket><ETag>" +
+               FakeEtag(data) + "</ETag></CompleteMultipartUploadResult>";
   return reply;
 }
 

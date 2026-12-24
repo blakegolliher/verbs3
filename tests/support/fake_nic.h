@@ -31,6 +31,8 @@ class FakeNic : public Rdma {
 
   // The next registrations succeed until this many are done. -1: always.
   std::atomic<int> registrations_until_failure{-1};
+  // The same for ending the access. A registration that can't be ended stays.
+  std::atomic<int> revocations_until_failure{-1};
   // Lets the server use any address, whatever is registered.
   std::atomic<bool> unprotected{false};
 

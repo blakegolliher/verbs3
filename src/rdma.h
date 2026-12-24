@@ -16,10 +16,12 @@ struct RdmaSettings {
     uint32_t dcKey = DEFAULT_DC_KEY;
 };
 
-// A memory range that the server can read and write. The access ends when this is destroyed.
+// A memory range that the server can read and write. The access ends with revoke(), or at the latest in the destructor.
 class RdmaBuffer {
 public:
     virtual ~RdmaBuffer() = default;
+    // Throws Error if the NIC didn't confirm that the access ended. The destructor can't tell.
+    virtual void revoke() = 0;
     // Describe `size` bytes at `offset`, to be reached through the given NIC. Can be called from any thread.
     virtual std::string token(uint64_t offset, uint64_t size, size_t nic) = 0;
 };

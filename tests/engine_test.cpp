@@ -41,12 +41,12 @@ class ListSource : public Source {
     return true;
   }
 
-  bool finish(Task& task, const S3Response&, char* buffer) override {
+  FinishAction finish(Task& task, const S3Response&, char* buffer) override {
     if (transfer_ == Transfer::kDownload) {
       EXPECT(std::string(buffer, task.len) == objects_.at(task.req.key));
     }
     ++finished_;
-    return false;
+    return FinishAction::kComplete;
   }
 
   size_t finished() const { return finished_; }

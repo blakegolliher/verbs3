@@ -157,10 +157,20 @@ public:
         return formatToken(addr + offset, uint32_t(length), regions[nic]->rkey, d.lid, d.target->qp_num, d.gid.raw);
     }
 
+    void revoke() override
+    {
+        for(; !regions.empty(); regions.pop_back()) {
+            const int err = ibv_dereg_mr(regions.back().get());
+            if(err)
+                throw nicError(devices[regions.size() - 1].nic, "could not end the access to a buffer", err);
+            (void)regions.back().release(); // it doesn't exist any more
+        }
+    }
+
 private:
     const std::vector<Device>& devices; // of the Rdma object, which lives longer
     const uint64_t addr, size;
-    std::vector<Owned<ibv_mr, ibv_dereg_mr>> regions; // one per device
+    std::vector<Owned<ibv_mr, ibv_dereg_mr>> regions; // one per device, none after revoke()
 };
 
 class Client : public Rdma {

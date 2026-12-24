@@ -68,6 +68,15 @@ foreach(source ${TESTS})
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+# Lets calls to the system and to libcurl fail, see tests/support/failures.h
+target_sources(engine_failure_test PRIVATE tests/support/failures.cpp)
+foreach(f mmap munmap curl_multi_init curl_multi_cleanup curl_easy_init curl_easy_cleanup curl_easy_setopt
+  curl_slist_append curl_multi_add_handle curl_multi_remove_handle curl_multi_perform curl_multi_poll curl_multi_wakeup
+  _ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE) # starts a std::thread
+  target_link_options(engine_failure_test PRIVATE LINKER:--wrap=${f})
+endforeach()
+set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
+
 # The real program against a fake store. One test for each file, so that they can run at the same time.
 if(NOT STATIC_DEPS) # the container that builds the release has no Python
   set(Python3_FIND_UNVERSIONED_NAMES FIRST) # the python3 for which the system installs botocore

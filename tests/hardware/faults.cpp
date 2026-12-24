@@ -90,6 +90,13 @@ class FaultyBuffer : public RdmaBuffer {
     }
   }
 
+  void revoke() override {
+    good_->revoke();
+    for (const auto& [size, registration] : partial_) {
+      registration->revoke();
+    }
+  }
+
   std::string token(uint64_t offset, uint64_t size, size_t nic) override {
     const bool bad = sabotage_.Next();
     sabotage_.Record(buffer_, nic, bad);
@@ -168,8 +175,7 @@ class ObjectSource : public Source {
     task.req.method = method_;
     task.req.bucket = owned_.bucket();
     task.req.key = owned_.Claim(std::to_string(index));
-    task.transfer =
-        method_ == "PUT" ? Transfer::kUpload : Transfer::kDownload;
+    task.transfer = method_ == "PUT" ? Transfer::kUpload : Transfer::kDownload;
     task.len = settings_.object_size;
     task.file = index;
     task.attempts = 20;  // enough to get through all the faults
@@ -179,14 +185,14 @@ class ObjectSource : public Source {
     return true;
   }
 
-  bool finish(Task& task, const S3Response&, char* buffer) override {
+  FinishAction finish(Task& task, const S3Response&, char* buffer) override {
     ++accepted_;
     sabotage_.Accepted(buffer);
     if (method_ == "GET" &&
         std::memcmp(buffer, Contents(task.file), task.len) != 0) {
       ++wrong_;
     }
-    return false;
+    return FinishAction::kComplete;
   }
 
   bool AllAccepted() const { return accepted_ == settings_.objects; }
@@ -211,10 +217,10 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
   const size_t nics = std::max<size_t>(1, target.nics.size());
   Sabotage sabotage;
   FaultyRdma faulty(target.rdma, sabotage, settings.object_size, nics);
-  Engine engine(target.s3,
-                {settings.threads, settings.requests_per_thread,
-                 settings.object_size, 0},
-                &faulty);
+  Engine engine(
+      target.s3,
+      {settings.threads, settings.requests_per_thread, settings.object_size, 0},
+      &faulty);
   OwnedObjects owned(target.parent, "faults");
   ObjectSource source(owned, sabotage, settings);
   bool ok = true;

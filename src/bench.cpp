@@ -41,6 +41,9 @@ Cpu readCpu()
 // minutes, a server can need more than a second until it takes uploads at full speed.
 constexpr double WARMUP = 3;
 
+// Deleting the objects takes a few seconds, unless the server is in trouble.
+constexpr double CLEANUP_SECONDS = 300;
+
 template<typename F> void sleepUntil(F t) // t() is read again and again, because it can be cancelled
 {
     for(double left; (left = t() - now()) > 0;)
@@ -90,7 +93,7 @@ public:
         return true;
     }
 
-    bool finish(Task& t, const S3Response&, char* buf) override
+    FinishAction finish(Task& t, const S3Response&, char* buf) override
     {
         uint64_t a, b;
         memcpy(&a, buf, 8);
@@ -99,7 +102,7 @@ public:
             throw Error("GET " + t.req.key + " reported success but the data in the buffer is wrong");
         if(const double t1 = now(); t1 >= start_ && t1 < deadline_)
             bytes_ += size_;
-        return false;
+        return FinishAction::kComplete;
     }
 
 private:
@@ -120,6 +123,7 @@ struct DeleteSource : Source {
     size_t count;
     std::atomic<size_t> i{0};
     DeleteSource(const BenchSource& b, const std::string& bucket, size_t n) : bench(b), bucket(bucket), count(n) {}
+    bool usesBuffers() const override { return false; }
     bool next(size_t, Task& t, char*) override
     {
         const size_t n = i++;
@@ -187,7 +191,7 @@ int runBench(const Options& opt)
         for(const bool rdma : {true, false}) {
             if(!opt.compare && rdma != opt.rdma)
                 continue;
-            engine.useRdma(rdma ? s.rdma.get() : nullptr);
+            engine.useRdma(rdma);
             for(const bool put : {true, false}) {
                 const std::string name = std::string(rdma ? "RDMA" : "TCP") + (put ? " PUT" : " GET");
                 printf("%s for %.0f s...\n", name.c_str(), opt.duration);
@@ -213,7 +217,7 @@ int runBench(const Options& opt)
                 sampler.join();
                 if(opt.verbose && !s.nics.empty())
                     printCounters(readCounters(s.nics) - before);
-                printRetries(st);
+                printRetries(st.retries);
                 results.push_back({name, double(source.bytesInTime()) / opt.duration, percentile(st.latencies, 0.5),
                     percentile(st.latencies, 0.99), (b.user - a.user) / opt.duration, (b.kernel - a.kernel) / opt.duration,
                     (b.irq - a.irq) / opt.duration, (b.process - a.process) / opt.duration});
@@ -224,14 +228,9 @@ int runBench(const Options& opt)
         error = e.what();
     }
 
-    // Clean up even after Ctrl-C. A second Ctrl-C quits at once.
-    const bool wasInterrupted = interrupted;
-    interrupted = 0;
-    engine.useRdma(nullptr);
+    // Even after Ctrl-C. A second Ctrl-C quits at once.
     DeleteSource del(source, url.bucket, source.objects());
-    engine.run(del);
-    if(wasInterrupted)
-        interrupted = 1; // main() derives the exit code from it
+    engine.cleanUp(del, CLEANUP_SECONDS);
     if(!error.empty())
         throw Error(error);
 

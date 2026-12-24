@@ -14,6 +14,7 @@ class FakeRegistration : public RdmaBuffer {
   FakeRegistration(FakeNic& nic, uint64_t address, uint64_t size)
       : nic_(nic), address_(address), size_(size) {
     const std::lock_guard lock(nic_.mutex_);
+    nic_.free_keys_.reserve(nic_.ranges_.size() + nic_.free_keys_.size() + 1);
     if (nic_.free_keys_.empty()) {
       key_ = nic_.next_key_++;
     } else {
@@ -23,11 +24,15 @@ class FakeRegistration : public RdmaBuffer {
     nic_.ranges_[key_] = {address_, size_};
   }
 
-  ~FakeRegistration() override {
-    // Holding the mutex waits for a transfer that is under way.
-    const std::lock_guard lock(nic_.mutex_);
-    nic_.ranges_.erase(key_);
-    nic_.free_keys_.push_back(key_);
+  ~FakeRegistration() override { End(); }
+
+  void revoke() override {
+    if (nic_.revocations_until_failure >= 0 &&
+        nic_.revocations_until_failure-- == 0) {
+      nic_.revocations_until_failure = -1;
+      throw Error("injected revocation failure");
+    }
+    End();
   }
 
   std::string token(uint64_t offset, uint64_t size, size_t) override {
@@ -41,10 +46,21 @@ class FakeRegistration : public RdmaBuffer {
   }
 
  private:
+  void End() {
+    // Holding the mutex waits for a transfer that is under way.
+    const std::lock_guard lock(nic_.mutex_);
+    if (alive_) {
+      alive_ = false;  // somebody else may get the key at once
+      nic_.ranges_.erase(key_);
+      nic_.free_keys_.push_back(key_);  // has room, so it can't fail
+    }
+  }
+
   FakeNic& nic_;
   const uint64_t address_;
   const uint64_t size_;
   uint32_t key_ = 0;
+  bool alive_ = true;
 };
 
 std::unique_ptr<RdmaBuffer> FakeNic::registerBuffer(void* buf, uint64_t size) {

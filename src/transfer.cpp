@@ -161,7 +161,7 @@ public:
         }
     }
 
-    bool finish(Task& t, const S3Response& r, char*) override
+    FinishAction finish(Task& t, const S3Response& r, char*) override
     {
         File& f = *files_[t.file];
         if(f.parts > 1) {
@@ -171,12 +171,12 @@ public:
                     "completed", t.part + 1, bucket_.c_str(), f.key.c_str()));
         }
         if(--f.toFinish)
-            return false;
+            return FinishAction::kComplete;
         if(f.parts > 1)
-            return true;
+            return FinishAction::kDrain;
         f.done = true;
         filesDone++;
-        return false;
+        return FinishAction::kComplete;
     }
 
     void drain(Task& t, char*, S3Conn& control) override
@@ -245,7 +245,7 @@ public:
             t.req.headers = rangeHeaders(rangeOf(f, t));
     }
 
-    bool finish(Task& t, const S3Response& r, char*) override
+    FinishAction finish(Task& t, const S3Response& r, char*) override
     {
         const File& f = *files_[t.file];
         std::string problem;
@@ -255,7 +255,7 @@ public:
             problem = "the object changed while it was being downloaded";
         if(!problem.empty())
             throw Error("GET s3://" + bucket_ + "/" + f.key + ": " + problem);
-        return true;
+        return FinishAction::kDrain;
     }
 
     void drain(Task& t, char* buf, S3Conn& control) override
@@ -346,7 +346,7 @@ void printResult(const char* verb, const RunStats& st, bool rdma, size_t files)
     const double rate = double(st.bytes) / st.seconds;
     printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb, humanBytes(st.bytes).c_str(), files,
         files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, rdma ? "RDMA" : "TCP");
-    printRetries(st);
+    printRetries(st.retries);
     const double both = st.waitingForDisk + st.waitingForNetwork;
     if(st.seconds > 0.5 && both > 0 && st.waitingForDisk / both > 0.6)
         printf("The local disk was the limit: on average %.0f%% of the active buffers were waiting for it, and only "

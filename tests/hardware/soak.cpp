@@ -76,7 +76,9 @@ class SoakSource : public Source {
   }
 
   // Comparing takes a while, so it runs on an I/O thread.
-  bool finish(Task&, const S3Response&, char*) override { return true; }
+  FinishAction finish(Task&, const S3Response&, char*) override {
+    return FinishAction::kDrain;
+  }
 
   void drain(Task& task, char* buffer, S3Conn&) override {
     if (task.req.method == "PUT") {
@@ -153,7 +155,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
   std::string error;
   source.Start(settings.seconds);
   try {
-    printRetries(engine.run(source));
+    printRetries(engine.run(source).retries);
   } catch (const Error& e) {
     error = e.what();
   }

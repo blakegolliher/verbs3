@@ -1,0 +1,4 @@
+# For ThreadSanitizer: TSAN_OPTIONS=suppressions=tests/tsan.supp
+# OpenSSL isn't built with ThreadSanitizer, which therefore can't see how its
+# lock-free tables are synchronized, and reports their memory as a race.
+called_from_lib:libcrypto.so
