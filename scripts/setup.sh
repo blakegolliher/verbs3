@@ -31,6 +31,10 @@ fi
 for p in "${BASE[@]}"; do
     if have "$p"; then echo "ok       $p"; else echo "MISSING  $p"; PKGS+=("$p"); fi
 done
+# Not in every repository, so it isn't installed together with the others
+if python3 -c 'import botocore' 2> /dev/null; then echo "ok       python3 with botocore"; else
+    echo "MISSING  python3 with botocore. The build needs python3, and the tests need botocore: python3-botocore"
+fi
 
 echo
 LIMIT=$(ulimit -l)

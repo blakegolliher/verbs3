@@ -163,7 +163,11 @@ they are complete.
 
 **`sync`** uploads every regular file and keeps relative paths. It never deletes anything in the bucket.
 It doesn't follow symlinks, and it lists everything it skipped. At the end it lists the prefix and
-checks the size of every object.
+checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
+example because both dates are the same second, it uploads the file.
+
+A file that changes while it is being uploaded ends `cp` and `sync` with an error, because the object could be a mix
+of both versions.
 
 **`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
 requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt
@@ -171,8 +175,18 @@ of a request; p50 and p99 are nearest ranks, exact to half a percent. `n/a` mean
 With `--compare`, RDMA and TCP get the same number of requests of the same size, one after the other. That compares
 the cost of the same work. It doesn't show the best that each could do with settings of its own.
 
+**`check` and `bench` need a bucket without versioning.** In one that keeps old versions, deleting their objects
+would leave all of the data behind. So they refuse to start there, also if versioning is suspended. If they may not
+ask for it, they print a warning and go on.
+
 **On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C or
-a fatal error it aborts open multipart uploads and exits with an error.
+a fatal error it stops, aborts open multipart uploads, and says which ones are left if it can't. `bench` and `check`
+still delete their objects then. The exit code is 0 only if everything worked, 130 after Ctrl-C, 2 for a missing or
+unknown command, and otherwise 1.
+
+**Permissions**: `cp` and `sync` read, write and abort uploads of the objects that they are asked to move, and `sync`
+lists the prefix. They ask for nothing else. `check` and `bench` also delete their objects and read the versioning of
+the bucket.
 
 **If the answer to the last step of a multipart upload gets lost**, the server may or may not have completed it, and
 an object with that name can be an older one. verbs3 says so, exits with an error, and leaves the object and the
