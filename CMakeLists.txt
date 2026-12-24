@@ -57,6 +57,11 @@ target_compile_options(test_support PRIVATE -Wall -Wextra)
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
 file(GLOB TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cpp) # so that no test can be forgotten here
+if(STATIC_DEPS)
+  # These replace functions at link time. A static libcurl uses some of them itself, and the old glibc of the container
+  # that builds the release has other names for some. They run in every other build.
+  list(FILTER TESTS EXCLUDE REGEX "_failure_test")
+endif()
 foreach(source ${TESTS})
   get_filename_component(t ${source} NAME_WE)
   add_executable(${t} ${source})
@@ -65,21 +70,22 @@ foreach(source ${TESTS})
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
-# Lets calls to the system and to libcurl fail, see tests/support/failures.h
-target_sources(engine_failure_test PRIVATE tests/support/failures.cpp)
-foreach(f mmap munmap curl_multi_init curl_multi_cleanup curl_easy_init curl_easy_cleanup curl_easy_setopt
-  curl_slist_append curl_multi_add_handle curl_multi_remove_handle curl_multi_perform curl_multi_poll curl_multi_wakeup
-  _ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE) # starts a std::thread
-  target_link_options(engine_failure_test PRIVATE LINKER:--wrap=${f})
-endforeach()
-set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
-target_sources(file_failure_test PRIVATE tests/support/file_failures.cpp)
-foreach(f open fstat posix_fallocate pread pwrite ftruncate fsync rename)
-  target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
-endforeach()
+if(NOT STATIC_DEPS)
+  # Lets calls to the system and to libcurl fail, see tests/support/failures.h
+  target_sources(engine_failure_test PRIVATE tests/support/failures.cpp)
+  foreach(f mmap munmap curl_multi_init curl_multi_cleanup curl_easy_init curl_easy_cleanup curl_easy_setopt
+    curl_slist_append curl_multi_add_handle curl_multi_remove_handle curl_multi_perform curl_multi_poll curl_multi_wakeup
+    _ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE) # starts a std::thread
+    target_link_options(engine_failure_test PRIVATE LINKER:--wrap=${f})
+  endforeach()
+  set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
+  target_sources(file_failure_test PRIVATE tests/support/file_failures.cpp)
+  foreach(f open fstat posix_fallocate pread pwrite ftruncate fsync rename)
+    target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
+  endforeach()
 
-# The real program against a fake store. One test for each file, so that they can run at the same time.
-if(NOT STATIC_DEPS) # the container that builds the release has no Python
+  # The real program against a fake store. One test for each file, so that they can run at the same time. The container
+  # that builds the release has no Python.
   set(Python3_FIND_UNVERSIONED_NAMES FIRST) # the python3 for which the system installs botocore
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   file(GLOB CLI_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/cli/test_*.py)

@@ -117,8 +117,8 @@ public:
     CURL* start(const S3Request& req);
     S3Response finish(CURLcode result);
     CURL* handle() const { return curl.get(); }
-    // Once the flag is true or the time (see now()) is over, requests that only read end at once. Others have 3 more
-    // seconds, which is enough for a healthy server to say what happened to them.
+    // Once the flag is true or the time (see now()) is over, requests that only read end within a second. Others have 3
+    // more seconds, which is enough for a healthy server to say what happened to them.
     void cancelOn(const std::atomic<bool>* flag) { cancelFlag = flag; }
     void cancelAt(double time) { deadline = time; }
     bool cancelled() const { return (cancelFlag && *cancelFlag) || now() >= deadline; }

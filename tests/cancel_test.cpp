@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <thread>
+#include <vector>
 
 #include "engine.h"
 #include "ops.h"
@@ -78,31 +79,45 @@ TEST(DeadlinesEndEverything) {
   EXPECT_EQ(store.log().size(), before);
 }
 
-// Requests that only read end at once. The others get a few seconds, because
-// their answer says what the server did.
+// Requests that only read end soon. The others get a few seconds, because their
+// answer says what the server did.
 TEST(CancelledWritesCanStillGetTheirAnswer) {
   FakeStore store;
   store.set_faults([](const StoreRequest&) {
     Fault fault;
-    fault.delay = std::chrono::milliseconds(1000);
+    fault.delay = std::chrono::milliseconds(2000);
     return fault;
   });
   const S3Config config = store.Config();
-  for (const char* method : {"GET", "HEAD", "PUT", "DELETE"}) {
-    const bool reads = method[0] == 'G' || method[0] == 'H';
-    CancelFlag cancel{false};
-    S3Conn connection(config, 0);
-    connection.cancelOn(&cancel);
-    const CancelSoon soon(cancel);
-    S3Request request;
-    request.method = method;
-    request.bucket = "bucket";
-    request.key = "key";
-    S3Response response;
-    const double seconds =
-        SecondsFor([&] { response = connection.run(request); });
-    EXPECT_EQ(response.status == 0, reads);
-    EXPECT_EQ(seconds < 0.9, reads);
+  struct Attempt {
+    const char* method;
+    bool reads;
+    bool answered = false;
+    double seconds = 0;
+  };
+  Attempt attempts[] = {
+      {"GET", true}, {"HEAD", true}, {"PUT", false}, {"DELETE", false}};
+  {
+    std::vector<std::jthread> threads;
+    for (Attempt& attempt : attempts) {
+      threads.emplace_back([&config, &attempt] {
+        CancelFlag cancel{false};
+        S3Conn connection(config, 0);
+        connection.cancelOn(&cancel);
+        const CancelSoon soon(cancel);
+        S3Request request;
+        request.method = attempt.method;
+        request.bucket = "bucket";
+        request.key = "key";
+        attempt.seconds = SecondsFor(
+            [&] { attempt.answered = connection.run(request).status != 0; });
+      });
+    }
+  }
+  for (const Attempt& attempt : attempts) {
+    EXPECT_EQ(attempt.answered, !attempt.reads);
+    // Recent versions of libcurl look at the flag only once a second.
+    EXPECT_EQ(attempt.seconds < 1.8, attempt.reads);
   }
 }
 

@@ -186,22 +186,22 @@ CURLMcode __wrap_curl_multi_wakeup(CURLM* multi) {
 }
 
 // std::thread::_M_start_thread(std::unique_ptr<_State>, void (*)()), which
-// std::jthread uses too. As a member function, it takes `this` first.
-void real_start_thread(std::thread*, std::unique_ptr<std::thread::_State>, void (*)()) __asm__(
+// std::jthread uses too. As a member function, it takes `this` first. _State is
+// private, but the ABI passes such a pointer by its address, and it stays the
+// caller's. So its type doesn't matter here.
+void real_start_thread(std::thread* self, void* state, void (*depend)()) __asm__(
     "__real__ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_"
     "StateESt14default_deleteIS1_EEPFvvE");
-void wrap_start_thread(std::thread*, std::unique_ptr<std::thread::_State>, void (*)()) __asm__(
+void wrap_start_thread(std::thread* self, void* state, void (*depend)()) __asm__(
     "__wrap__ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_"
     "StateESt14default_deleteIS1_EEPFvvE");
 
-void wrap_start_thread(std::thread* self,
-                       std::unique_ptr<std::thread::_State> state,
-                       void (*depend)()) {
+void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
   if (verbs3::MustFail(Call::kStartThread)) {
     throw std::system_error(EAGAIN, std::generic_category(),
                             "injected thread failure");
   }
-  real_start_thread(self, std::move(state), depend);
+  real_start_thread(self, state, depend);
 }
 
 }  // extern "C"

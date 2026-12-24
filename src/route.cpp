@@ -59,7 +59,8 @@ std::vector<Nic> nicsNamed(const std::string& list, const std::vector<Nic>& avai
     std::vector<Nic> nics;
     for(size_t pos = 0; pos <= list.size();) {
         const size_t comma = std::min(list.find(',', pos), list.size());
-        const Nic& nic = nicNamed(trim(list.substr(pos, comma - pos)), available);
+        const std::string name = trim(list.substr(pos, comma - pos));
+        const Nic& nic = nicNamed(name, available);
         const bool again = std::any_of(nics.begin(), nics.end(),
             [&](const Nic& n) { return samePort(n, nic) && n.ipv4 == nic.ipv4; });
         if(again)
