@@ -376,6 +376,78 @@ void S3Conn::setHeaders(const StringMap& headers)
     headerList = std::move(list); // frees the list of the request before, which libcurl could still access until now
 }
 
+// The request line in the form that is signed, which must be the form that is sent
+struct S3Conn::Target {
+    std::string path, query; // encoded, the query without a '?'
+};
+
+static std::string currentTime() // as x-amz-date needs it
+{
+    char text[32];
+    const time_t seconds = time(nullptr);
+    tm utc{};
+    strftime(text, sizeof text, "%Y%m%dT%H%M%SZ", gmtime_r(&seconds, &utc));
+    return text;
+}
+
+// The hash of the body, or that there is none. Hashing a large body would make TCP look slower than it is, and RDMA
+// moves data that isn't in the body.
+static std::string contentHash(const Payload& payload)
+{
+    constexpr size_t MOST = 1 << 20;
+    const auto* const upload = std::get_if<HttpUpload>(&payload);
+    const size_t size = upload ? upload->size : 0;
+    if(std::holds_alternative<RdmaTransfer>(payload) || size > MOST)
+        return "UNSIGNED-PAYLOAD";
+    return hex(sha256(size ? upload->data : "", size));
+}
+
+StringMap S3Conn::signedHeaders(const S3Request& req, const Target& target)
+{
+    StringMap headers;
+    for(const auto& [name, value] : req.headers)
+        if(const auto [it, added] = headers.emplace(toLower(name), trim(value)); !added)
+            it->second += "," + trim(value);
+    if(hasBody(req))
+        headers.emplace("content-type", "application/octet-stream");
+    headers["x-amz-content-sha256"] = contentHash(req.payload);
+    headers["x-amz-date"] = currentTime();
+    headers["host"] = endpoint().authority(); // not left to libcurl, because what is signed must be what is sent
+    if(!cfg.sessionToken.empty())
+        headers["x-amz-security-token"] = cfg.sessionToken;
+    if(const auto* rdma = std::get_if<RdmaTransfer>(&req.payload))
+        headers["x-amz-rdma-token"] = rdma->token;
+    headers["authorization"] = authorization(cfg, signingKey, req.method, target.path, target.query, headers);
+    return headers;
+}
+
+// Tells libcurl everything that differs between requests. All of it is set every time, so nothing is left of the
+// request before.
+void S3Conn::configure(const S3Request& req, const Target& target)
+{
+    const std::string url = (endpoint().tls ? "https://" : "http://") + endpoint().authority() + target.path;
+    set(CURLOPT_URL, (target.query.empty() ? url : url + "?" + target.query).c_str());
+
+    const auto* const upload = std::get_if<HttpUpload>(&req.payload);
+    const size_t bodySize = upload ? upload->size : 0;
+    set(CURLOPT_HTTPGET, 1L); // also undoes the settings for a body or HEAD
+    if(hasBody(req)) {
+        set(CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(bodySize));
+        // libcurl doesn't copy it. Null would make it ask a callback for the data.
+        set(CURLOPT_POSTFIELDS, bodySize ? upload->data : "");
+    } else if(req.method == "HEAD") {
+        set(CURLOPT_NOBODY, 1L);
+    }
+    set(CURLOPT_CUSTOMREQUEST, req.method.c_str());
+
+    // Large buffers make TCP fast, but they are a waste for the many requests that have no body
+    const auto* const download = std::get_if<HttpDownload>(&req.payload);
+    const long receiveSize = download ? long(download->size) : 0;
+    set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(long(bodySize), 64L << 10, 2L << 20));
+    set(CURLOPT_BUFFERSIZE, std::clamp(receiveSize, 16L << 10, long(CURL_MAX_READ_SIZE)));
+    set(CURLOPT_TIMEOUT_MS, long(60000 + payloadSize(req.payload) / 10000)); // 10 MB/s
+}
+
 CURL* S3Conn::start(const S3Request& req)
 {
     checkPayload(req);
@@ -385,53 +457,10 @@ CURL* S3Conn::start(const S3Request& req)
     cancelSeen = errorBuffer[0] = 0;
     callbackFailed = false;
 
-    const Endpoint& endpoint = cfg.endpoints.at(route.endpoint);
-    const auto* rdma = std::get_if<RdmaTransfer>(&req.payload);
-    const auto* upload = std::get_if<HttpUpload>(&req.payload);
-    const auto* download = std::get_if<HttpDownload>(&req.payload);
-    const size_t bodyLen = upload ? upload->size : 0;
-    const void* body = bodyLen ? upload->data : ""; // null would make libcurl ask a callback for the data
     const std::string key = req.key.empty() ? "" : "/" + uriEncode(req.key, true);
-    const std::string path = "/" + uriEncode(req.bucket, false) + key, query = canonicalQuery(req.query);
-
-    StringMap headers;
-    for(const auto& [name, value] : req.headers)
-        if(const auto [it, added] = headers.emplace(toLower(name), trim(value)); !added)
-            it->second += "," + trim(value);
-    if(hasBody(req))
-        headers.emplace("content-type", "application/octet-stream");
-    // Hashing a large body would make TCP look slower than it is
-    const bool hashBody = !rdma && bodyLen <= 1 << 20;
-    headers["x-amz-content-sha256"] = hashBody ? hex(sha256(body, bodyLen)) : "UNSIGNED-PAYLOAD";
-    char date[32];
-    const time_t seconds = time(nullptr);
-    tm utc{};
-    strftime(date, sizeof date, "%Y%m%dT%H%M%SZ", gmtime_r(&seconds, &utc));
-    headers["x-amz-date"] = date;
-    headers["host"] = endpoint.authority(); // not left to libcurl, because what is signed must be what is sent
-    if(!cfg.sessionToken.empty())
-        headers["x-amz-security-token"] = cfg.sessionToken;
-    if(rdma)
-        headers["x-amz-rdma-token"] = rdma->token;
-    headers["authorization"] = authorization(cfg, signingKey, req.method, path, query, headers);
-
-    setHeaders(headers);
-
-    const std::string url = (endpoint.tls ? "https://" : "http://") + endpoint.authority() + path;
-    set(CURLOPT_URL, (query.empty() ? url : url + "?" + query).c_str());
-    set(CURLOPT_HTTPGET, 1L); // also undoes the settings of the request before
-    if(hasBody(req)) {
-        set(CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(bodyLen));
-        set(CURLOPT_POSTFIELDS, body); // libcurl doesn't copy it
-    } else if(req.method == "HEAD")
-        set(CURLOPT_NOBODY, 1L);
-    set(CURLOPT_CUSTOMREQUEST, req.method.c_str());
-
-    // Large buffers make TCP fast, but they are a waste for the many requests that have no body
-    set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(long(bodyLen), 64L << 10, 2L << 20));
-    const long receiveSize = download ? long(download->size) : 0;
-    set(CURLOPT_BUFFERSIZE, std::clamp(receiveSize, 16L << 10, long(CURL_MAX_READ_SIZE)));
-    set(CURLOPT_TIMEOUT_MS, long(60000 + payloadSize(req.payload) / 10000)); // 10 MB/s
+    const Target target{"/" + uriEncode(req.bucket, false) + key, canonicalQuery(req.query)};
+    setHeaders(signedHeaders(req, target));
+    configure(req, target);
     started = now();
     return curl.get();
 }

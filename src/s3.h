@@ -137,7 +137,12 @@ private:
 
     static void append(HeaderList& list, const std::string& line);
     template<typename T> void set(CURLoption option, T value);
+    // The steps of start(): what is signed, and what libcurl has to know
+    struct Target;
+    const Endpoint& endpoint() const { return cfg.endpoints.at(route.endpoint); }
+    StringMap signedHeaders(const S3Request& req, const Target& target);
     void setHeaders(const StringMap& headers);
+    void configure(const S3Request& req, const Target& target);
 
     // libcurl calls these. No exception can pass through it, so they are caught here, and finish() reports them.
     template<typename Function> size_t contain(Function function) noexcept;
