@@ -46,19 +46,20 @@ struct S3Config {
 // The arguments are the command-line flags, empty if not given. Throws Error.
 S3Config loadS3Config(const std::string& endpoint, const std::string& profile, const std::string& region);
 
-// What moves with a request besides its headers. The memory must stay valid until the request is finished.
+// What moves with a request besides its headers. The memory must stay valid until the request is finished. It may be null
+// if the size is 0. An empty object is not the same as no payload: its size is known, and any data would be an error.
 struct NoPayload {};
-struct HttpUpload {
+struct HttpUpload { // the body of a PUT or POST
     const void* data;
     size_t size;
 };
-struct HttpDownload { // the body of a 2xx response must have exactly this size, which may be 0
+struct HttpDownload { // the body of a 2xx response to a GET, which must have exactly this size
     void* data;
     size_t size;
 };
-struct RdmaTransfer { // the server moves the payload itself, and the HTTP bodies are empty
+struct RdmaTransfer { // for GET and PUT: the server moves the payload itself, and the HTTP bodies are empty
     std::string token;
-    size_t size;
+    size_t size; // more than 0
 };
 using Payload = std::variant<NoPayload, HttpUpload, HttpDownload, RdmaTransfer>;
 
@@ -90,7 +91,7 @@ struct S3Response {
     std::string requestHead, responseHead; // only if verbose, without secrets
     // Says nothing about the operation: S3 can report an error in the body of a success.
     bool httpSucceeded() const { return curl == CURLE_OK && status / 100 == 2; }
-    std::string header(const std::string& n) const { return headers.count(toLower(n)) ? headers.at(toLower(n)) : ""; }
+    std::string header(const std::string& name) const; // empty if it isn't there, in any case of letters
     std::string error() const; // one line for the user, empty if httpSucceeded()
 };
 
@@ -111,7 +112,8 @@ public:
     S3Conn& operator=(const S3Conn&) = delete;
     // An error of the server or the network is a part of the response. Throws Error if there is not even a request.
     S3Response run(const S3Request& req) { return finish(curl_easy_perform(start(req))); }
-    // The same in two steps, for curl_multi. The request must stay valid in between.
+    // The same in two steps, for curl_multi. The request must stay valid in between. Throws Error also if the payload
+    // doesn't suit the method.
     CURL* start(const S3Request& req);
     S3Response finish(CURLcode result);
     CURL* handle() const { return curl.get(); }

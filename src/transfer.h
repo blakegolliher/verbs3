@@ -38,7 +38,7 @@ RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Sourc
 
 void printSetup(const Options& opt, const Session& s, const Engine& e, double seconds);
 void printLimit(const BufferPlan& plan); // if memory keeps the job from being as fast as it could be
-void printResult(const char* verb, const RunStats& st, bool rdma, size_t files);
+void printResult(const char* verb, const RunStats& st, Transport transport, size_t files);
 
 // The two directions of cp
 int uploadOne(const Options& opt, const std::string& path, S3Url to);

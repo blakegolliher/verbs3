@@ -103,11 +103,11 @@ static uint32_t parseKey(const std::string& text)
     throw Error("'" + text + "' is not a 32-bit key such as 0xffeeddcc");
 }
 
-static bool parseTransport(const std::string& text) // true: RDMA
+static Transport parseTransport(const std::string& text)
 {
     if(text != "rdma" && text != "tcp")
         throw Error("'" + text + "' is not a transport, it has to be rdma or tcp");
-    return text == "rdma";
+    return text == "rdma" ? Transport::kRdma : Transport::kTcp;
 }
 
 // ---- the tables ---------------------------------------------------------------------------------
@@ -152,7 +152,7 @@ constexpr OptionInfo OPTIONS[] = {
     {"--profile", ALL, true, [](Options& o, Text v) { o.profile = v; }},
     {"--region", ALL, true, [](Options& o, Text v) { o.region = v; }},
     {"--insecure", ALL, false, [](Options& o, Text) { o.insecure = true; }},
-    {"--transport", TRANSFERS, true, [](Options& o, Text v) { o.rdma = parseTransport(v); }},
+    {"--transport", TRANSFERS, true, [](Options& o, Text v) { o.transport = parseTransport(v); }},
     {"--threads", TRANSFERS, true, [](Options& o, Text v) { o.threads = parseNumber(v, 1, 1024); }},
     {"--concurrency", TRANSFERS, true, [](Options& o, Text v) { o.concurrency = parseNumber(v, 1, 1024); }},
     {"--part-size", TRANSFERS, true, [](Options& o, Text v) { o.partSize = parseSize(v); }},
@@ -181,7 +181,7 @@ void checkCombination(const Options& o, const CommandInfo& command, const std::v
             throw Error(std::string(option->name) + " is not an option of " + command.name);
     if(o.args.size() != command.arguments)
         throw Error(std::string("usage: ") + command.usage);
-    if(o.compare && !o.rdma)
+    if(o.compare && o.transport == Transport::kTcp)
         throw Error("--compare runs both RDMA and TCP, so --transport tcp contradicts it");
     if(o.command == Command::kBench && o.partSize < LEAST_BENCH_REQUEST)
         throw Error("--part-size has to be at least 4 KiB for bench");

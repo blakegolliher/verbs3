@@ -122,5 +122,82 @@ TEST(DownloadOfAnEmptyObjectRefusesData) {
   EXPECT_EQ(source.finished(), 0u);
 }
 
+// W19.01: an engine without registered buffers can't start to use RDMA. It must
+// say so, because going on over TCP would look like a success of RDMA.
+TEST(RdmaNeedsRegisteredBuffers) {
+  FakeStore store;
+  std::map<std::string, std::string> objects = {{"object", "some data"}};
+  const S3Config config = store.Config();
+  Engine engine(config, SmallEngine(), nullptr);
+  EXPECT_ERROR(engine.setTransport(Transport::kRdma), "no RDMA");
+  EXPECT(store.log().empty());
+
+  engine.setTransport(Transport::kTcp);
+  ListSource source(Transfer::kUpload, objects);
+  engine.run(source);
+  EXPECT_EQ(source.finished(), 1u);
+  EXPECT(store.objects() == objects);
+}
+
+TEST(TransportCanChangeBetweenRuns) {
+  FakeNic nic;
+  FakeStore store(&nic);
+  std::map<std::string, std::string> objects = {{"object", "some data"}};
+  const S3Config config = store.Config();
+  Engine engine(config, SmallEngine(), &nic);  // starts with RDMA
+  ListSource first(Transfer::kUpload, objects);
+  engine.run(first);
+  engine.setTransport(Transport::kTcp);
+  ListSource second(Transfer::kUpload, objects);
+  engine.run(second);
+  engine.setTransport(Transport::kRdma);
+  ListSource third(Transfer::kDownload, objects);
+  engine.run(third);
+
+  const std::vector<StoreRequest> log = store.log();
+  EXPECT_EQ(log.size(), 3u);
+  EXPECT_EQ(log.at(0).headers.count("x-amz-rdma-token"), 1u);
+  EXPECT_EQ(log.at(1).headers.count("x-amz-rdma-token"), 0u);
+  EXPECT_EQ(log.at(2).headers.count("x-amz-rdma-token"), 1u);
+}
+
+// Hands out one task that no slot can do.
+class ImpossibleSource : public Source {
+ public:
+  ImpossibleSource(Transfer transfer, size_t len)
+      : transfer_(transfer), len_(len) {}
+  bool next(Task& task, char*) override {
+    task.req.method = "GET";
+    task.req.bucket = "bucket";
+    task.req.key = "object";
+    task.transfer = transfer_;
+    task.len = len_;
+    return true;
+  }
+
+ private:
+  const Transfer transfer_;
+  const size_t len_;
+};
+
+// W19.01
+TEST(TasksHaveToFitIntoTheBuffer) {
+  FakeStore store;
+  const S3Config config = store.Config();
+  Engine engine(config, SmallEngine(), nullptr);
+  const size_t size = engine.buffers().bufferSize();
+  store.Put("object", std::string(size, 'x'));
+  ImpossibleSource too_long(Transfer::kDownload, size + 1);
+  EXPECT_ERROR(engine.run(too_long), "doesn't fit");
+  ImpossibleSource without_transfer(Transfer::kNone, 1);
+  EXPECT_ERROR(engine.run(without_transfer), "doesn't fit");
+  EXPECT(store.log().empty());
+
+  std::map<std::string, std::string> objects = store.objects();
+  ListSource largest(Transfer::kDownload, objects);
+  engine.run(largest);
+  EXPECT_EQ(largest.finished(), 1u);
+}
+
 }  // namespace
 }  // namespace verbs3

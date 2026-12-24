@@ -35,6 +35,11 @@ bool decodeToken(const std::string& token, TokenInfo& out)
     return true;
 }
 
+const char* nameOf(Transport transport)
+{
+    return transport == Transport::kRdma ? "RDMA" : "TCP";
+}
+
 RdmaReply classifyReply(const std::string& text)
 {
     if(text.empty())

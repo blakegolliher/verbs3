@@ -48,7 +48,7 @@ class Fixture {
     Options options;
     options.args = {from, to};
     options.endpoint = "http://127.0.0.1:" + std::to_string(store_.port());
-    options.rdma = false;
+    options.transport = Transport::kTcp;
     options.threads = 1;
     options.concurrency = 3;
     options.partSize = kPart;

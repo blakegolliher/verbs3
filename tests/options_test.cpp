@@ -118,7 +118,7 @@ TEST(DefaultsAreThoseOfTheHelp) {
   EXPECT_EQ(options.threads, 0);
   EXPECT_EQ(options.concurrency, 0);
   EXPECT_EQ(options.partSize, 128 * kMib);
-  EXPECT(options.rdma);
+  EXPECT(options.transport == Transport::kRdma);
   EXPECT(options.usesRdma());
   EXPECT(!options.compare);
   EXPECT(!options.skipUnchanged);

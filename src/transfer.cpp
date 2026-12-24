@@ -79,11 +79,11 @@ void printSetup(const Options& opt, const Session& s, const Engine& e, double se
     printLimit(plan);
 }
 
-void printResult(const char* verb, const RunStats& st, bool rdma, size_t files)
+void printResult(const char* verb, const RunStats& st, Transport transport, size_t files)
 {
     const double rate = double(st.bytes) / st.seconds;
     printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb, humanBytes(st.bytes).c_str(), files,
-        files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, rdma ? "RDMA" : "TCP");
+        files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, nameOf(transport));
     printRetries(st.retries);
 }
 

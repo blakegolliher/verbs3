@@ -213,6 +213,12 @@ std::optional<ServerError> serverError(const std::string& body)
     return ServerError{root->value("Code"), root->value("Message")};
 }
 
+std::string S3Response::header(const std::string& name) const
+{
+    const auto found = headers.find(toLower(name));
+    return found == headers.end() ? "" : found->second;
+}
+
 std::string S3Response::error() const
 {
     if(httpSucceeded())
@@ -330,6 +336,25 @@ S3Conn::S3Conn(const S3Config& cfg, size_t index)
     }
 }
 
+static bool hasBody(const S3Request& req) // it may be empty
+{
+    return req.method == "PUT" || req.method == "POST";
+}
+
+// libcurl would leave such a payload out, or put it where nobody looks for it
+static void checkPayload(const S3Request& req)
+{
+    bool possible = true;
+    if(const auto* p = std::get_if<HttpUpload>(&req.payload))
+        possible = hasBody(req) && (p->data || p->size == 0);
+    if(const auto* p = std::get_if<HttpDownload>(&req.payload))
+        possible = req.method == "GET" && (p->data || p->size == 0);
+    if(const auto* p = std::get_if<RdmaTransfer>(&req.payload))
+        possible = (req.method == "GET" || req.method == "PUT") && p->size > 0 && !p->token.empty();
+    if(!possible)
+        throw Error("a " + req.method + " request can't carry this payload");
+}
+
 static size_t payloadSize(const Payload& payload)
 {
     if(const auto* p = std::get_if<HttpUpload>(&payload))
@@ -353,6 +378,7 @@ void S3Conn::setHeaders(const StringMap& headers)
 
 CURL* S3Conn::start(const S3Request& req)
 {
+    checkPayload(req);
     request = &req;
     response = {};
     response.serverIp = route.ip;
@@ -360,7 +386,6 @@ CURL* S3Conn::start(const S3Request& req)
     callbackFailed = false;
 
     const Endpoint& endpoint = cfg.endpoints.at(route.endpoint);
-    const bool hasBody = req.method == "PUT" || req.method == "POST"; // it may be empty
     const auto* rdma = std::get_if<RdmaTransfer>(&req.payload);
     const auto* upload = std::get_if<HttpUpload>(&req.payload);
     const auto* download = std::get_if<HttpDownload>(&req.payload);
@@ -373,7 +398,7 @@ CURL* S3Conn::start(const S3Request& req)
     for(const auto& [name, value] : req.headers)
         if(const auto [it, added] = headers.emplace(toLower(name), trim(value)); !added)
             it->second += "," + trim(value);
-    if(hasBody)
+    if(hasBody(req))
         headers.emplace("content-type", "application/octet-stream");
     // Hashing a large body would make TCP look slower than it is
     const bool hashBody = !rdma && bodyLen <= 1 << 20;
@@ -395,7 +420,7 @@ CURL* S3Conn::start(const S3Request& req)
     const std::string url = (endpoint.tls ? "https://" : "http://") + endpoint.authority() + path;
     set(CURLOPT_URL, (query.empty() ? url : url + "?" + query).c_str());
     set(CURLOPT_HTTPGET, 1L); // also undoes the settings of the request before
-    if(hasBody) {
+    if(hasBody(req)) {
         set(CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(bodyLen));
         set(CURLOPT_POSTFIELDS, body); // libcurl doesn't copy it
     } else if(req.method == "HEAD")

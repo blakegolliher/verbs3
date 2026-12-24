@@ -308,7 +308,7 @@ int uploadOne(const Options& opt, const std::string& path, S3Url to)
     const auto o = verifyUpload([&] { return headObject(*controlConnection(s), to.bucket, to.key); });
     if(!o || o->size != set.files[0].state.size)
         throw Error("the stored object has the wrong size");
-    printResult("Uploaded", st, opt.rdma, 1);
+    printResult("Uploaded", st, opt.transport, 1);
     return 0;
 }
 
@@ -336,7 +336,7 @@ int runSync(const Options& opt)
 
     const RunStats st = upload(opt, s, set, to);
     const size_t wrong = verifyUpload([&, &set = set] { return countWrongObjects(set, *control, to); });
-    printResult("Uploaded", st, opt.rdma, set.files.size());
+    printResult("Uploaded", st, opt.transport, set.files.size());
     if(wrong)
         throw Error(strf("%zu of %zu objects are missing or have the wrong size", wrong, set.files.size()));
     printf("Verified: all %zu objects are listed with the right size.\n", set.files.size());

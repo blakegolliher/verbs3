@@ -191,7 +191,7 @@ TEST(NoStepIsLostOrRepeated) {
   Engine engine(config, Config([](int) { return 0.001; }), &nic);
   engine.openConnections("bucket");
   for (const bool rdma : {true, false}) {
-    engine.useRdma(rdma);
+    engine.setTransport(rdma ? Transport::kRdma : Transport::kTcp);
     for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
       auto attempts = std::make_shared<std::vector<std::atomic<int>>>(kTasks);
       store.set_faults([attempts](const StoreRequest& request) {

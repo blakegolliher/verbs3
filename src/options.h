@@ -28,7 +28,7 @@ struct Options {
     int threads = 0;     // 0: chosen by planBuffers()
     int concurrency = 0; // the same
     uint64_t partSize = 128 * MIB;
-    bool rdma = true;
+    Transport transport = Transport::kRdma;
     bool compare = false; // bench: first RDMA and then TCP
     bool skipUnchanged = false;
     double duration = 10; // of each bench phase
@@ -37,7 +37,7 @@ struct Options {
     RdmaSettings rdmaSettings;
     int verbose = 0;
 
-    bool usesRdma() const { return rdma || compare; }
+    bool usesRdma() const { return transport == Transport::kRdma || compare; }
 };
 
 // Throws Error for everything that isn't clear: options that don't exist or that the command doesn't have, values that

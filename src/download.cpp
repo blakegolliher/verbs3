@@ -133,6 +133,6 @@ int downloadOne(const Options& opt, const S3Url& from, const std::string& path)
     DownloadSource source(from, *object, to, part);
     const Progress progress{"Downloading", object->size, 1, &source.filesDone};
     const RunStats st = runTransfer(opt, s, engine, source, &progress);
-    printResult("Downloaded", st, opt.rdma, 1);
+    printResult("Downloaded", st, opt.transport, 1);
     return 0;
 }

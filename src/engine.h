@@ -21,6 +21,7 @@
 #include "cancel.h"
 #include "io_pool.h"
 #include "plan.h"
+#include "protocol.h"
 #include "rdma.h"
 #include "s3.h"
 
@@ -120,7 +121,9 @@ public:
     void cleanUp(Source& source, double seconds);
 
     void fillBuffers(); // with random data
-    void useRdma(bool on) { overRdma_ = on && rdma_; } // switch transport between runs; buffers stay registered
+    // For the next runs. At first it is RDMA if the buffers are registered, and they stay so in any case. Throws Error if
+    // RDMA is asked for without them.
+    void setTransport(Transport transport);
     const BufferPlan& buffers() const { return cfg_.buffers; }
     size_t slots() const { return cfg_.buffers.slots(); }
     bool hugePages() const; // for all buffers
@@ -199,8 +202,10 @@ private:
 
     static void enter(Worker& w, Slot& s, SlotState state);
     void begin(Worker& w, Slot& s);
+    void checkTask(const Slot& s) const;
     void submit(Worker& w, Slot& s, IoOperation operation);
     void runIo(Slot& s, IoOperation operation, S3Conn& control) noexcept;
+    Payload payloadFor(const Slot& s) const;
     void startRequest(Worker& w, Slot& s);
     void requestDone(Worker& w, Slot& s, CURLcode result);
     void retry(Worker& w, Slot& s, const std::string& problem);
@@ -216,7 +221,7 @@ private:
     const S3Config& s3_;
     const EngineConfig cfg_;
     Rdma* const rdma_; // buffers are registered with this one
-    bool overRdma_;    // false while running over TCP
+    Transport transport_;
     const size_t bufSize_;
     std::vector<std::unique_ptr<Worker>> workers_;
 

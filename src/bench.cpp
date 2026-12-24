@@ -127,15 +127,16 @@ std::string deleteObjects(Engine& engine, const BenchSource& bench, const S3Url&
     return "";
 }
 
-PhaseResult runPhase(const Options& opt, const Session& s, Engine& engine, BenchSource& source, bool rdma, bool put)
+PhaseResult runPhase(const Options& opt, const Session& s, Engine& engine, BenchSource& source, Transport transport,
+    bool put)
 {
     PhaseResult result;
-    result.name = std::string(rdma ? "RDMA" : "TCP") + (put ? " PUT" : " GET");
+    result.name = std::string(nameOf(transport)) + (put ? " PUT" : " GET");
     result.seconds = opt.duration;
     printf("%s for %.0f s...\n", result.name.c_str(), opt.duration);
     fflush(stdout);
 
-    engine.useRdma(rdma);
+    engine.setTransport(transport);
     source.startPhase(put, WARMUP, opt.duration);
     std::optional<CpuTime> atStart, atDeadline;
     std::jthread sampler = startThread([&] {
@@ -163,11 +164,11 @@ PhaseResult runPhase(const Options& opt, const Session& s, Engine& engine, Bench
 std::vector<PhaseResult> runPhases(const Options& opt, const Session& s, Engine& engine, BenchSource& source)
 {
     std::vector<PhaseResult> results;
-    for(const bool rdma : {true, false}) {
-        if(!opt.compare && rdma != opt.rdma)
+    for(const Transport transport : {Transport::kRdma, Transport::kTcp}) {
+        if(!opt.compare && transport != opt.transport)
             continue;
         for(const bool put : {true, false})
-            results.push_back(runPhase(opt, s, engine, source, rdma, put));
+            results.push_back(runPhase(opt, s, engine, source, transport, put));
     }
     return results;
 }

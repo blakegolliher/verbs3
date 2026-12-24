@@ -53,7 +53,7 @@ static void checkMulti(CURLMcode code, const char* what)
 // ---- setting up ---------------------------------------------------------------------------------
 
 Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma) :
-    s3_(s3), cfg_(cfg), rdma_(rdma), overRdma_(rdma), bufSize_(cfg.buffers.bufferSize())
+    s3_(s3), cfg_(cfg), rdma_(rdma), transport_(rdma ? Transport::kRdma : Transport::kTcp), bufSize_(cfg.buffers.bufferSize())
 {
     const BufferPlan& plan = cfg.buffers;
     for(int t = 0; t < plan.threads; t++) {
@@ -112,6 +112,13 @@ void Engine::prepare(Worker& w, Slot& s, bool buffer)
     }
     if(buffer && !s.buffer)
         s.buffer = std::make_unique<TransferBuffer>(bufSize_, rdma_);
+}
+
+void Engine::setTransport(Transport transport)
+{
+    if(transport == Transport::kRdma && !rdma_)
+        throw Error("the engine has no RDMA: its buffers are not registered");
+    transport_ = transport;
 }
 
 void Engine::fillBuffers()
@@ -331,28 +338,40 @@ void Engine::begin(Worker& w, Slot& s)
     s.task.slot = s.index;
     if(!source_->next(s.task, s.data()))
         return;
+    checkTask(s);
     if(source_->needsFill(s.task))
         submit(w, s, IoOperation::kFill);
     else
         startRequest(w, s);
 }
 
+// A source that asks for the impossible would overwrite other memory
+void Engine::checkTask(const Slot& s) const
+{
+    const size_t space = s.buffer && s.task.transfer != Transfer::kNone ? bufSize_ : 0;
+    if(s.task.len > space)
+        throw Error(strf("%s of %zu bytes doesn't fit into the buffer of %zu bytes", s.task.req.method.c_str(),
+            s.task.len, space));
+}
+
+Payload Engine::payloadFor(const Slot& s) const
+{
+    const Task& t = s.task;
+    if(t.transfer == Transfer::kNone)
+        return NoPayload{};
+    if(transport_ == Transport::kRdma && t.len > 0) // there is nothing to move in an empty object
+        return RdmaTransfer{s.buffer->token(t.len, s.conn->path().nic), t.len};
+    if(t.transfer == Transfer::kUpload)
+        return HttpUpload{s.data(), t.len};
+    return HttpDownload{s.data(), t.len};
+}
+
 void Engine::startRequest(Worker& w, Slot& s)
 {
-    Payload& payload = s.task.req.payload;
-    const size_t size = s.task.len;
-    const bool upload = s.task.transfer == Transfer::kUpload;
-    const bool rdma = s.task.transfer != Transfer::kNone && overRdma_ && size > 0; // nothing to move in an empty object
-    if(s.task.transfer == Transfer::kNone)
-        payload = NoPayload{};
-    else if(rdma)
-        payload = RdmaTransfer{s.buffer->token(size, s.conn->path().nic), size};
-    else if(upload)
-        payload = HttpUpload{s.data(), size};
-    else
-        payload = HttpDownload{s.data(), size};
-    if(rdma && !upload)
-        s.stamp = stampBuffer(s.data(), size);
+    s.task.req.payload = payloadFor(s);
+    const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
+    if(rdma && s.task.transfer == Transfer::kDownload)
+        s.stamp = stampBuffer(s.data(), s.task.len);
 
     CURL* const easy = s.conn->start(s.task.req);
     checkMulti(curl_multi_add_handle(w.multi.get(), easy), "start a request");
