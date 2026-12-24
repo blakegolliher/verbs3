@@ -124,7 +124,7 @@ int checkPath(const Options& opt, const Session& session, size_t path, const S3U
         put.payload = RdmaTransfer{token, SIZE};
         const S3Response r = c.run(put);
         const std::string problem = payloadProblem(put, r);
-        stored = r.ok();
+        stored = r.httpSucceeded();
         putOk = problem.empty();
         c.result(problem.empty(), "PUT 1 MiB over RDMA", problem.empty() ? "" : problem);
         if(problem.empty())
@@ -137,8 +137,8 @@ int checkPath(const Options& opt, const Session& session, size_t path, const S3U
     if(stored) {
         const S3Response r = c.run(head);
         const std::string len = r.header("content-length");
-        c.result(r.ok() && len == std::to_string(SIZE), "HEAD shows the full size",
-            r.ok() ? len + " bytes" : r.error());
+        c.result(r.httpSucceeded() && len == std::to_string(SIZE), "HEAD shows the full size",
+            r.httpSucceeded() ? len + " bytes" : r.error());
     }
 
     // 3. Download over RDMA into a buffer with a known pattern
@@ -175,7 +175,7 @@ int checkPath(const Options& opt, const Session& session, size_t path, const S3U
 
         S3Request del = base;
         del.method = "DELETE";
-        if(const S3Response d = c.run(del); !d.ok())
+        if(const S3Response d = c.run(del); !d.httpSucceeded())
             printf("  note  could not delete the test object: %s\n", d.error().c_str());
     }
     return c.failures;

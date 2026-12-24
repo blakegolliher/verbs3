@@ -3,6 +3,7 @@
 #include "s3.h"
 
 #include "protocol.h"
+#include "xml.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -204,27 +205,24 @@ std::string authorization(const S3Config& cfg, SigningKey& cache, const std::str
            ", Signature=" + hex(signature);
 }
 
-std::string xmlValue(const std::string& xml, const std::string& tag)
+std::optional<ServerError> serverError(const std::string& body)
 {
-    static const std::string afterName = "> \t\r\n/"; // so that Key doesn't find <KeyCount>
-    size_t pos = xml.find("<" + tag);
-    while(pos != xml.npos && afterName.find(xml.c_str()[pos + 1 + tag.size()]) == afterName.npos)
-        pos = xml.find("<" + tag, pos + 1);
-    const size_t open = xml.find('>', pos), close = xml.find("</" + tag + ">", open);
-    return close == xml.npos || xml[open - 1] == '/' ? "" : xml.substr(open + 1, close - open - 1);
+    const auto root = parseXml(body);
+    if(!root || root->name != "Error")
+        return {};
+    return ServerError{root->value("Code"), root->value("Message")};
 }
 
 std::string S3Response::error() const
 {
-    if(ok())
+    if(httpSucceeded())
         return "";
     std::string text = strf("HTTP %ld", status);
     if(status == 0 || status / 100 == 2) {
         text = "server " + serverIp + ": " + firstSet({curlError, curl ? curl_easy_strerror(curl) : "no response"});
     } else {
-        const std::string xml = xmlValue(body, "Error"), code = xmlValue(xml, "Code");
-        if(!code.empty())
-            text += ", " + code + ": " + xmlValue(xml, "Message");
+        if(const auto stated = serverError(body))
+            text += ", " + stated->text();
         else if(status == 403) // the response to a HEAD has no body that explains it
             text += ": wrong credentials or no permission";
         else if(status == 404)
@@ -244,7 +242,7 @@ std::string rdmaProblem(const S3Response& r, bool put, uint64_t size)
         return "the server declined RDMA" + (r.status / 100 == 2 ? "" : " (" + r.error() + ")");
     // onBody() ends the transfer if the object comes over HTTP. The cause is the ignored token then, not the transport.
     const bool objectInBody = r.status / 100 == 2 && r.curl == CURLE_WRITE_ERROR;
-    if(!r.ok() && !(objectInBody && meaning == RdmaReply::Absent))
+    if(!r.httpSucceeded() && !(objectInBody && meaning == RdmaReply::Absent))
         return r.error();
     if(meaning == RdmaReply::Absent)
         return std::string("the server doesn't support RDMA, it ignored the RDMA token") +
@@ -264,7 +262,7 @@ std::string payloadProblem(const S3Request& q, const S3Response& r)
 {
     if(const auto* rdma = std::get_if<RdmaTransfer>(&q.payload))
         return rdmaProblem(r, q.method == "PUT", rdma->size);
-    if(!r.ok())
+    if(!r.httpSucceeded())
         return r.error();
     if(const auto* http = std::get_if<HttpDownload>(&q.payload); http && r.downloaded != http->size)
         return strf("got %zu bytes instead of %zu", r.downloaded, http->size);

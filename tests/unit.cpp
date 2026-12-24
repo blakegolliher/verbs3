@@ -120,7 +120,6 @@ int main()
     equal("size with a long unit", parseSize("16MiB"), 16 << 20);
     equal("URI encoding of a key", uriEncode("a b/ü+%~", true), "a%20b/%C3%BC%2B%25~");
     equal("URI encoding of a query value", uriEncode("a/b", false), "a%2Fb");
-    equal("XML value", xmlValue("<A><Code>NoSuchKey</Code></A>", "Code"), "NoSuchKey");
 
     printf(failures ? "%d FAILED\n" : "ALL PASSED\n", failures);
     return failures != 0;

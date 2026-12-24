@@ -6,6 +6,7 @@
 #include <curl/curl.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -69,6 +70,13 @@ struct S3Request {
     size_t maxBody = 64 * 1024; // how much is kept of a body that isn't the payload
 };
 
+struct ServerError {
+    std::string code, message;
+    std::string text() const { return message.empty() ? code : code + ": " + message; }
+};
+// The error that the body of a response states, if it is one of S3's error documents
+std::optional<ServerError> serverError(const std::string& body);
+
 struct S3Response {
     CURLcode curl = CURLE_OK;
     std::string curlError;
@@ -79,9 +87,10 @@ struct S3Response {
     double seconds = 0;
     std::string serverIp;
     std::string requestHead, responseHead; // only if verbose, without secrets
-    bool ok() const { return curl == CURLE_OK && status / 100 == 2; }
+    // Says nothing about the operation: S3 can report an error in the body of a success.
+    bool httpSucceeded() const { return curl == CURLE_OK && status / 100 == 2; }
     std::string header(const std::string& n) const { return headers.count(toLower(n)) ? headers.at(toLower(n)) : ""; }
-    std::string error() const; // one line for the user, empty if ok()
+    std::string error() const; // one line for the user, empty if httpSucceeded()
 };
 
 struct SigningKey {
@@ -106,6 +115,7 @@ public:
     // Once the flag is true, a request has 3 more seconds: enough for a healthy server to say what happened to it
     void cancelOn(const std::atomic<bool>* flag) { cancelFlag = flag; }
     bool cancelled() const { return cancelFlag && *cancelFlag; }
+    bool verbose() const { return cfg.verbose > 0; }
     const Path& path() const { return route; }
 
 private:
@@ -128,7 +138,6 @@ private:
 };
 
 std::string uriEncode(const std::string& s, bool keepSlash);
-std::string xmlValue(const std::string& xml, const std::string& tag); // entities stay as they are
 // Empty if the request succeeded and all of its payload moved, otherwise the reason, for the user
 std::string payloadProblem(const S3Request& q, const S3Response& r);
 // The same for a payload of `size` bytes that had to move by RDMA

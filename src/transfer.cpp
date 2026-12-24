@@ -53,6 +53,7 @@ struct File {
     std::vector<std::string> etags;
     std::atomic<uint32_t> toRead{0}, toFinish{0};
     std::atomic<bool> done{false};
+    std::atomic<bool> outcomeUnknown{false}; // of completing the multipart upload
 };
 using Files = std::vector<std::unique_ptr<File>>;
 
@@ -163,8 +164,12 @@ public:
     bool finish(Task& t, const S3Response& r, char*) override
     {
         File& f = *files_[t.file];
-        if(f.parts > 1)
+        if(f.parts > 1) {
             f.etags[t.part] = r.header("etag");
+            if(f.etags[t.part].empty())
+                throw Error(strf("the server stored part %u of s3://%s/%s, but sent no ETag, so the upload can't be "
+                    "completed", t.part + 1, bucket_.c_str(), f.key.c_str()));
+        }
         if(--f.toFinish)
             return false;
         if(f.parts > 1)
@@ -177,7 +182,13 @@ public:
     void drain(Task& t, char*, S3Conn& control) override
     {
         File& f = *files_[t.file];
-        completeUpload(control, bucket_, f.key, f.uploadId, f.etags, f.size);
+        try {
+            completeUpload(control, bucket_, f.key, f.uploadId, f.etags);
+        }
+        catch(const OutcomeUnknown&) {
+            f.outcomeUnknown = true;
+            throw;
+        }
         f.done = true;
         filesDone++;
     }
@@ -189,6 +200,11 @@ public:
         for(auto& f : files_) {
             if(f->uploadId.empty() || f->done)
                 continue;
+            if(f->outcomeUnknown) {
+                fprintf(stderr, "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n", bucket_.c_str(),
+                    f->key.c_str(), f->uploadId.c_str());
+                continue;
+            }
             if(!c)
                 c = std::make_unique<S3Conn>(s3, 0);
             if(abortUpload(*c, bucket_, f->key, f->uploadId))

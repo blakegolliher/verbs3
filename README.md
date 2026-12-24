@@ -160,6 +160,10 @@ checks the size of every object.
 **On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C or
 a fatal error it aborts open multipart uploads and exits with an error.
 
+**If the answer to the last step of a multipart upload gets lost**, the server may or may not have completed it, and
+an object with that name can be an older one. verbs3 says so, exits with an error, and leaves the object and the
+upload as they are. The message has the upload ID.
+
 **Traffic class.** On uploads the payload leaves *this* NIC, as the answer to the server's RDMA READ. So its
 priority is decided here, and it must be the lossless one. If the administrator has set a traffic class for
 RDMA on the NIC (`/sys/class/infiniband/<nic>/tc/1/traffic_class`), the driver applies it to every program, and

@@ -62,9 +62,9 @@ class CliTest(unittest.TestCase):
         return Result(process.returncode, out, err)
 
     def tcp(self, command, *args, **options):
-        """The same over TCP, with little concurrency."""
-        return self.verbs3(command, *args, "--transport", "tcp", "--threads", 1,
-                           "--concurrency", 2, **options)
+        """The same over TCP, with little concurrency unless the arguments say otherwise."""
+        return self.verbs3(command, "--transport", "tcp", "--threads", 1, "--concurrency", 2,
+                           *args, **options)
 
     def assert_succeeded(self, result):
         self.assertEqual(result.code, 0, self.describe(result))

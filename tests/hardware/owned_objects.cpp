@@ -32,7 +32,7 @@ std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
     if (found.status == 404) {
       return "";
     }
-    problem = deleted.ok() ? "it still exists" : deleted.error();
+    problem = deleted.httpSucceeded() ? "it still exists" : deleted.error();
   }
   return problem;
 }
