@@ -16,7 +16,7 @@ void throwSystemError(int error, const std::string& what)
     throw Error(what + ": " + std::generic_category().message(error));
 }
 
-std::string strf(const char* fmt, ...)
+std::string strFormat(const char* fmt, ...)
 {
     va_list ap, ap2;
     va_start(ap, fmt);
@@ -36,7 +36,7 @@ std::string humanBytes(uint64_t n)
     int u = 0;
     while(v >= 1024 && u < 5)
         v /= 1024, u++;
-    return u ? strf("%.1f %s", v, units[u]) : strf("%llu B", (unsigned long long)n);
+    return u ? strFormat("%.1f %s", v, units[u]) : strFormat("%llu B", (unsigned long long)n);
 }
 
 std::optional<uint64_t> parseByteCount(std::string_view s)

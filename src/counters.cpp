@@ -125,7 +125,7 @@ std::string counterText(const std::vector<PortChanges>& changes, const std::stri
             const auto found = port.by.find(f.name);
             if(found == port.by.end())
                 continue;
-            text += strf("  %-24s ", f.name);
+            text += strFormat("  %-24s ", f.name);
             if(const std::optional<uint64_t> by = found->second)
                 text += "+" + (f.unit > 1 ? humanBytes(*by) : std::to_string(*by)) + (*by ? f.meaning : "") + "\n";
             else

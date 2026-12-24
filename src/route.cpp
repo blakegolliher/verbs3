@@ -34,8 +34,8 @@ static const Nic* findAddress(const std::string& ipv4, const std::vector<Nic>& a
             continue;
         if(found)
             throw Error("two RDMA NICs have the address " + ipv4 + ", so nothing can tell which one a connection uses: " +
-                found->ibdev + strf(" port %d (", found->port) + found->netdev + ") and " +
-                n.ibdev + strf(" port %d (", n.port) + n.netdev + ")");
+                found->ibdev + strFormat(" port %d (", found->port) + found->netdev + ") and " +
+                n.ibdev + strFormat(" port %d (", n.port) + n.netdev + ")");
         found = &n;
     }
     return found;

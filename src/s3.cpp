@@ -207,7 +207,7 @@ std::string authorization(const S3Config& cfg, SigningKey& cache, const std::str
            ", Signature=" + hex(signature);
 }
 
-std::optional<ServerError> serverError(const std::string& body)
+std::optional<ServerError> parseServerError(const std::string& body)
 {
     const auto root = parseXml(body);
     if(!root || root->name != "Error")
@@ -221,15 +221,15 @@ std::string S3Response::header(const std::string& name) const
     return found == headers.end() ? "" : found->second;
 }
 
-std::string S3Response::error() const
+std::string S3Response::errorText() const
 {
     if(httpSucceeded())
         return "";
-    std::string text = strf("HTTP %ld", status);
+    std::string text = strFormat("HTTP %ld", status);
     if(status == 0 || status / 100 == 2) {
         text = "server " + serverIp + ": " + firstSet({curlError, curl ? curl_easy_strerror(curl) : "no response"});
     } else {
-        if(const auto stated = serverError(body))
+        if(const auto stated = parseServerError(body))
             text += ", " + stated->text();
         else if(status == 403) // the response to a HEAD has no body that explains it
             text += ": wrong credentials or no permission";
@@ -247,11 +247,11 @@ std::string rdmaProblem(const S3Response& r, bool put, uint64_t size)
     const std::string reply = r.header("x-amz-rdma-reply");
     const RdmaReply meaning = classifyReply(reply);
     if(meaning == RdmaReply::Declined)
-        return "the server declined RDMA" + (r.status / 100 == 2 ? "" : " (" + r.error() + ")");
+        return "the server declined RDMA" + (r.status / 100 == 2 ? "" : " (" + r.errorText() + ")");
     // onBody() ends the transfer if the object comes over HTTP. The cause is the ignored token then, not the transport.
     const bool objectInBody = r.status / 100 == 2 && r.curl == CURLE_WRITE_ERROR;
     if(!r.httpSucceeded() && !(objectInBody && meaning == RdmaReply::Absent))
-        return r.error();
+        return r.errorText();
     if(meaning == RdmaReply::Absent)
         return std::string("the server doesn't support RDMA, it ignored the RDMA token") +
                (put ? ". It probably stored an empty object" : "");
@@ -271,9 +271,9 @@ std::string payloadProblem(const S3Request& q, const S3Response& r)
     if(const auto* rdma = std::get_if<RdmaTransfer>(&q.payload))
         return rdmaProblem(r, q.method == "PUT", rdma->size);
     if(!r.httpSucceeded())
-        return r.error();
+        return r.errorText();
     if(const auto* http = std::get_if<HttpDownload>(&q.payload); http && r.downloaded != http->size)
-        return strf("got %zu bytes instead of %zu", r.downloaded, http->size);
+        return strFormat("got %zu bytes instead of %zu", r.downloaded, http->size);
     return "";
 }
 
@@ -301,15 +301,15 @@ void S3Conn::append(HeaderList& list, const std::string& line)
 template<typename T> void S3Conn::set(CURLoption option, T value)
 {
     if(const CURLcode error = curl_easy_setopt(curl.get(), option, value); error != CURLE_OK)
-        throw Error(strf("libcurl doesn't accept option %d: %s", int(option), curl_easy_strerror(error)));
+        throw Error(strFormat("libcurl doesn't accept option %d: %s", int(option), curl_easy_strerror(error)));
 }
 
 S3Conn::S3Conn(const S3Config& cfg, size_t index)
     : cfg(cfg), route(cfg.paths.at(index % std::max<size_t>(1, cfg.paths.size()))),
       connectTo(nullptr, curl_slist_free_all), headerList(nullptr, curl_slist_free_all)
 {
-    static const CURLcode global = curl_global_init(CURL_GLOBAL_DEFAULT); // once, and thread-safe
-    curl.reset(global == CURLE_OK ? curl_easy_init() : nullptr);
+    static const CURLcode initialized = curl_global_init(CURL_GLOBAL_DEFAULT); // once, and thread-safe
+    curl.reset(initialized == CURLE_OK ? curl_easy_init() : nullptr);
     if(!curl)
         throw Error("can't initialize libcurl");
     const std::pair<CURLoption, long> settings[] = {
@@ -396,10 +396,10 @@ static std::string currentTime() // as x-amz-date needs it
 // moves data that isn't in the body.
 static std::string contentHash(const Payload& payload)
 {
-    constexpr size_t MOST = 1 << 20;
+    constexpr size_t MAX_HASHED = 1 << 20;
     const auto* const upload = std::get_if<HttpUpload>(&payload);
     const size_t size = upload ? upload->size : 0;
-    if(std::holds_alternative<RdmaTransfer>(payload) || size > MOST)
+    if(std::holds_alternative<RdmaTransfer>(payload) || size > MAX_HASHED)
         return "UNSIGNED-PAYLOAD";
     return hex(sha256(size ? upload->data : "", size));
 }
@@ -550,7 +550,7 @@ bool S3Conn::addBody(const char* data, size_t size)
         return true;
     }
     if(size > download->size - r.downloaded) {
-        r.curlError = strf("the server sent more than the expected %zu bytes", download->size);
+        r.curlError = strFormat("the server sent more than the expected %zu bytes", download->size);
         return false;
     }
     memcpy(static_cast<char*>(download->data) + r.downloaded, data, size);

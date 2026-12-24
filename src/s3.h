@@ -77,7 +77,7 @@ struct ServerError {
     std::string text() const { return message.empty() ? code : code + ": " + message; }
 };
 // The error that the body of a response states, if it is one of S3's error documents
-std::optional<ServerError> serverError(const std::string& body);
+std::optional<ServerError> parseServerError(const std::string& body);
 
 struct S3Response {
     CURLcode curl = CURLE_OK;
@@ -92,7 +92,7 @@ struct S3Response {
     // Says nothing about the operation: S3 can report an error in the body of a success.
     bool httpSucceeded() const { return curl == CURLE_OK && status / 100 == 2; }
     std::string header(const std::string& name) const; // empty if it isn't there, in any case of letters
-    std::string error() const; // one line for the user, empty if httpSucceeded()
+    std::string errorText() const; // one line for the user, empty if httpSucceeded()
 };
 
 struct SigningKey {
@@ -123,7 +123,7 @@ public:
     void cancelAt(double time) { deadline = time; }
     bool cancelled() const { return (cancelFlag && *cancelFlag) || now() >= deadline; }
     void pause(double seconds); // returns early if cancelled
-    double busySeconds() const { return busy; } // how long all requests and pauses took so far
+    double busy_seconds() const { return busy; } // how long all requests and pauses took so far
     bool verbose() const { return cfg.verbose > 0; }
     const Path& path() const { return route; }
 

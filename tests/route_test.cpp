@@ -46,7 +46,7 @@ void AddTwoNics(FakeSystem& system) {
   for (const int n : {0, 1}) {
     const std::string device = "mlx5_" + std::to_string(n);
     const std::string netdev = "ens" + std::to_string(n);
-    const std::string address = strf("10.0.%d.7", n);
+    const std::string address = strFormat("10.0.%d.7", n);
     system.AddGid(device, 1, 0, "fe80:0000:0000:0000:0a20:e7ff:fed5:6564",
                   netdev);
     system.AddGid(device, 1, 2, address, netdev, "IB/RoCE v1");
@@ -56,7 +56,7 @@ void AddTwoNics(FakeSystem& system) {
 }
 
 std::string Identity(const Nic& nic) {
-  return strf("%s/%d/%d %s %s", nic.ibdev.c_str(), nic.port, nic.gidIndex,
+  return strFormat("%s/%d/%d %s %s", nic.ibdev.c_str(), nic.port, nic.gidIndex,
               nic.netdev.c_str(), nic.ipv4.c_str());
 }
 

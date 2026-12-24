@@ -78,7 +78,7 @@ static std::string addressInGid(const std::string& gid)
     unsigned b[4];
     if(sscanf(gid.c_str(), "0000:0000:0000:0000:0000:ffff:%2x%2x:%2x%2x", b, b + 1, b + 2, b + 3) != 4)
         return "";
-    return strf("%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    return strFormat("%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
 }
 
 std::array<uint8_t, 16> gidOf(const std::string& ipv4)

@@ -22,7 +22,7 @@ struct PhaseCounts {
 };
 
 // The requests of a benchmark. It has phases, which only upload or only download, for a given time. A phase warms up
-// first, and then measures from start() to right before deadline(). Nothing begins at the deadline or later, and what is
+// first, and then measures from start_time() to right before deadline(). Nothing begins at the deadline or later, and what is
 // still under way then doesn't count.
 class BenchSource : public Source {
 public:
@@ -40,7 +40,7 @@ public:
     PhaseCounts counts() const; // not while a phase runs
 
     // From any thread. After cancel() all of that is over.
-    double start() const { return start_; }
+    double start_time() const { return start_; }
     double deadline() const { return deadline_; }
     void cancel() { start_ = deadline_ = 0; }
 
@@ -48,7 +48,7 @@ public:
     // matter in which phase. That includes uploads that failed or got no answer.
     size_t attempted() const { return attempted_; }
     std::string prefix() const;
-    std::string key(size_t object) const;
+    std::string keyOf(size_t object) const;
 
     // Versions that uploads created, although the bucket shouldn't keep any. Not while a phase runs.
     struct Version {

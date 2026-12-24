@@ -9,12 +9,12 @@
 
 #include "plan.h"
 
-static constexpr uint64_t LEAST_PART = 5 * MIB; // S3's limit for all parts but the last
-static constexpr uint64_t LEAST_BENCH_REQUEST = 4096;
+static constexpr uint64_t MIN_PART_SIZE = 5 * MIB; // S3's limit for all parts but the last
+static constexpr uint64_t MIN_BENCH_REQUEST = 4096;
 
 std::string usage()
 {
-    return strf(
+    return strFormat(
         "verbs3 - S3 over RDMA\n"
         "\n"
         "  verbs3 check s3://bucket/prefix/               prove that RDMA works in both directions\n"
@@ -88,7 +88,7 @@ static int parseNumber(const std::string& text, int min, int max)
 {
     const std::optional<uint64_t> number = parseByteCount(text); // digits only
     if(!number || *number < uint64_t(min) || *number > uint64_t(max))
-        throw Error(strf("'%s' is not a whole number from %d to %d", text.c_str(), min, max));
+        throw Error(strFormat("'%s' is not a whole number from %d to %d", text.c_str(), min, max));
     return int(*number);
 }
 
@@ -183,9 +183,9 @@ void checkCombination(const Options& o, const CommandInfo& command, const std::v
         throw Error(std::string("usage: ") + command.usage);
     if(o.compare && o.transport == Transport::kTcp)
         throw Error("--compare runs both RDMA and TCP, so --transport tcp contradicts it");
-    if(o.command == Command::kBench && o.partSize < LEAST_BENCH_REQUEST)
+    if(o.command == Command::kBench && o.partSize < MIN_BENCH_REQUEST)
         throw Error("--part-size has to be at least 4 KiB for bench");
-    if(o.command != Command::kBench && o.partSize < LEAST_PART)
+    if(o.command != Command::kBench && o.partSize < MIN_PART_SIZE)
         throw Error("--part-size: S3 needs parts of at least 5 MiB");
     if(o.partSize > MAX_TOKEN_BYTES)
         throw Error("--part-size can be at most 4 GiB - 64 KiB");

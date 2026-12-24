@@ -9,7 +9,7 @@
 
 void requireUnversionedBucket(S3Conn& c, const std::string& bucket)
 {
-    const VersioningStatus v = versioningStatus(c, bucket);
+    const VersioningStatus v = getVersioningStatus(c, bucket);
     if(!v.known)
         printf("Note: can't find out whether s3://%s keeps old versions of its objects (%s). If it does, the data of "
                "this test stays there after its objects are deleted.\n", bucket.c_str(), v.text.c_str());

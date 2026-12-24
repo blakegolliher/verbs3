@@ -26,7 +26,7 @@ void add(Totals& t, uint64_t fileSize, uint64_t partSize);
 // partSizeFor() with what the user chose. Says so if it can't be that.
 uint64_t choosePartSize(const Options& opt, uint64_t largestFile);
 
-EngineConfig engineConfig(const Options& opt, const Session& s, const Totals& t, uint64_t partSize);
+EngineConfig engineConfigFor(const Options& opt, const Session& s, const Totals& t, uint64_t partSize);
 
 // A connection for requests before and after the transfer, which end with Ctrl-C
 std::unique_ptr<S3Conn> controlConnection(const Session& s);

@@ -92,7 +92,7 @@ public:
         t.req.method = "DELETE";
         t.req.bucket = bucket_;
         if(bench_.versions().empty()) {
-            t.req.key = bench_.key(n);
+            t.req.key = bench_.keyOf(n);
         } else {
             t.req.key = bench_.versions()[n].key;
             t.req.query = {{"versionId", bench_.versions()[n].id}};
@@ -111,7 +111,7 @@ public:
     size_t count() const { return count_; }
     // Not before the run is over
     size_t failures() const { return failures_; }
-    const std::string& firstProblem() const { return firstProblem_; }
+    const std::string& first_problem() const { return firstProblem_; }
 
 private:
     const BenchSource& bench_;
@@ -132,12 +132,12 @@ std::string deleteObjects(Engine& engine, const BenchSource& bench, const S3Url&
         engine.cleanUp(source, CLEANUP_SECONDS);
     }
     catch(const std::exception& e) {
-        return strf("could not delete all of the %zu", source.count()) + names + e.what();
+        return strFormat("could not delete all of the %zu", source.count()) + names + e.what();
     }
     if(source.failures())
-        return strf("could not delete %zu of %zu", source.failures(), source.count()) + names + source.firstProblem();
+        return strFormat("could not delete %zu of %zu", source.failures(), source.count()) + names + source.first_problem();
     if(bench.attempted() > source.count()) // uploads whose answer never came, and with it the version
-        return strf("there may be old versions of up to %zu", bench.attempted() - source.count()) + names +
+        return strFormat("there may be old versions of up to %zu", bench.attempted() - source.count()) + names +
             "their uploads were interrupted";
     return "";
 }
@@ -155,7 +155,7 @@ PhaseResult runPhase(const Options& opt, const Session& s, Engine& engine, Bench
     source.startPhase(put, WARMUP, opt.duration);
     std::optional<CpuTime> atStart, atDeadline;
     std::jthread sampler = startThread([&] {
-        sleepUntil([&] { return source.start(); });
+        sleepUntil([&] { return source.start_time(); });
         atStart = readCpuTime();
         sleepUntil([&] { return source.deadline(); });
         atDeadline = readCpuTime();
@@ -207,7 +207,7 @@ int runBench(const Options& opt)
     fputs(s.about().c_str(), stdout);
     printf("Setup took %.2f s: %zu request slots, each with a connection and a %sbuffer (%s%s)\n", now() - t0,
         engine.slots(), s.rdma ? "registered " : "", humanBytes(cfg.buffers.bytes()).c_str(),
-        engine.hugePages() ? ", huge pages" : "");
+        engine.hasHugePages() ? ", huge pages" : "");
     printLimit(cfg.buffers);
 
     BenchSource::Setup setup;

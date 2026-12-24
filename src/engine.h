@@ -61,8 +61,8 @@ public:
     // The request of this task failed for good. False: that ends the run.
     virtual bool tolerate(const Task&, const S3Response&, const std::string& /*problem*/) { return false; }
     // For the progress, while the run goes on
-    virtual size_t filesDone() const { return 0; }
-    virtual bool complete() const { return false; } // everything was transferred and finished
+    virtual size_t files_done() const { return 0; }
+    virtual bool isComplete() const { return false; } // everything was transferred and finished
 };
 
 struct EngineConfig {
@@ -128,7 +128,7 @@ public:
     void setTransport(Transport transport);
     const BufferPlan& buffers() const { return cfg_.buffers; }
     size_t slots() const { return cfg_.buffers.slots(); }
-    bool hugePages() const; // for all buffers
+    bool hasHugePages() const; // for all buffers
 
 private:
     // Where a slot is, and so who may touch it: the I/O thread while it fills or drains, otherwise only the worker.
@@ -193,7 +193,7 @@ private:
     RunStats execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline);
 
     uint64_t bytesDone() const;
-    SlotSeconds slotSeconds();
+    SlotSeconds sumSlotSeconds();
 
     void work(Worker& w) noexcept;
     void handleReturnedSlots(Worker& w);

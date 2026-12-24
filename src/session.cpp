@@ -68,7 +68,7 @@ std::string Session::about() const
 {
     std::string s;
     for(const Nic& n : nics)
-        s += strf("NIC: %s port %d (%s, %s), %s, RDMA MTU %d, Ethernet MTU %d, GID index %d, NUMA node %d\n",
+        s += strFormat("NIC: %s port %d (%s, %s), %s, RDMA MTU %d, Ethernet MTU %d, GID index %d, NUMA node %d\n",
             n.ibdev.c_str(), n.port, n.netdev.c_str(), n.ipv4.c_str(), n.rate.c_str(), n.activeMtu, n.netMtu,
             n.gidIndex, n.numa);
     return rdma ? s + "RDMA: " + rdma->describe() + "\n" : s;
@@ -76,5 +76,5 @@ std::string Session::about() const
 
 BufferPlan Session::plan(const Options& opt, uint64_t requestSize, uint64_t requests) const
 {
-    return planBuffers({requestSize, requests, opt.threads, opt.concurrency, rdma ? nics.size() : 0}, memoryLimits());
+    return planBuffers({requestSize, requests, opt.threads, opt.concurrency, rdma ? nics.size() : 0}, currentMemoryLimits());
 }

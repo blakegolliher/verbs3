@@ -24,8 +24,8 @@ double LatencyHistogram::middleOf(uint64_t bucket)
 
 void LatencyHistogram::add(double seconds)
 {
-    static constexpr double MOST = double((uint64_t(1) << VALUE_BITS) - 1);
-    buckets[bucketOf(uint64_t(std::clamp(seconds * 1e9, 0.0, MOST)))]++;
+    static constexpr double LARGEST = double((uint64_t(1) << VALUE_BITS) - 1);
+    buckets[bucketOf(uint64_t(std::clamp(seconds * 1e9, 0.0, LARGEST)))]++;
     total++;
 }
 

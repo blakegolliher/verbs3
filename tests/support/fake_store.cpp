@@ -120,7 +120,7 @@ StoreReply ErrorReply(int status, const std::string& code) {
 }  // namespace
 
 std::string FakeEtag(const std::string& data) {
-  return strf("\"%016zx\"", std::hash<std::string>()(data));
+  return strFormat("\"%016zx\"", std::hash<std::string>()(data));
 }
 
 FakeStore::FakeStore(FakeNic* nic) : nic_(nic) {
@@ -368,7 +368,7 @@ StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
     reply.status = 206;
     reply.body = data.substr(first, last - first + 1);
     reply.headers["Content-Range"] =
-        strf("bytes %llu-%llu/%zu", first, first + reply.body.size() - 1,
+        strFormat("bytes %llu-%llu/%zu", first, first + reply.body.size() - 1,
              data.size());
   }
   const auto token = request.headers.find("x-amz-rdma-token");

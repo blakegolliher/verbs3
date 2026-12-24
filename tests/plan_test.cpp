@@ -282,12 +282,12 @@ void LimitLockedMemory(uint64_t bytes) {
 
 TEST(ThePlannedBuffersCanBeLocked) {
   LimitLockedMemory(8 * kMib);
-  EXPECT_EQ(memoryLimits().lockable, 8 * kMib);
-  EXPECT(memoryLimits().available > 0);
+  EXPECT_EQ(currentMemoryLimits().lockable, 8 * kMib);
+  EXPECT(currentMemoryLimits().available > 0);
   Job job = MakeJob(4 * kKib);
   job.threads = 2;
   job.registrations = 1;
-  const BufferPlan plan = planBuffers(job, memoryLimits());
+  const BufferPlan plan = planBuffers(job, currentMemoryLimits());
   EXPECT(plan.slots() >= 2);
   EXPECT(plan.slots() <= 4);
   std::vector<std::unique_ptr<Mapping>> buffers;
@@ -331,7 +331,7 @@ class FailingJob : public Source {
     ++finished_;
     return FinishAction::kComplete;
   }
-  bool complete() const override { return finished_ == kObjects; }
+  bool isComplete() const override { return finished_ == kObjects; }
 
  private:
   const Transfer transfer_;

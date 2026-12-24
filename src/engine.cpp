@@ -23,7 +23,7 @@ static std::string missingDataProblem(const char* buf, size_t size, uint64_t sta
         return "";
     if(size < 8) // then the data can be equal to the stamp by chance
         return "these few bytes can't be told apart from missing data";
-    return strf("the server reported success, but data is missing: %zu samples in the buffer didn't change", unchanged);
+    return strFormat("the server reported success, but data is missing: %zu samples in the buffer didn't change", unchanged);
 }
 
 static void checkMulti(CURLMcode code, const char* what)
@@ -113,11 +113,11 @@ void Engine::fillBuffers()
     throwFailure();
 }
 
-bool Engine::hugePages() const
+bool Engine::hasHugePages() const
 {
     return std::all_of(workers_.begin(), workers_.end(), [](const auto& w) {
         return std::all_of(w->slots.begin(), w->slots.end(), [](const auto& s) {
-            return s->buffer && s->buffer->hugePages();
+            return s->buffer && s->buffer->hasHugePages();
         });
     });
 }
@@ -164,9 +164,9 @@ void Engine::throwFailure()
 void Engine::submit(Worker& w, Slot& s, IoOperation operation)
 {
     pool_->submit([this, &w, &s, operation, queued = now()](S3Conn& control) {
-        const double start = now(), controlBefore = control.busySeconds();
+        const double start = now(), controlBefore = control.busy_seconds();
         runIo(s, operation, control);
-        const double end = now(), controlSeconds = control.busySeconds() - controlBefore;
+        const double end = now(), controlSeconds = control.busy_seconds() - controlBefore;
         {
             const std::lock_guard lock(w.mutex);
             w.ioSeconds.queue += start - queued;
@@ -332,7 +332,7 @@ void Engine::checkTask(const Slot& s) const
 {
     const size_t space = s.buffer && s.task.transfer != Transfer::kNone ? bufSize_ : 0;
     if(s.task.len > space)
-        throw Error(strf("%s of %zu bytes doesn't fit into the buffer of %zu bytes", s.task.req.method.c_str(),
+        throw Error(strFormat("%s of %zu bytes doesn't fit into the buffer of %zu bytes", s.task.req.method.c_str(),
             s.task.len, space));
 }
 
@@ -377,7 +377,7 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
     if(!problem.empty()) {
         const S3Request& q = s.task.req;
         const std::string range = s.task.len ?
-            strf(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "";
+            strFormat(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "";
         problem = q.method + " s3://" + q.bucket + "/" + q.key + range + ": " + problem;
         s.failures++;
         if(s.failures < s.task.attempts && retryable(r, rdma))
@@ -440,15 +440,15 @@ void Engine::taskDone(Worker& w, Slot& s)
 void Engine::logRequest(const Slot& s, const S3Response& r)
 {
     const S3Request& q = s.task.req;
-    std::string out = strf("%s %s part %u: HTTP %ld from %s, %s in %.2f ms", q.method.c_str(), q.key.c_str(),
+    std::string out = strFormat("%s %s part %u: HTTP %ld from %s, %s in %.2f ms", q.method.c_str(), q.key.c_str(),
         s.task.part + 1, r.status, r.serverIp.c_str(), humanBytes(s.task.len).c_str(), r.seconds * 1000);
     if(const auto* rdma = std::get_if<RdmaTransfer>(&q.payload)) {
-        out += strf(", x-amz-rdma-reply=%s", r.header("x-amz-rdma-reply").c_str());
+        out += strFormat(", x-amz-rdma-reply=%s", r.header("x-amz-rdma-reply").c_str());
         if(const std::string n = r.header("x-amz-rdma-bytes-transferred"); !n.empty())
             out += ", x-amz-rdma-bytes-transferred=" + n;
         TokenInfo t;
         if(decodeToken(rdma->token, t))
-            out += strf("\n    token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT 0x%x, GID %s; "
+            out += strFormat("\n    token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT 0x%x, GID %s; "
                         "server verb (inferred): RDMA %s", (unsigned long long)t.addr, (unsigned long long)t.size,
                 t.rkey, t.lid, t.dctn, t.gid.c_str(), q.method == "PUT" ? "READ" : "WRITE");
         else
@@ -482,10 +482,10 @@ struct ConnectionSource : Source {
 
 void printProgress(const Progress& p, size_t files, uint64_t bytes, double current, double average, bool tty, bool last)
 {
-    std::string line = strf("%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average", p.verb.c_str(),
+    std::string line = strFormat("%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average", p.verb.c_str(),
         p.totalBytes ? 100.0 * double(bytes) / double(p.totalBytes) : 100.0, humanBytes(bytes).c_str(),
         humanBytes(p.totalBytes).c_str(), current / 1e9, average / 1e9);
-    line += strf(", %zu/%zu files", files, p.totalFiles);
+    line += strFormat(", %zu/%zu files", files, p.totalFiles);
     printf(tty ? "\r\033[K%s%s" : "%s%s", line.c_str(), tty && !last ? "" : "\n");
     fflush(stdout);
 }
@@ -501,7 +501,7 @@ public:
         const double t = now();
         if(!progress || t - shown < (tty ? 0.25 : 5))
             return;
-        printProgress(*progress, source.filesDone(), bytes, double(bytes - shownBytes) / (t - shown),
+        printProgress(*progress, source.files_done(), bytes, double(bytes - shownBytes) / (t - shown),
             double(bytes) / (t - start), tty, false);
         shown = t;
         shownBytes = bytes;
@@ -511,7 +511,7 @@ public:
     {
         const double average = double(bytes) / seconds;
         if(progress && tty)
-            printProgress(*progress, source.filesDone(), bytes, average, average, tty, true);
+            printProgress(*progress, source.files_done(), bytes, average, average, tty, true);
     }
 
 private:
@@ -554,9 +554,9 @@ std::string slotTimeText(const RunStats& stats)
         {s.backoff, "waited before another attempt"},
         {std::max(0.0, all - busy), "had nothing to do"},
     };
-    std::string text = strf("Of the %zu request slots, on average over %.2f s:\n", stats.slots, stats.seconds);
+    std::string text = strFormat("Of the %zu request slots, on average over %.2f s:\n", stats.slots, stats.seconds);
     for(const auto& [seconds, what] : parts)
-        text += strf("  %8.2f  %s\n", seconds / stats.seconds, what);
+        text += strFormat("  %8.2f  %s\n", seconds / stats.seconds, what);
     return text;
 }
 
@@ -618,19 +618,19 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
 
     stats.bytes = bytesDone();
     stats.slots = slots();
-    stats.slotSeconds = slotSeconds();
+    stats.slotSeconds = sumSlotSeconds();
     stats.retries = std::move(retries_);
     try {
         throwFailure();
     }
     catch(const Interrupted&) {
-        if(!source.complete()) // otherwise it came too late to stop anything
+        if(!source.isComplete()) // otherwise it came too late to stop anything
             throw;
     }
     return stats;
 }
 
-SlotSeconds Engine::slotSeconds()
+SlotSeconds Engine::sumSlotSeconds()
 {
     SlotSeconds sum;
     for(auto& w : workers_) {

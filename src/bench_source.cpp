@@ -15,12 +15,12 @@ BenchSource::BenchSource(const S3Url& url, const Setup& setup) :
 
 std::string BenchSource::prefix() const
 {
-    return url_.key + strf("verbs3-bench-%016llx/", (unsigned long long)seed_);
+    return url_.key + strFormat("verbs3-bench-%016llx/", (unsigned long long)seed_);
 }
 
-std::string BenchSource::key(size_t object) const
+std::string BenchSource::keyOf(size_t object) const
 {
-    return prefix() + strf("%06zu", object);
+    return prefix() + strFormat("%06zu", object);
 }
 
 uint64_t BenchSource::ended() const
@@ -80,7 +80,7 @@ bool BenchSource::next(Task& t, char* buf)
         for(size_t most = attempted_; most <= object && !attempted_.compare_exchange_weak(most, object + 1);) {}
     t.req.method = put_ ? "PUT" : "GET";
     t.req.bucket = url_.bucket;
-    t.req.key = key(object);
+    t.req.key = keyOf(object);
     t.transfer = put_ ? Transfer::kUpload : Transfer::kDownload;
     t.len = size_;
     t.item = object;

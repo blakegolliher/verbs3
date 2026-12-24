@@ -77,15 +77,15 @@ Device::Device(const Nic& n, const RdmaSettings& settings)
     const uint8_t portNumber = uint8_t(nic.port);
     ibv_port_attr port{};
     if(const int err = ibv_query_port(context.get(), portNumber, &port))
-        throw nicError(nic, strf("could not query port %d", nic.port), err);
+        throw nicError(nic, strFormat("could not query port %d", nic.port), err);
     lid = port.lid;
     errno = 0;
     // An unused entry of the table can be read, it is all zeros
     if(ibv_query_gid(context.get(), portNumber, nic.gidIndex, &gid) != 0 || gid.global.interface_id == 0)
-        throw nicError(nic, strf("there is no GID %d on port %d", nic.gidIndex, nic.port), errno);
+        throw nicError(nic, strFormat("there is no GID %d on port %d", nic.gidIndex, nic.port), errno);
     // The server's RDMA goes to the GID, and our HTTP requests come from the address. Both have to be the same NIC.
     if(!std::equal(std::begin(gid.raw), std::end(gid.raw), gidOf(nic.ipv4).begin()))
-        throw nicError(nic, strf("GID %d on port %d is no longer that of ", nic.gidIndex, nic.port) + nic.ipv4);
+        throw nicError(nic, strFormat("GID %d on port %d is no longer that of ", nic.gidIndex, nic.port) + nic.ipv4);
 
     // The target needs both queues to exist, but RDMA reads and writes don't use them. So they are minimal.
     pd.reset(require(nic, "could not allocate a protection domain", [&] { return ibv_alloc_pd(context.get()); }));
@@ -154,7 +154,7 @@ public:
     std::string token(uint64_t offset, uint64_t length, size_t nic) override
     {
         if(nic >= regions.size() || length == 0 || length > MAX_TOKEN_BYTES || offset > size || length > size - offset)
-            throw Error(strf("no RDMA token for %llu bytes at %llu of a %llu byte buffer through NIC %zu",
+            throw Error(strFormat("no RDMA token for %llu bytes at %llu of a %llu byte buffer through NIC %zu",
                              (unsigned long long)length, (unsigned long long)offset, (unsigned long long)size, nic));
         const Device& d = devices[nic];
         return formatToken(addr + offset, uint32_t(length), regions[nic]->rkey, d.lid, d.target->qp_num, d.gid.raw);
@@ -197,14 +197,14 @@ public:
             if(d.nic.trafficClass >= 0) {
                 why = ", set by the system";
                 if(settings.trafficClass >= 0 && settings.trafficClass != d.trafficClass)
-                    why += strf(", so --traffic-class %d has no effect", settings.trafficClass);
+                    why += strFormat(", so --traffic-class %d has no effect", settings.trafficClass);
             } else if(settings.trafficClass < 0) {
                 why = ", the system sets none";
             }
-            text += strf("%s%s traffic class %d (DSCP %d%s)", text.empty() ? "" : ", ", d.nic.ibdev.c_str(),
+            text += strFormat("%s%s traffic class %d (DSCP %d%s)", text.empty() ? "" : ", ", d.nic.ibdev.c_str(),
                          d.trafficClass, d.trafficClass / 4, why.c_str());
         }
-        return settings.dcKey == DEFAULT_DC_KEY ? text : text + strf(", DC key 0x%x", settings.dcKey);
+        return settings.dcKey == DEFAULT_DC_KEY ? text : text + strFormat(", DC key 0x%x", settings.dcKey);
     }
 
 private:

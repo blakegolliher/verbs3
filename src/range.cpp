@@ -41,7 +41,7 @@ std::string rangeProblem(const ObjectRange& range, const S3Response& r, bool rdm
     // With RDMA, the status describes the empty HTTP body. The published descriptions of the protocol don't say
     // which one a range gets.
     if(!rdma && r.status != 206)
-        return strf("the server ignored the range, it answered HTTP %ld instead of 206", r.status);
+        return strFormat("the server ignored the range, it answered HTTP %ld instead of 206", r.status);
     if(sent.empty())
         return "the server didn't say which range it sent";
     if(parseContentRange(sent) != ContentRange{range.first, range.first + range.size - 1, range.objectSize})

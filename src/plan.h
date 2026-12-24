@@ -23,7 +23,7 @@ struct MemoryLimits {
     uint64_t available = 0; // bytes that programs can still get
     uint64_t lockable = 0;  // bytes, UINT64_MAX if there is no limit
 };
-MemoryLimits memoryLimits(); // of this process, now
+MemoryLimits currentMemoryLimits(); // of this process, now
 
 struct Job {
     uint64_t requestSize = 0; // the most payload of a single request

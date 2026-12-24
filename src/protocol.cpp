@@ -7,10 +7,10 @@
 std::string formatToken(uint64_t addr, uint32_t size, uint32_t rkey, uint16_t lid, uint32_t dctn,
                         const uint8_t gid[16])
 {
-    std::string token = strf("%016llx:%08x:%08x:%04x:%06x:1:", (unsigned long long)addr, size, rkey, lid,
+    std::string token = strFormat("%016llx:%08x:%08x:%04x:%06x:1:", (unsigned long long)addr, size, rkey, lid,
                              dctn & 0xffffff);
     for(int i = 0; i < 16; i++)
-        token += strf("%02x", gid[i]);
+        token += strFormat("%02x", gid[i]);
     return token;
 }
 

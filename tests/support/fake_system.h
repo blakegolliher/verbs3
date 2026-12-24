@@ -60,7 +60,7 @@ class FakeSystem {
     if (sscanf(text.c_str(), "%u.%u.%u.%u", b, b + 1, b + 2, b + 3) != 4) {
       return text;
     }
-    return strf("0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x", b[0], b[1],
+    return strFormat("0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x", b[0], b[1],
                 b[2], b[3]);
   }
   static void Write(const std::filesystem::path& file,

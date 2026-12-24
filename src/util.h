@@ -16,7 +16,7 @@ struct Error : std::runtime_error {
 [[noreturn]] void throwSystemError(int error, const std::string& what);
 
 // printf into a std::string
-std::string strf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+std::string strFormat(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
 std::string humanBytes(uint64_t n);          // 1048576 -> "1.0 MiB"
 // A number of bytes as a server states it: nothing but decimal digits, and it must fit

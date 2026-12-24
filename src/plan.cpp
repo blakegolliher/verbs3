@@ -35,7 +35,7 @@ uint32_t partCount(uint64_t fileSize, uint64_t partSize)
     return uint32_t(std::max<uint64_t>(1, divideUp(fileSize, partSize)));
 }
 
-MemoryLimits memoryLimits()
+MemoryLimits currentMemoryLimits()
 {
     return {availableMemory(), lockableMemory()};
 }
@@ -99,12 +99,12 @@ std::string memoryLimit(const MemoryLimits& limits)
 
 [[noreturn]] void refuse(const BufferPlan& plan, const Job& job, const Room& room, const MemoryLimits& limits)
 {
-    const std::string buffers = strf("%zu buffers (threads x concurrency) of ", plan.slots()) +
+    const std::string buffers = strFormat("%zu buffers (threads x concurrency) of ", plan.slots()) +
         humanBytes(plan.bufferSize());
     const std::string hint = ".\nUse fewer --threads, less --concurrency or a smaller --part-size.";
     if(plan.slots() > room.inMemory)
         throw Error(buffers + " need " + humanBytes(plan.bytes()) + ", but " + memoryLimit(limits) + hint);
-    throw Error(buffers + strf(", registered with %zu NIC%s, need ", job.registrations,
+    throw Error(buffers + strFormat(", registered with %zu NIC%s, need ", job.registrations,
         job.registrations == 1 ? "" : "s") + humanBytes(plan.bytes() * job.registrations) + " of locked memory, but " +
         lockLimit(limits) + hint);
 }

@@ -23,7 +23,7 @@ namespace {
 class DownloadSource : public Source {
 public:
     DownloadSource(const S3Url& from, const ObjectInfo& object, const fs::path& path, uint64_t partSize) :
-        url_(from), object_(object), path_(path), tmp_(path.string() + strf(".verbs3-%d", getpid())),
+        url_(from), object_(object), path_(path), tmp_(path.string() + strFormat(".verbs3-%d", getpid())),
         partSize_(partSize), parts_(partCount(object.size, partSize)), toWrite_(parts_)
     {
         fd_ = openDirect(tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
@@ -37,7 +37,7 @@ public:
     ~DownloadSource() override
     {
         close(fd_);
-        if(!complete())
+        if(!isComplete())
             unlink(tmp_.c_str());
     }
 
@@ -92,8 +92,8 @@ public:
         published_ = true;
     }
 
-    size_t filesDone() const override { return published_ ? 1 : 0; }
-    bool complete() const override { return published_; }
+    size_t files_done() const override { return published_ ? 1 : 0; }
+    bool isComplete() const override { return published_; }
 
 private:
     ObjectRange rangeOf(const Task& t) const { return {t.offset, t.len, object_.size, object_.etag}; }
@@ -129,7 +129,7 @@ int downloadOne(const Options& opt, const S3Url& from, const std::string& path)
             std::to_string(object->size));
     Totals t;
     add(t, object->size, part);
-    Engine engine(s.s3, engineConfig(opt, s, t, part), s.rdma.get());
+    Engine engine(s.s3, engineConfigFor(opt, s, t, part), s.rdma.get());
     printSetup(opt, s, engine, now() - t0);
 
     DownloadSource source(from, *object, to, part);

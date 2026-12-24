@@ -35,7 +35,7 @@ uint64_t choosePartSize(const Options& opt, uint64_t largest)
     return part;
 }
 
-EngineConfig engineConfig(const Options& opt, const Session& s, const Totals& t, uint64_t partSize)
+EngineConfig engineConfigFor(const Options& opt, const Session& s, const Totals& t, uint64_t partSize)
 {
     EngineConfig c;
     c.buffers = s.plan(opt, std::min(partSize, t.largest), t.parts);
@@ -75,7 +75,7 @@ void printSetup(const Options& opt, const Session& s, const Engine& e, double se
         fputs(s.about().c_str(), stdout);
     printf("Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each (%s%s)\n", seconds, plan.slots(),
         s.rdma ? "registered " : "", humanBytes(plan.requestSize).c_str(), humanBytes(plan.bytes()).c_str(),
-        e.hugePages() ? ", huge pages" : "");
+        e.hasHugePages() ? ", huge pages" : "");
     printLimit(plan);
 }
 

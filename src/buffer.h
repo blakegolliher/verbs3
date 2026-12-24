@@ -23,7 +23,7 @@ public:
 
     char* data() const { return start; }
     size_t size() const { return length; }
-    bool hugePages() const { return huge; }
+    bool hasHugePages() const { return huge; }
 
     // Gives the memory back but keeps the addresses until the program ends: nothing else gets them, and every access
     // fails. Throws Error if that isn't possible, and changes nothing then.
@@ -49,7 +49,7 @@ public:
     static size_t registeredBytes(size_t size) { return std::min<size_t>(size, MAX_TOKEN_BYTES); }
 
     char* data() const { return memory.data(); }
-    bool hugePages() const { return memory.hugePages(); }
+    bool hasHugePages() const { return memory.hasHugePages(); }
     std::string token(size_t size, size_t nic) const { return registration->token(0, size, nic); }
 
     // Throws Error if a late access can't be ruled out. The buffer then stays as it is until the program ends.

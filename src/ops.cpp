@@ -30,7 +30,7 @@ Answer classify(const S3Response& r)
         return Answer::kUnclear;
     if(r.status == 408 || r.status == 429 || r.status == 500 || r.status == 503)
         return Answer::kTransientError;
-    const auto stated = serverError(r.body);
+    const auto stated = parseServerError(r.body);
     return stated && isTransient(stated->code) ? Answer::kTransientError : Answer::kPermanentError;
 }
 
@@ -64,12 +64,12 @@ struct Operation {
 static void judge(Operation& op, const std::string& expectedRoot)
 {
     op.answer = classify(op.response);
-    op.error = op.response.error();
+    op.error = op.response.errorText();
     if(op.answer != Answer::kSuccess || expectedRoot.empty())
         return;
     if(auto root = parseXml(op.response.body); root && root->name == expectedRoot)
         op.document = std::move(*root);
-    else if(const auto stated = serverError(op.response.body)) { // S3 may notice it only after sending the status
+    else if(const auto stated = parseServerError(op.response.body)) { // S3 may notice it only after sending the status
         op.answer = isTransient(stated->code) ? Answer::kTransientError : Answer::kPermanentError;
         op.error = stated->text();
     } else {
@@ -112,7 +112,7 @@ static void throwIfCancelled(const S3Conn& c, const Operation& op)
         throw Interrupted();
 }
 
-static S3Request request(const char* method, const std::string& bucket, const std::string& key)
+static S3Request makeRequest(const char* method, const std::string& bucket, const std::string& key)
 {
     S3Request r;
     r.method = method;
@@ -123,7 +123,7 @@ static S3Request request(const char* method, const std::string& bucket, const st
 
 std::optional<ObjectInfo> headObject(S3Conn& c, const std::string& bucket, const std::string& key)
 {
-    const Operation op = perform(c, request("HEAD", bucket, key));
+    const Operation op = perform(c, makeRequest("HEAD", bucket, key));
     if(op.response.status == 404)
         return {};
     throwIfCancelled(c, op);
@@ -215,7 +215,7 @@ void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix
     std::set<std::string> tokens; // of all pages, so that a list that never ends is noticed
     ListingPage page;
     do {
-        S3Request req = request("GET", bucket, "");
+        S3Request req = makeRequest("GET", bucket, "");
         req.maxBody = 64 * 1024 * 1024;
         req.query = {{"list-type", "2"}, {"prefix", prefix}, {"encoding-type", "url"}};
         if(!page.next.empty())
@@ -237,9 +237,9 @@ void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix
     } while(!page.next.empty());
 }
 
-VersioningStatus versioningStatus(S3Conn& c, const std::string& bucket)
+VersioningStatus getVersioningStatus(S3Conn& c, const std::string& bucket)
 {
-    S3Request req = request("GET", bucket, "");
+    S3Request req = makeRequest("GET", bucket, "");
     req.query = {{"versioning", ""}};
     const Operation op = perform(c, req, "VersioningConfiguration");
     throwIfCancelled(c, op);
@@ -252,7 +252,7 @@ VersioningStatus versioningStatus(S3Conn& c, const std::string& bucket)
 
 std::string deleteObject(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& version)
 {
-    S3Request req = request("DELETE", bucket, key);
+    S3Request req = makeRequest("DELETE", bucket, key);
     if(!version.empty())
         req.query = {{"versionId", version}};
     const Operation op = perform(c, req);
@@ -261,7 +261,7 @@ std::string deleteObject(S3Conn& c, const std::string& bucket, const std::string
 
 std::string createUpload(S3Conn& c, const std::string& bucket, const std::string& key)
 {
-    S3Request req = request("POST", bucket, key);
+    S3Request req = makeRequest("POST", bucket, key);
     req.query = {{"uploads", ""}};
     const Operation op = perform(c, req, "InitiateMultipartUploadResult");
     if(op.unclear) // we never learned its ID, so we can't abort it
@@ -277,7 +277,7 @@ std::string createUpload(S3Conn& c, const std::string& bucket, const std::string
 // Errors that rule out that an earlier attempt completed the upload: it still exists, with parts that don't fit.
 static bool provesIncomplete(const Operation& op)
 {
-    const auto stated = serverError(op.response.body);
+    const auto stated = parseServerError(op.response.body);
     return stated && (stated->code == "InvalidPart" || stated->code == "InvalidPartOrder" ||
         stated->code == "EntityTooSmall");
 }
@@ -290,7 +290,7 @@ void completeUpload(S3Conn& c, const std::string& bucket, const std::string& key
         xml += "<Part><PartNumber>" + std::to_string(i + 1) + "</PartNumber><ETag>" + xmlEscape(etags[i]) +
             "</ETag></Part>";
     xml += "</CompleteMultipartUpload>";
-    S3Request req = request("POST", bucket, key);
+    S3Request req = makeRequest("POST", bucket, key);
     req.query = {{"uploadId", id}};
     req.payload = HttpUpload{xml.data(), xml.size()};
     const Operation op = perform(c, req, "CompleteMultipartUploadResult");
@@ -310,7 +310,7 @@ bool abortUpload(S3Conn& c, const std::string& bucket, const std::string& key, c
 {
     // A part that was in flight can still land after the abort, so check and abort again if needed.
     for(int i = 0; i < 10 && !c.cancelled(); i++) {
-        S3Request req = request("DELETE", bucket, key);
+        S3Request req = makeRequest("DELETE", bucket, key);
         req.query = {{"uploadId", id}};
         perform(c, req);
         req.method = "GET"; // ListParts

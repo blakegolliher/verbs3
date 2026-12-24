@@ -46,15 +46,15 @@ Value coresPer10GB(const PhaseResult& r)
 
 std::string resultTable(const std::vector<PhaseResult>& results)
 {
-    std::string table = strf("\n%-26s", "");
+    std::string table = strFormat("\n%-26s", "");
     for(const PhaseResult& r : results)
-        table += strf("%12s", r.name.c_str());
+        table += strFormat("%12s", r.name.c_str());
     table += "\n";
     const auto row = [&](const char* label, int digits, auto get) {
-        table += strf("%-26s", label);
+        table += strFormat("%-26s", label);
         for(const PhaseResult& r : results) {
             const Value value = get(r);
-            table += value ? strf("%12.*f", digits, *value) : strf("%12s", "n/a");
+            table += value ? strFormat("%12.*f", digits, *value) : strFormat("%12s", "n/a");
         }
         table += "\n";
     };

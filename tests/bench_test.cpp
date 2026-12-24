@@ -33,7 +33,7 @@ class Bench {
 
   void Start(bool put) { source.startPhase(put, kWarmup, kDuration); }
   // The time in the phase: 0 is its start, 3 the start of the measurement.
-  void At(double seconds) { fake_time = source.start() - kWarmup + seconds; }
+  void At(double seconds) { fake_time = source.start_time() - kWarmup + seconds; }
 
   // Begins a request and returns the number of its object, or -1.
   int Begin(size_t slot = 0) {
@@ -237,7 +237,7 @@ TEST(CancelledPhaseEndsAtOnce) {
   bench.source.cancel();
   bench.End();
   EXPECT_EQ(bench.Begin(), -1);
-  EXPECT(bench.source.start() <= fake_time);  // nobody waits for these
+  EXPECT(bench.source.start_time() <= fake_time);  // nobody waits for these
   EXPECT(bench.source.deadline() <= fake_time);
 }
 

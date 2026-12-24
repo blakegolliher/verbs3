@@ -15,7 +15,7 @@ constexpr int kDeleteAttempts = 3;
 std::string RandomId() {
   uint64_t id = 0;
   fillRandom(&id, sizeof(id));
-  return strf("%016llx", static_cast<unsigned long long>(id));
+  return strFormat("%016llx", static_cast<unsigned long long>(id));
 }
 
 // Returns why the object may still exist, or nothing if it is gone.
@@ -33,7 +33,7 @@ std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
     if (found.status == 404) {
       return "";
     }
-    problem = deleted.httpSucceeded() ? "it still exists" : deleted.error();
+    problem = deleted.httpSucceeded() ? "it still exists" : deleted.errorText();
   }
   return problem;
 }

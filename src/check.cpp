@@ -45,7 +45,7 @@ std::string compare(const unsigned char* got, const unsigned char* want)
     if(untouched == SIZE)
         return "NO DATA ARRIVED: the server reported success but never wrote to our buffer. "
                "Check that client and server use the same RoCE MTU.";
-    return strf("data differs from byte %zu on", at);
+    return strFormat("data differs from byte %zu on", at);
 }
 
 class PathCheck {
@@ -55,7 +55,7 @@ public:
         conn.cancelOn(&interrupted);
         uint64_t id;
         fillRandom(&id, sizeof id);
-        key = target.parent.key + strf("verbs3-check-%016llx", (unsigned long long)id);
+        key = target.parent.key + strFormat("verbs3-check-%016llx", (unsigned long long)id);
         fillRandom(data.data(), SIZE);
     }
 
@@ -91,7 +91,7 @@ private:
         const S3Response r = send("HEAD", NoPayload{});
         const std::string length = r.header("content-length");
         result(r.httpSucceeded() && length == std::to_string(SIZE), "HEAD shows the full size",
-            r.httpSucceeded() ? length + " bytes" : r.error());
+            r.httpSucceeded() ? length + " bytes" : r.errorText());
         return ok;
     }
 
@@ -113,7 +113,7 @@ private:
         std::vector<unsigned char> buffer(SIZE, PATTERN);
         const HttpDownload payload{buffer.data(), SIZE};
         const S3Response r = send("GET", payload);
-        const std::string problem = payloadProblem(request("GET", payload), r);
+        const std::string problem = payloadProblem(makeRequest("GET", payload), r);
         if(problem.empty())
             resultOfComparison("Plain HTTP download matches", buffer.data());
         else
@@ -128,7 +128,7 @@ private:
         std::string problem;
         try {
             const S3Response r = send(method, payload);
-            problem = payloadProblem(request(method, payload), r);
+            problem = payloadProblem(makeRequest(method, payload), r);
             if(method == "PUT") {
                 stored = r.httpSucceeded();
                 version = createdVersion(r);
@@ -144,7 +144,7 @@ private:
         return problem.empty();
     }
 
-    S3Request request(const std::string& method, const Payload& payload) const
+    S3Request makeRequest(const std::string& method, const Payload& payload) const
     {
         S3Request r;
         r.method = method;
@@ -156,7 +156,7 @@ private:
 
     S3Response send(const std::string& method, const Payload& payload)
     {
-        const S3Request req = request(method, payload);
+        const S3Request req = makeRequest(method, payload);
         S3Response r = conn.run(req);
         if(target.verbose > 1)
             printf("\n%s%s%s\n", r.requestHead.c_str(), r.responseHead.c_str(), r.body.c_str());
@@ -241,7 +241,7 @@ private:
             return;
         }
         result(*bytes >= SIZE && *count > 0, what,
-            strf("%s +%s, %s +%llu%s", moved, humanBytes(*bytes).c_str(), operations, (unsigned long long)*count,
+            strFormat("%s +%s, %s +%llu%s", moved, humanBytes(*bytes).c_str(), operations, (unsigned long long)*count,
                 *bytes > 2 * SIZE ? "  (includes other traffic on this port)" : ""));
     }
 
@@ -284,9 +284,9 @@ int runCheck(const Options& opt)
         unconfirmed += steps.unknown > 0;
     }
     if(bad)
-        printf("\nRDMA is NOT working%s.\n", bad == n ? "" : strf(" on %zu of %zu paths", bad, n).c_str());
+        printf("\nRDMA is NOT working%s.\n", bad == n ? "" : strFormat(" on %zu of %zu paths", bad, n).c_str());
     else
-        printf("\nRDMA works in both directions%s.%s\n", n == 1 ? "" : strf(" on all %zu paths", n).c_str(),
+        printf("\nRDMA works in both directions%s.%s\n", n == 1 ? "" : strFormat(" on all %zu paths", n).c_str(),
             unconfirmed ? " All data arrived, but there are no NIC counters that confirm how." : "");
     return bad ? 1 : 0;
 }

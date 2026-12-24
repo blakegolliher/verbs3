@@ -73,7 +73,7 @@ public:
         const LocalFile& file = set_.files[current_];
         const uint32_t parts = partCount(file.state.size, partSize_);
         if(nextPart_ == 0)
-            uploads_[current_] = std::make_unique<FileUpload>(file, set_.path(file), to_.key + file.name, parts);
+            uploads_[current_] = std::make_unique<FileUpload>(file, set_.pathOf(file), to_.key + file.name, parts);
         t.item = current_;
         t.part = nextPart_++;
         t.offset = t.part * partSize_;
@@ -132,7 +132,7 @@ public:
         if(f.parts > 1) {
             f.etags[t.part] = r.header("etag");
             if(f.etags[t.part].empty())
-                throw Error(strf("the server stored part %u of s3://%s/%s, but sent no ETag, so the upload can't be "
+                throw Error(strFormat("the server stored part %u of s3://%s/%s, but sent no ETag, so the upload can't be "
                     "completed", t.part + 1, to_.bucket.c_str(), f.key.c_str()));
         }
         if(--f.toFinish)
@@ -156,8 +156,8 @@ public:
         fileDone(t.item);
     }
 
-    size_t filesDone() const override { return filesDone_; }
-    bool complete() const override { return filesDone_ == set_.files.size(); }
+    size_t files_done() const override { return filesDone_; }
+    bool isComplete() const override { return filesDone_ == set_.files.size(); }
 
     // After an error or Ctrl-C. Doesn't throw, so that this error stays the one that the user sees at the end.
     void abortUnfinished(const S3Config& s3) noexcept
@@ -221,7 +221,7 @@ RunStats upload(const Options& opt, const Session& s, const FileSet& set, const 
     Totals t;
     for(const LocalFile& f : set.files)
         add(t, f.state.size, part);
-    Engine engine(s.s3, engineConfig(opt, s, t, part), s.rdma.get());
+    Engine engine(s.s3, engineConfigFor(opt, s, t, part), s.rdma.get());
     printSetup(opt, s, engine, now() - t0);
 
     UploadSource source(set, to, part);
@@ -267,7 +267,7 @@ size_t removeUnchanged(FileSet& set, S3Conn& control, const S3Url& to)
     for(size_t i = 0; i < set.files.size(); i++) {
         throwIfInterrupted();
         LocalFile& f = set.files[i];
-        const FileState current = stateOf(set.path(f));
+        const FileState current = stateOf(set.pathOf(f));
         if(upToDate[i] && current == f.state)
             continue;
         f.state = current;
@@ -345,7 +345,7 @@ int runSync(const Options& opt)
     const size_t wrong = verifyUpload([&, &set = set] { return countWrongObjects(set, *control, to); });
     printResult("Uploaded", st, opt.transport, set.files.size());
     if(wrong)
-        throw Error(strf("%zu of %zu objects are missing or have the wrong size", wrong, set.files.size()));
+        throw Error(strFormat("%zu of %zu objects are missing or have the wrong size", wrong, set.files.size()));
     printf("Verified: all %zu objects are listed with the right size.\n", set.files.size());
     return 0;
 }

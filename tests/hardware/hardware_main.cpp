@@ -34,7 +34,7 @@ EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
   EngineConfig config;
   config.buffers = planBuffers({request_size, UINT64_MAX, threads,
                                 requests_per_thread, target.nics.size()},
-                               memoryLimits());
+                               currentMemoryLimits());
   return config;
 }
 

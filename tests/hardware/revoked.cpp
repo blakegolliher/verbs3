@@ -134,7 +134,7 @@ class RevokedTest {
         rdmaProblem(Send("GET", object_, token), false, kSize);
     Check(problem.empty() && std::memcmp(want, buffer, kSize) == 0,
           "the next download works",
-          problem + strf(" (%.3f s)", now() - start));
+          problem + strFormat(" (%.3f s)", now() - start));
   }
 
   Rdma& rdma_;

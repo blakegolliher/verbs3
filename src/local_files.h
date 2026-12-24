@@ -32,7 +32,7 @@ struct FileSet {
     std::string directory;
     std::vector<LocalFile> files; // sorted by name
 
-    std::string path(const LocalFile& f) const { return directory + f.name; }
+    std::string pathOf(const LocalFile& f) const { return directory + f.name; }
     LocalFile* find(const std::string& name); // null: there is none
 };
 

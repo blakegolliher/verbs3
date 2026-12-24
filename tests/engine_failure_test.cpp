@@ -134,7 +134,7 @@ void ExpectNothingLeft(const Fixture& fixture, const std::string& after) {
                      fixture.nic.live_registrations() == 0;
   if (!clean) {
     EXPECT_EQ(
-        strf("%lld bytes, %d multi and %d easy handles, %zu "
+        strFormat("%lld bytes, %d multi and %d easy handles, %zu "
              "registrations are left after ",
              static_cast<long long>(left.mapped_bytes), left.multi_handles,
              left.easy_handles, fixture.nic.live_registrations()) +
@@ -163,7 +163,7 @@ void FailEveryCall(Call call, const std::string& reason, bool rdma,
   for (int n = 1; n <= total; n += step) {
     for (const bool all_later_ones : {false, true}) {
       const std::string what =
-          strf("%s %d of %d%s", NameOf(call), n, total,
+          strFormat("%s %d of %d%s", NameOf(call), n, total,
                all_later_ones ? " and all later ones" : "");
       Fixture fixture(rdma);
       const double start = now();
