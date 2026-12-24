@@ -104,14 +104,16 @@ std::string authorization(const S3Config& cfg, SigningKey& cache, const std::str
 // One connection, which carries one request at a time and stays open in between
 class S3Conn {
 public:
-    S3Conn(const S3Config& cfg, size_t index); // index modulo the number of paths picks the path
-    ~S3Conn() { curl_easy_cleanup(curl); }
+    S3Conn(const S3Config& cfg, size_t index); // index modulo the number of paths picks the path. Throws Error.
+    ~S3Conn() = default;
     S3Conn(const S3Conn&) = delete;
+    S3Conn& operator=(const S3Conn&) = delete;
+    // An error of the server or the network is a part of the response. Throws Error if there is not even a request.
     S3Response run(const S3Request& req) { return finish(curl_easy_perform(start(req))); }
-    // The same in two steps, for curl_multi. CURLOPT_PRIVATE is the S3Conn*. The request must stay valid in between.
+    // The same in two steps, for curl_multi. The request must stay valid in between.
     CURL* start(const S3Request& req);
     S3Response finish(CURLcode result);
-    CURL* handle() const { return curl; }
+    CURL* handle() const { return curl.get(); }
     // Once the flag is true, a request has 3 more seconds: enough for a healthy server to say what happened to it
     void cancelOn(const std::atomic<bool>* flag) { cancelFlag = flag; }
     bool cancelled() const { return cancelFlag && *cancelFlag; }
@@ -119,22 +121,37 @@ public:
     const Path& path() const { return route; }
 
 private:
+    using HeaderList = std::unique_ptr<curl_slist, void (*)(curl_slist*)>;
+    struct Cleanup {
+        void operator()(CURL* easy) const { curl_easy_cleanup(easy); }
+    };
+
+    static void append(HeaderList& list, const std::string& line);
+    template<typename T> void set(CURLoption option, T value);
+    void setHeaders(const StringMap& headers);
+
+    // libcurl calls these. No exception can pass through it, so they are caught here, and finish() reports them.
+    template<typename Function> size_t contain(Function function) noexcept;
     static size_t onHeader(char* data, size_t size, size_t count, void* self);
     static size_t onBody(char* data, size_t size, size_t count, void* self);
     static int onProgress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
     static int onDebug(CURL*, curl_infotype type, char* data, size_t size, void* self);
+    void addHeader(const std::string& line);
+    bool addBody(const char* data, size_t size); // false: this is not what we asked for
 
     const S3Config& cfg;
     const Path& route;
-    CURL* curl;
-    std::unique_ptr<curl_slist, void (*)(curl_slist*)> connectTo, headerList;
-    char errorBuffer[CURL_ERROR_SIZE];
+    // libcurl keeps pointers to these, so they are above the handle
+    HeaderList connectTo, headerList;
+    char errorBuffer[CURL_ERROR_SIZE] = "";
+    std::unique_ptr<CURL, Cleanup> curl;
     SigningKey signingKey;
     const std::atomic<bool>* cancelFlag = nullptr;
     // The request in flight, and when it noticed the flag
     const S3Request* request = nullptr;
     S3Response response;
     double cancelSeen = 0;
+    bool callbackFailed = false;
 };
 
 std::string uriEncode(const std::string& s, bool keepSlash);

@@ -281,14 +281,28 @@ static std::string withoutSecrets(const std::string& head)
     return out;
 }
 
+void S3Conn::append(HeaderList& list, const std::string& line)
+{
+    curl_slist* const longer = curl_slist_append(list.get(), line.c_str());
+    if(!longer) // the list is as it was
+        throw Error("libcurl can't store a header: not enough memory");
+    (void)list.release(); // it is a part of the longer one
+    list.reset(longer);
+}
+
+template<typename T> void S3Conn::set(CURLoption option, T value)
+{
+    if(const CURLcode error = curl_easy_setopt(curl.get(), option, value); error != CURLE_OK)
+        throw Error(strf("libcurl doesn't accept option %d: %s", int(option), curl_easy_strerror(error)));
+}
+
 S3Conn::S3Conn(const S3Config& cfg, size_t index)
     : cfg(cfg), route(cfg.paths.at(index % std::max<size_t>(1, cfg.paths.size()))),
-      connectTo(curl_slist_append(nullptr, ("::" + route.ip + ":").c_str()), curl_slist_free_all),
-      headerList(nullptr, curl_slist_free_all)
+      connectTo(nullptr, curl_slist_free_all), headerList(nullptr, curl_slist_free_all)
 {
     static const CURLcode global = curl_global_init(CURL_GLOBAL_DEFAULT); // once, and thread-safe
-    curl = curl_easy_init();
-    if(global != CURLE_OK || !curl)
+    curl.reset(global == CURLE_OK ? curl_easy_init() : nullptr);
+    if(!curl)
         throw Error("can't initialize libcurl");
     const std::pair<CURLoption, long> settings[] = {
         {CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1}, {CURLOPT_PATH_AS_IS, 1}, // "/../" is a part of the key
@@ -296,23 +310,23 @@ S3Conn::S3Conn(const S3Config& cfg, size_t index)
         {CURLOPT_SSL_VERIFYPEER, cfg.insecure ? 0 : 1}, {CURLOPT_SSL_VERIFYHOST, cfg.insecure ? 0 : 2},
         {CURLOPT_NOPROGRESS, 0}, {CURLOPT_VERBOSE, cfg.verbose ? 1 : 0}}; // both for the sake of the callbacks
     for(const auto& [option, value] : settings)
-        curl_easy_setopt(curl, option, value);
-    for(const CURLoption option : {CURLOPT_PRIVATE, CURLOPT_HEADERDATA, CURLOPT_WRITEDATA, CURLOPT_XFERINFODATA,
-                                   CURLOPT_DEBUGDATA})
-        curl_easy_setopt(curl, option, this);
-    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, onHeader);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, onBody);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, onProgress);
-    curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, onDebug);
-    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
-    curl_easy_setopt(curl, CURLOPT_PROXY, ""); // overrides the environment
+        set(option, value);
+    for(const CURLoption option : {CURLOPT_HEADERDATA, CURLOPT_WRITEDATA, CURLOPT_XFERINFODATA, CURLOPT_DEBUGDATA})
+        set(option, this);
+    set(CURLOPT_HEADERFUNCTION, onHeader);
+    set(CURLOPT_WRITEFUNCTION, onBody);
+    set(CURLOPT_XFERINFOFUNCTION, onProgress);
+    set(CURLOPT_DEBUGFUNCTION, onDebug);
+    set(CURLOPT_ERRORBUFFER, errorBuffer);
+    set(CURLOPT_PROXY, ""); // overrides the environment
     // Connects to our address whatever the host is, and to the same port. URL, Host and TLS keep the host name.
-    curl_easy_setopt(curl, CURLOPT_CONNECT_TO, connectTo.get());
+    append(connectTo, "::" + route.ip + ":");
+    set(CURLOPT_CONNECT_TO, connectTo.get());
     if(!route.source.empty())
-        curl_easy_setopt(curl, CURLOPT_INTERFACE, ("host!" + route.source).c_str());
+        set(CURLOPT_INTERFACE, ("host!" + route.source).c_str());
     if(!cfg.caFile.empty()) {
-        curl_easy_setopt(curl, CURLOPT_CAINFO, cfg.caFile.c_str());
-        curl_easy_setopt(curl, CURLOPT_CAPATH, nullptr); // trust only this file
+        set(CURLOPT_CAINFO, cfg.caFile.c_str());
+        set(CURLOPT_CAPATH, static_cast<const char*>(nullptr)); // trust only this file
     }
 }
 
@@ -327,12 +341,23 @@ static size_t payloadSize(const Payload& payload)
     return 0;
 }
 
+void S3Conn::setHeaders(const StringMap& headers)
+{
+    HeaderList list(nullptr, curl_slist_free_all);
+    append(list, "Expect:"); // this form removes libcurl's own header
+    for(const auto& [name, value] : headers)
+        append(list, value.empty() ? name + ";" : name + ": " + value);
+    set(CURLOPT_HTTPHEADER, list.get());
+    headerList = std::move(list); // frees the list of the request before, which libcurl could still access until now
+}
+
 CURL* S3Conn::start(const S3Request& req)
 {
     request = &req;
     response = {};
     response.serverIp = route.ip;
     cancelSeen = errorBuffer[0] = 0;
+    callbackFailed = false;
 
     const Endpoint& endpoint = cfg.endpoints.at(route.endpoint);
     const bool hasBody = req.method == "PUT" || req.method == "POST"; // it may be empty
@@ -365,76 +390,99 @@ CURL* S3Conn::start(const S3Request& req)
         headers["x-amz-rdma-token"] = rdma->token;
     headers["authorization"] = authorization(cfg, signingKey, req.method, path, query, headers);
 
-    curl_slist* list = curl_slist_append(nullptr, "Expect:"); // this form removes libcurl's own header
-    for(const auto& [name, value] : headers)
-        list = curl_slist_append(list, (value.empty() ? name + ";" : name + ": " + value).c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, list);
-    headerList.reset(list); // frees the list of the request before, which libcurl could still access until now
+    setHeaders(headers);
 
     const std::string url = (endpoint.tls ? "https://" : "http://") + endpoint.authority() + path;
-    curl_easy_setopt(curl, CURLOPT_URL, (query.empty() ? url : url + "?" + query).c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L); // also undoes the settings of the request before
+    set(CURLOPT_URL, (query.empty() ? url : url + "?" + query).c_str());
+    set(CURLOPT_HTTPGET, 1L); // also undoes the settings of the request before
     if(hasBody) {
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(bodyLen));
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body); // libcurl doesn't copy it
+        set(CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(bodyLen));
+        set(CURLOPT_POSTFIELDS, body); // libcurl doesn't copy it
     } else if(req.method == "HEAD")
-        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, req.method.c_str());
+        set(CURLOPT_NOBODY, 1L);
+    set(CURLOPT_CUSTOMREQUEST, req.method.c_str());
 
     // Large buffers make TCP fast, but they are a waste for the many requests that have no body
-    curl_easy_setopt(curl, CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(long(bodyLen), 64L << 10, 2L << 20));
+    set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(long(bodyLen), 64L << 10, 2L << 20));
     const long receiveSize = download ? long(download->size) : 0;
-    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, std::clamp(receiveSize, 16L << 10, long(CURL_MAX_READ_SIZE)));
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, long(60000 + payloadSize(req.payload) / 10000)); // 10 MB/s
-    return curl;
+    set(CURLOPT_BUFFERSIZE, std::clamp(receiveSize, 16L << 10, long(CURL_MAX_READ_SIZE)));
+    set(CURLOPT_TIMEOUT_MS, long(60000 + payloadSize(req.payload) / 10000)); // 10 MB/s
+    return curl.get();
 }
 
 S3Response S3Conn::finish(CURLcode result)
 {
-    response.curl = result;
+    response.curl = callbackFailed ? CURLE_OUT_OF_MEMORY : result;
+    if(response.curl != result)
+        response.curlError = "there was not enough memory for the server's answer";
     if(result != CURLE_OK)
         response.curlError = firstSet({response.curlError, errorBuffer, curl_easy_strerror(result)});
     if(response.status < 200) // the connection broke after a 100 Continue
         response.status = 0, response.headers.clear();
-    curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME, &response.seconds);
+    curl_easy_getinfo(curl.get(), CURLINFO_TOTAL_TIME, &response.seconds);
     response.requestHead = withoutSecrets(response.requestHead);
     response.responseHead = withoutSecrets(response.responseHead);
     return std::move(response);
 }
 
+template<typename Function> size_t S3Conn::contain(Function function) noexcept
+{
+    try {
+        return function();
+    }
+    catch(...) {
+        callbackFailed = true;
+        return 0; // ends the transfer
+    }
+}
+
 size_t S3Conn::onHeader(char* data, size_t size, size_t count, void* self)
 {
     S3Conn& c = *static_cast<S3Conn*>(self);
-    const std::string line(data, size * count);
+    return c.contain([&] {
+        c.addHeader(std::string(data, size * count));
+        return size * count;
+    });
+}
+
+void S3Conn::addHeader(const std::string& line)
+{
     if(line.starts_with("HTTP/")) { // a new response, the one before was a 100 Continue
-        sscanf(line.c_str(), "HTTP/%*s %ld", &c.response.status);
-        c.response.headers.clear();
-        c.response.responseHead.clear();
+        sscanf(line.c_str(), "HTTP/%*s %ld", &response.status);
+        response.headers.clear();
+        response.responseHead.clear();
     } else if(const size_t colon = line.find(':'); colon != line.npos)
-        c.response.headers[toLower(trim(line.substr(0, colon)))] = trim(line.substr(colon + 1));
-    if(c.cfg.verbose)
-        c.response.responseHead += line;
-    return line.size();
+        response.headers[toLower(trim(line.substr(0, colon)))] = trim(line.substr(colon + 1));
+    if(cfg.verbose)
+        response.responseHead += line;
 }
 
 size_t S3Conn::onBody(char* data, size_t size, size_t count, void* self)
 {
     S3Conn& c = *static_cast<S3Conn*>(self);
-    const S3Request& req = *c.request;
-    S3Response& r = c.response;
-    const size_t n = size * count;
+    return c.contain([&] { return c.addBody(data, size * count) ? size * count : 0; });
+}
+
+bool S3Conn::addBody(const char* data, size_t size)
+{
+    S3Response& r = response;
     const bool success = r.status / 100 == 2; // the body of an error is a message
-    const auto* download = success ? std::get_if<HttpDownload>(&req.payload) : nullptr;
-    if(success && std::holds_alternative<RdmaTransfer>(req.payload) && n + r.body.size() > req.maxBody)
+    if(success && std::holds_alternative<RdmaTransfer>(request->payload) && size + r.body.size() > request->maxBody) {
         r.curlError = "the server sent the object over HTTP instead of RDMA";
-    else if(download && n > download->size - r.downloaded)
+        return false;
+    }
+    const auto* download = success ? std::get_if<HttpDownload>(&request->payload) : nullptr;
+    if(!download) {
+        r.body.append(data, std::min(size, request->maxBody - r.body.size()));
+        return true;
+    }
+    if(size > download->size - r.downloaded) {
         r.curlError = strf("the server sent more than the expected %zu bytes", download->size);
-    else if(download) {
-        memcpy(static_cast<char*>(download->data) + r.downloaded, data, n);
-        r.downloaded += n;
-    } else
-        r.body.append(data, std::min(n, req.maxBody - r.body.size()));
-    return r.curlError.empty() ? n : 0; // anything but n ends the transfer
+        return false;
+    }
+    memcpy(static_cast<char*>(download->data) + r.downloaded, data, size);
+    r.downloaded += size;
+    return true;
 }
 
 int S3Conn::onProgress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
@@ -444,13 +492,17 @@ int S3Conn::onProgress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_
         c.cancelSeen = now();
     if(!c.cancelled() || now() - c.cancelSeen < 3)
         return 0;
-    c.response.curlError = "cancelled";
+    c.response.curlError = "cancelled"; // short enough to need no memory
     return 1;
 }
 
 int S3Conn::onDebug(CURL*, curl_infotype type, char* data, size_t size, void* self)
 {
+    S3Conn& c = *static_cast<S3Conn*>(self);
     if(type == CURLINFO_HEADER_OUT)
-        static_cast<S3Conn*>(self)->response.requestHead.append(data, size);
+        c.contain([&] {
+            c.response.requestHead.append(data, size);
+            return size;
+        });
     return 0;
 }
