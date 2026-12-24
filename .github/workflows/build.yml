@@ -16,8 +16,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y g++ cmake libcurl4-openssl-dev libssl-dev libibverbs-dev python3-botocore
       - run: cmake -S . -B build && cmake --build build -j"$(nproc)"
-      - run: build/unit_tests
-      - run: python3 tests/signing.py build/verbs3
+      # --no-tests: an empty list of tests is a failure. A skipped test is one too, see tests/cli/run.py.
+      - run: ctest --test-dir build --no-tests=error --output-on-failure -j"$(nproc)"
+      # They need a NIC and a bucket, so they are only compiled here.
+      - run: cmake --build build -j"$(nproc)" --target faults_test revoked_test soak_test
+      - run: shellcheck -S warning tests/*.sh packaging/*.sh scripts/*.sh
 
   archive:
     runs-on: ubuntu-24.04

@@ -59,16 +59,23 @@ add_library(test_support STATIC tests/support/fake_nic.cpp tests/support/fake_st
 target_compile_options(test_support PRIVATE -Wall -Wextra)
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
-foreach(t arrival engine hardware_model range util xml)
-  add_executable(${t}_test tests/${t}_test.cpp)
-  target_compile_options(${t}_test PRIVATE -Wall -Wextra)
-  target_link_libraries(${t}_test PRIVATE hardware_tests test_support)
-  add_test(NAME ${t} COMMAND ${t}_test)
+file(GLOB TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cpp) # so that no test can be forgotten here
+foreach(source ${TESTS})
+  get_filename_component(t ${source} NAME_WE)
+  add_executable(${t} ${source})
+  target_compile_options(${t} PRIVATE -Wall -Wextra)
+  target_link_libraries(${t} PRIVATE hardware_tests test_support)
+  add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
 # The real program against a fake store. One test for each file, so that they can run at the same time.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-foreach(t download multipart)
-  add_test(NAME cli_${t} COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/cli/run.py test_${t})
-  set_tests_properties(cli_${t} PROPERTIES ENVIRONMENT "VERBS3=$<TARGET_FILE:verbs3>;PYTHONDONTWRITEBYTECODE=1")
-endforeach()
+if(NOT STATIC_DEPS) # the container that builds the release has no Python
+  set(Python3_FIND_UNVERSIONED_NAMES FIRST) # the python3 for which the system installs botocore
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  file(GLOB CLI_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/cli/test_*.py)
+  foreach(source ${CLI_TESTS})
+    get_filename_component(t ${source} NAME_WE)
+    add_test(NAME cli_${t} COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/cli/run.py ${t})
+    set_tests_properties(cli_${t} PROPERTIES ENVIRONMENT "VERBS3=$<TARGET_FILE:verbs3>;PYTHONDONTWRITEBYTECODE=1")
+  endforeach()
+endif()

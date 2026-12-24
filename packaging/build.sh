@@ -18,7 +18,7 @@ $DOCKER run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" $IMAGE bash -c '
     source /opt/rh/gcc-toolset-14/enable
     cmake -S /src -B /build -DSTATIC_DEPS=/opt/static
     cmake --build /build -j"$(nproc)"
-    /build/unit_tests
+    ctest --test-dir /build --no-tests=error --output-on-failure
     mkdir -p "/tmp/$1"
     objcopy --only-keep-debug /build/verbs3 "/tmp/$1.debug"
     strip -o "/tmp/$1/verbs3" /build/verbs3

@@ -1,0 +1,351 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+"""W07: the test scripts report success only if every check ran and passed.
+
+Stand-ins replace the program, the aws command and docker. Nothing here says
+anything about a real store or a real archive.
+"""
+
+import io
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from fake_s3 import FakeS3, Reply, wait_until
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Copies between files and $STORE/<bucket>/<key>
+FAKE_VERBS3 = """#!/bin/bash
+echo "verbs3 $*" >> "$CALLS"
+name() { case $1 in s3://*) echo "$STORE/${1#s3://}" ;; *) echo "$1" ;; esac; }
+[ "$1" = cp ] || exit 1
+to=$(name "$3"); mkdir -p "$(dirname "$to")"
+cp "$(name "$2")" "$to" 2> /dev/null || { echo "verbs3: failed"; exit 1; }
+"""
+
+FAKE_AWS = """#!/bin/bash
+echo "aws $*" >> "$CALLS"
+shift 2 # --endpoint-url <URL>
+case "$1 $2" in
+  "s3api get-bucket-versioning") echo "${VERSIONING:-None}" ;;
+  "s3api list-objects-v2") find "$STORE/$4/$6" -type f 2> /dev/null | wc -l ;;
+  "s3api list-multipart-uploads") echo 0 ;;
+  "s3 rm") rm -rf "$STORE/${5#s3://}" ;;
+  *) exit 99 ;;
+esac
+"""
+
+
+class ScriptTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.bin = self.directory / "bin"
+        self.bin.mkdir()
+        self.calls = self.directory / "calls"
+        self.calls.touch()
+        self.env = {"PATH": f"{self.bin}:{os.defpath}", "HOME": str(self.directory), "CALLS": str(self.calls)}
+
+    def stub(self, name, text):
+        path = self.bin / name
+        path.write_text(text if text.startswith("#!") else "#!/bin/bash\n" + text + "\n")
+        path.chmod(0o755)
+
+    def run_script(self, script, *args):
+        done = subprocess.run(["bash", ROOT / script, *map(str, args)], env=self.env, timeout=60,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.output = done.stdout
+        return done.returncode
+
+    def assert_failed(self, code, expected_code, reason):
+        self.assertEqual(code, expected_code, self.output)
+        self.assertRegex(self.output, reason)
+        self.assertNotRegex(self.output, "(?m)^(ALL )?PASSED")
+
+
+class StoreScript(ScriptTest):
+    PARENT = "s3://bucket/parent"
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.directory / "store"
+        self.parent = self.store / "bucket/parent"
+        self.parent.mkdir(parents=True)
+        (self.parent / "sentinel").write_text("someone else's")
+        self.env.update(STORE=str(self.store), AWS_ENDPOINT_URL="http://127.0.0.1:1",
+                        AWS_ENDPOINT_URL_S3="http://127.0.0.1:2")
+        self.stub("verbs3", FAKE_VERBS3)
+        self.stub("aws", FAKE_AWS)
+        for tool in ("ip", "getent"):  # not on every machine, and not used by these groups
+            self.stub(tool, "exit 99")
+
+    def store_sh(self, *groups, parent=PARENT, scratch=None):
+        return self.run_script("tests/store.sh", self.bin / "verbs3", parent, scratch or self.directory, *groups)
+
+    def assert_nothing_was_written(self):
+        calls = self.calls.read_text()
+        self.assertNotIn("verbs3 cp", calls)
+        self.assertNotIn(" rm ", calls)
+
+    def assert_only_the_sentinel_is_left(self):
+        self.assertEqual([p.name for p in self.parent.iterdir()], ["sentinel"])
+
+    def test_complete_run(self):
+        self.assertEqual(self.store_sh("sizes"), 0, self.output)
+        self.assertRegex(self.output, "(?m)^PASSED: sizes$")
+        self.assertEqual(self.output.count("  ok    "), 29)
+        self.assert_only_the_sentinel_is_left()
+        prefixes = {word.split("/")[4] for word in self.calls.read_text().split() if word.startswith(self.PARENT)}
+        self.assertEqual(len(prefixes), 1, prefixes)
+        self.assertRegex(prefixes.pop(), "^run-[0-9]+-[0-9]+-[0-9a-f]{8}$")
+        self.assertEqual(list(self.directory.glob("verbs3-store-*")), [])
+
+    def test_bad_arguments(self):
+        for groups, options, reason in (
+                ([], {}, "usage"), (["sycn"], {}, "no group 'sycn'"), (["sizes", "Sync"], {}, "no group 'Sync'"),
+                ([""], {}, "no group ''"), (["sizes sync"], {}, "no group"),
+                (["sizes"], {"parent": "s3://bucket"}, "not a prefix"),
+                (["sizes"], {"parent": "s3://bucket/"}, "not a prefix"),
+                (["sizes"], {"parent": "/bucket/parent"}, "not a prefix"),
+                (["sizes"], {"scratch": self.directory / "missing"}, "can't create a directory")):
+            with self.subTest(groups=groups, **options):
+                self.assert_failed(self.store_sh(*groups, **options), 2, reason)
+                self.assert_nothing_was_written()
+
+    def test_missing_program_or_endpoint(self):
+        (self.bin / "verbs3").chmod(0o644)
+        self.assert_failed(self.store_sh("sizes"), 2, "not a program")
+        self.stub("verbs3", FAKE_VERBS3)
+        del self.env["AWS_ENDPOINT_URL"]
+        self.assert_failed(self.store_sh("sizes"), 2, "AWS_ENDPOINT_URL")
+        self.assert_nothing_was_written()
+
+    def test_missing_tool(self):
+        for tool in ("bash", "dirname", "openssl", "python3", "sha256sum", "diff", "find", "split"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.env["PATH"] = str(self.bin)
+        (self.bin / "aws").unlink()
+        self.assert_failed(self.store_sh("sizes"), 2, "'aws' is missing")
+
+    def test_bucket_that_keeps_old_versions(self):
+        for status in ("Enabled", "Suspended"):
+            with self.subTest(status=status):
+                self.env["VERSIONING"] = status
+                self.assert_failed(self.store_sh("sizes"), 2, f"versioning of the bucket is {status}")
+                self.assert_nothing_was_written()
+
+    def test_store_that_cannot_be_listed(self):
+        self.stub("aws", "exit 255")
+        self.assert_failed(self.store_sh("sizes"), 2, "can't list")
+        self.assert_nothing_was_written()
+
+    def test_wrong_data(self):
+        self.stub("verbs3", FAKE_VERBS3 + '[ ! -s "$to" ] || printf x | dd of="$to" conv=notrunc 2> /dev/null\n')
+        self.assert_failed(self.store_sh("sizes"), 1, "(?m)^FAILED: sizes$")
+        self.assertIn("FAIL  4096 bytes, up RDMA, down TCP", self.output)
+        self.assert_only_the_sentinel_is_left()
+
+    def test_crash_is_not_an_expected_failure(self):
+        self.stub("verbs3", "echo 'verbs3: no such object'; kill -SEGV $$")
+        self.assert_failed(self.store_sh("errors"), 1, "missing object: exit code 139 instead of 1")
+
+    def test_group_without_a_passed_check(self):
+        self.stub("verbs3", "exit 0")  # so nothing that must fail does
+        self.assert_failed(self.store_sh("errors"), 1, "no check passed in the group errors")
+
+    def test_bad_fixture_size(self):
+        self.stub("openssl", "echo short")
+        self.assert_failed(self.store_sh("sizes"), 2, "could not create a test file")
+        self.assertRegex(self.output, "(?m)^FAILED: sizes$")
+
+    def test_failed_cleanup(self):
+        for broken in (FAKE_AWS.replace('rm -rf "$STORE/${5#s3://}"', "exit 1"),
+                       FAKE_AWS.replace('rm -rf "$STORE/${5#s3://}"', "true"),
+                       FAKE_AWS.replace("echo 0", "echo 1")):
+            with self.subTest():
+                self.stub("aws", broken)
+                self.assert_failed(self.store_sh("sizes"), 1, f"may be left below {self.PARENT}/run-")
+                self.assertNotIn("FAIL  4096", self.output)
+
+
+# Runs the script for the container on this machine, with other paths
+FAKE_DOCKER = """#!/bin/bash
+[ "$1 $2 $3 $6 $7" = "run --rm -v bash -c" ] || exit 99
+files=${4%:/v:ro} IMAGE=$5 script=$8
+export IMAGE WORK=$files/work-${IMAGE//[:\\/]/-}
+mkdir "$WORK"
+script=${script//\\/tmp\\//$WORK/} # first, because both directories can be below /tmp
+script=${script//\\/v\\//$files/}
+script=${script//\\/etc\\/dnf\\//$WORK/}
+exec bash -c "$script" "${@:9}"
+"""
+
+VERBS3_IN_CONTAINER = """#!/bin/bash
+[ "$1" = --version ] && { echo "verbs3 0.0.0"; exit 0; }
+if [ -e "$WORK/installed" ]; then
+    echo "verbs3: lo with the address 127.0.0.1 is not an RDMA NIC with a RoCE v2 address"
+else
+    echo "verbs3: the RDMA libraries are not installed (...)."
+fi
+exit 1
+"""
+
+
+class VerifyScript(ScriptTest):
+    IMAGES = 4
+
+    def setUp(self):
+        super().setUp()
+        self.env["DOCKER"] = str(self.bin / "docker")
+        self.stub("docker", FAKE_DOCKER)
+        self.stub("dnf", 'touch "$WORK/installed"')
+        self.stub("apt-get", '[ "$1" = update ] || touch "$WORK/installed"')
+        self.stub("ldconfig", 'echo libibverbs.so.1; echo libmlx5.so.1')
+        self.stub("strings", "echo hello")
+        self.elf()
+
+    def elf(self, needed="libc.so.6", glibc="GLIBC_2.28"):
+        self.stub("readelf", f"""case $1 in
+            -d) printf ' (NEEDED) Shared library: [%s]\\n' {needed} ;;
+            --version-info) echo "Name: {glibc} Flags: none" ;;
+        esac""")
+
+    def archive(self, binary=VERBS3_IN_CONTAINER, leave_out=""):
+        path = self.directory / "verbs3-0.0.0.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for name in ("verbs3", "README.md", "LICENSE", "THIRD_PARTY_NOTICES"):
+                if name == leave_out:
+                    continue
+                entry = tarfile.TarInfo("verbs3-0.0.0/" + name)
+                data = binary.encode() if name == "verbs3" else b"text"
+                entry.size, entry.mode = len(data), 0o755
+                archive.addfile(entry, io.BytesIO(data))
+        return path
+
+    def verify_sh(self, *args):
+        return self.run_script("packaging/verify.sh", *(args or [self.archive()]))
+
+    def test_complete_run(self):
+        self.assertEqual(self.verify_sh(), 0, self.output)
+        self.assertRegex(self.output, "(?m)^ALL PASSED$")
+        self.assertEqual(self.output.count(": starts, says what to install"), self.IMAGES)
+
+    def test_bad_arguments_and_missing_tools(self):
+        self.assert_failed(self.verify_sh("a", "b"), 2, "usage")
+        self.assert_failed(self.verify_sh(self.directory / "missing.tar.gz"), 2, "no such file")
+        broken = self.directory / "broken.tar.gz"
+        broken.write_bytes(b"no archive")
+        self.assert_failed(self.verify_sh(broken), 2, "can't unpack")
+        self.env["DOCKER"] = "no-such-docker"
+        self.assert_failed(self.verify_sh(), 2, "'no-such-docker' is missing")
+
+    def test_archive_without_a_file(self):
+        self.assert_failed(self.verify_sh(self.archive(leave_out="LICENSE")), 1, "FAIL  contains LICENSE")
+
+    def test_binary_with_unwanted_dependencies(self):
+        for elf, reason in (({"needed": "libc.so.6 libcurl.so.4"}, "FAIL  needs nothing but glibc"),
+                            ({"needed": ""}, "FAIL  needs nothing but glibc"),
+                            ({"glibc": "GLIBC_2.34"}, "FAIL  runs with glibc 2.28"),
+                            ({"glibc": ""}, "FAIL  runs with glibc 2.28")):
+            with self.subTest(**elf):
+                self.elf(**elf)
+                self.assert_failed(self.verify_sh(), 1, reason)
+        self.elf()
+        self.stub("strings", "echo libcufile.so")
+        self.assert_failed(self.verify_sh(), 1, "FAIL  no trace of cuObject")
+
+    def test_every_container_fails(self):
+        self.stub("docker", "echo 'verbs3 0.0.0'; echo '== every check passed'; exit 42")
+        self.assert_failed(self.verify_sh(), 1, "exit code 42")
+        self.assertEqual(self.output.count("FAIL  "), self.IMAGES)
+
+    def test_one_container_fails(self):
+        for reason, body in (("exit code 125", "echo 'no such image'; exit 125"),
+                             ("exit code 0", "echo 'verbs3 0.0.0'; exit 0")):  # stopped too early
+            with self.subTest(body=body):
+                self.stub("docker", FAKE_DOCKER.replace(
+                    "files=", f'[ "$5" != ubuntu:22.04 ] || {{ {body}; }}\nfiles=', 1))
+                self.assert_failed(self.verify_sh(), 1, reason)
+                self.assertEqual(self.output.count("FAIL  "), 1, self.output)
+                self.assertIn("FAIL  ubuntu:22.04", self.output)
+
+    def test_packages_cannot_be_installed(self):
+        self.stub("dnf", "echo 'no mirror'; exit 1")
+        self.assert_failed(self.verify_sh(), 1, "no mirror\n.*could not install the RDMA packages")
+        self.assertEqual(self.output.count("FAIL  rockylinux"), 2)
+
+    def test_installed_packages_lack_a_library(self):
+        self.stub("ldconfig", "echo libibverbs.so.1")
+        self.assert_failed(self.verify_sh(), 1, "libmlx5.so.1 is missing")
+
+    def test_program_crashes(self):
+        crash = VERBS3_IN_CONTAINER.replace("exit 1", "kill -SEGV $$")
+        self.assert_failed(self.verify_sh(self.archive(crash)), 1, "ended with 139 instead of 1")
+
+    def test_program_fails_for_another_reason(self):
+        other = VERBS3_IN_CONTAINER.replace("is not an RDMA NIC", "is wrong")
+        self.assert_failed(self.verify_sh(self.archive(other)), 1, "did not say: is not an RDMA NIC")
+
+
+class Helpers(ScriptTest):
+    """The servers that tests/store.sh starts"""
+
+    def setUp(self):
+        super().setUp()
+        self.store = FakeS3()
+        threading.Thread(target=self.store.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(self.store.server_close)
+        self.addCleanup(self.store.shutdown)
+
+    def start(self, script, *args):
+        self.log = self.directory / "log"
+        with self.log.open("w") as log:
+            process = subprocess.Popen([sys.executable, ROOT / "tests" / script, *args],
+                                       stdout=log, stderr=subprocess.STDOUT)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.assertTrue(wait_until(lambda: "listening on" in self.log.read_text()))
+        self.url = f"http://127.0.0.1:{self.log.read_text().split()[2]}/bucket/key"
+        return process
+
+    def assert_ends_cleanly(self, process):
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(5), 0, self.log.read_text())
+        self.assertNotIn("Traceback", self.log.read_text())
+
+    def test_proxy_forwards(self):
+        self.store.put("key", b"data")
+        process = self.start("flaky_proxy.py", self.store.endpoint, "127.0.0.1")
+        with urllib.request.urlopen(self.url, timeout=5) as reply:
+            self.assertEqual(reply.read(), b"data")
+        self.assert_ends_cleanly(process)
+
+    def test_proxy_closes_when_a_reply_ends_too_early(self):
+        for headers in ({}, {"Transfer-Encoding": "chunked"}):
+            with self.subTest(headers=headers):
+                self.store.hook = lambda _, h=headers: Reply(
+                    body=b"4\r\ndata", headers=h, length=None if h else 100)
+                process = self.start("flaky_proxy.py", self.store.endpoint, "127.0.0.1")
+                with self.assertRaises((urllib.error.URLError, ConnectionError)):
+                    urllib.request.urlopen(self.url, timeout=5)
+                self.assertTrue(wait_until(lambda: "middle of a message" in self.log.read_text()))
+                self.assert_ends_cleanly(process)
+
+    def test_server_that_ignores_tokens(self):
+        process = self.start("ignores_token.py", "127.0.0.1")
+        upload = urllib.request.Request(self.url, method="PUT", headers={"x-amz-rdma-token": "token"}, data=b"")
+        with urllib.request.urlopen(upload, timeout=5) as reply:
+            self.assertEqual((reply.status, bool(reply.headers["ETag"])), (200, True))
+        self.assertIn("PUT /bucket/key with a token, 0 bytes\n", self.log.read_text())
+        self.assert_ends_cleanly(process)

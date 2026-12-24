@@ -241,14 +241,14 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 ```bash
 scripts/setup.sh                                # lists missing packages; --install installs them
 cmake -S . -B build && cmake --build build -j
-build/unit_tests
+ctest --test-dir build --output-on-failure -j8  # needs python3 with botocore, but no NIC and no bucket
 packaging/build.sh                              # the release archive, in a container
 ```
 
 Tests against a real bucket and NIC, with more detail at the top of each file:
 
 ```bash
-tests/store.sh build/verbs3 s3://mybucket/test /scratch/dir sizes big sync interrupt errors retries tls bench
+tests/store.sh build/verbs3 s3://mybucket/test /scratch/dir sizes big sync interrupt errors retries notoken tls bench
 cmake --build build --target faults_test revoked_test soak_test
 build/faults_test s3://mybucket/test/           # makes RDMA transfers fail: is every failure noticed?
 build/revoked_test s3://mybucket/test/          # late access to the buffer of a failed request

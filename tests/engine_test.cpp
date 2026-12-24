@@ -89,6 +89,27 @@ TEST(EmptyObjectsNeedNoToken) {
   }
 }
 
+// W07.04: such a server stores the empty body and answers 200 with an ETag.
+TEST(ServerThatIgnoresTheTokenIsNoticed) {
+  FakeNic nic;
+  FakeStore store;  // without the NIC
+  std::map<std::string, std::string> objects = {{"object", "some data"}};
+  const S3Config config = store.Config();
+  Engine engine(config, SmallEngine(), &nic);
+
+  ListSource upload(Transfer::kUpload, objects);
+  EXPECT_ERROR(engine.run(upload), "it ignored the RDMA token");
+  EXPECT_EQ(store.Count("PUT"), 1u);
+  EXPECT_EQ(store.log()[0].headers.count("x-amz-rdma-token"), 1u);
+  EXPECT_EQ(store.objects().at("object"), "");
+
+  store.Put("object", "some data");
+  ListSource download(Transfer::kDownload, objects);
+  EXPECT_ERROR(engine.run(download), "it ignored the RDMA token");
+  EXPECT_EQ(store.Count("GET"), 1u);
+  EXPECT_EQ(upload.finished() + download.finished(), 0u);
+}
+
 // W02
 TEST(DownloadOfAnEmptyObjectRefusesData) {
   FakeStore store;

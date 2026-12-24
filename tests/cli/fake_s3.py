@@ -52,6 +52,7 @@ class Upload:
 @dataclasses.dataclass
 class Request:
     method: str
+    target: str  # path and query as they were sent
     key: str  # decoded; empty for the bucket itself
     query: dict
     headers: dict  # lower-case names
@@ -85,8 +86,8 @@ def error(status, code, message=""):
 class FakeS3(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), _Handler)
+    def __init__(self, address="127.0.0.1"):
+        super().__init__((address, 0), _Handler)
         self.lock = threading.RLock()  # guards everything below
         self.objects = {}  # key -> Object
         self.uploads = {}  # upload ID -> Upload
@@ -249,7 +250,7 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         bucket, _, key = unquote(url.path).lstrip("/").partition("/")
         request = Request(
-            self.command, key, dict(parse_qsl(url.query, keep_blank_values=True)),
+            self.command, self.path, key, dict(parse_qsl(url.query, keep_blank_values=True)),
             {name.lower(): value for name, value in self.headers.items()},
             self.rfile.read(int(self.headers.get("Content-Length", 0))))
         reply = self.server.answer(request) if bucket == BUCKET else error(404, "NoSuchBucket")
