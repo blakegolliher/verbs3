@@ -168,6 +168,8 @@ class ObjectSource : public Source {
     task.req.method = method_;
     task.req.bucket = owned_.bucket();
     task.req.key = owned_.Claim(std::to_string(index));
+    task.transfer =
+        method_ == "PUT" ? Transfer::kUpload : Transfer::kDownload;
     task.len = settings_.object_size;
     task.file = index;
     task.attempts = 20;  // enough to get through all the faults

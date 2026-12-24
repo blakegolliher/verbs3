@@ -113,7 +113,11 @@ class UploadSource : public FileSource {
 public:
     using FileSource::FileSource;
 
-    void describeRequest(const File&, Task& t) override { t.req.method = "PUT"; }
+    void describeRequest(const File&, Task& t) override
+    {
+        t.req.method = "PUT";
+        t.transfer = Transfer::kUpload;
+    }
     bool needsFill(const Task&) override { return true; }
 
     void fill(Task& t, char* buf, S3Conn& control) override
@@ -219,6 +223,7 @@ public:
     void describeRequest(const File& f, Task& t) override
     {
         t.req.method = "GET";
+        t.transfer = Transfer::kDownload;
         if(f.parts > 1)
             t.req.headers = {{"Range", strf("bytes=%llu-%llu", (unsigned long long)t.offset,
                 (unsigned long long)(t.offset + t.len - 1))}};

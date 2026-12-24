@@ -92,7 +92,8 @@ download. The client's CPU never touches the data.
     |<----------------------------------------------------|
 ```
 
-PutObject, UploadPart and GetObject (including ranges) use RDMA. Everything else is plain HTTP.
+PutObject, UploadPart and GetObject (including ranges) use RDMA. Everything else is plain HTTP. So is a transfer of an
+empty object, because it has no data that RDMA could move.
 
 ### The protocol
 

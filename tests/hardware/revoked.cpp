@@ -92,8 +92,7 @@ class RevokedTest {
     request.method = method;
     request.bucket = bucket_;
     request.key = key;
-    request.rdmaToken = token.c_str();
-    request.payloadLen = kSize;
+    request.payload = RdmaTransfer{token, kSize};
     return connection_.run(request);
   }
 

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "util.h"
 
+#include <charconv>
 #include <cstdarg>
 #include <cstring>
 #include <fstream>
@@ -44,6 +45,16 @@ uint64_t parseSize(const std::string& s)
     if(end == s.c_str() || v <= 0 || unit.size() > 1 || shift > 40)
         throw Error("not a size: " + s);
     return uint64_t(v * double(1ull << shift));
+}
+
+std::optional<uint64_t> parseByteCount(std::string_view s)
+{
+    uint64_t n = 0;
+    const char* const end = s.data() + s.size();
+    const auto [stop, error] = std::from_chars(s.data(), end, n); // takes no sign and no spaces
+    if(error != std::errc() || stop != end)
+        return {};
+    return n;
 }
 
 std::string toLower(std::string s)

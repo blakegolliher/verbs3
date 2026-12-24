@@ -7,7 +7,6 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#include <utility>
 
 #include "arrival.h"
 #include "ops.h"
@@ -241,24 +240,24 @@ void Engine::begin(Worker& w, Slot& s)
 
 void Engine::startRequest(Worker& w, Slot& s)
 {
-    S3Request& r = s.task.req;
-    const bool put = r.method == "PUT";
-    r.rdmaToken = nullptr;
-    r.payloadLen = s.task.len;
-    if(s.task.len && active_) {
-        if(!put)
-            s.stamp = stampBuffer(s.buf, s.task.len);
-        s.token = s.reg->token(0, s.task.len, s.conn->path().nic);
-        r.rdmaToken = s.token.c_str();
+    Payload& payload = s.task.req.payload;
+    const size_t size = s.task.len;
+    const bool upload = s.task.transfer == Transfer::kUpload;
+    if(s.task.transfer == Transfer::kNone)
+        payload = NoPayload{};
+    else if(active_ && size > 0) { // an empty object has no payload that RDMA could move
+        if(!upload)
+            s.stamp = stampBuffer(s.buf, size);
+        payload = RdmaTransfer{s.reg->token(0, size, s.conn->path().nic), size};
     }
-    else if(s.task.len && put)
-        r.body = s.buf, r.bodyLen = s.task.len;
-    else if(s.task.len)
-        r.sink = s.buf, r.sinkLen = s.task.len;
+    else if(upload)
+        payload = HttpUpload{s.buf, size};
+    else
+        payload = HttpDownload{s.buf, size};
     s.state = Slot::Net;
     inNet_++;
     s.t0 = now();
-    curl_multi_add_handle(w.multi, s.conn->start(r));
+    curl_multi_add_handle(w.multi, s.conn->start(s.task.req));
 }
 
 void Engine::requestDone(Worker& w, Slot& s, CURLcode code)
@@ -266,26 +265,18 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode code)
     curl_multi_remove_handle(w.multi, s.conn->handle());
     const S3Response r = s.conn->finish(code);
     const double seconds = now() - s.t0;
-    const std::string token = std::exchange(s.token, {});
     inNet_--;
     s.state = Slot::Done; // until the code below decides what is next
 
     const S3Request& q = s.task.req;
-    const bool rdma = !token.empty(), put = q.method == "PUT";
-    std::string problem;
-    if(rdma) {
-        problem = rdmaProblem(r, put, s.task.len);
-        const size_t missing = problem.empty() && !put ? missingBlocks(s.buf, s.task.len, s.stamp) : 0;
-        if(missing)
+    const bool rdma = std::holds_alternative<RdmaTransfer>(q.payload), upload = s.task.transfer == Transfer::kUpload;
+    std::string problem = payloadProblem(q, r);
+    if(rdma && !upload && problem.empty())
+        if(const size_t missing = missingBlocks(s.buf, s.task.len, s.stamp))
             problem = s.task.len < 8 ? "these few bytes can't be told apart from missing data" : // by chance
                 strf("the server reported success, but %zu KiB or more never arrived", missing * STAMP_DISTANCE / 1024);
-    }
-    else if(!r.ok())
-        problem = r.error();
-    else if(q.sink && r.sinkBytes != s.task.len)
-        problem = strf("got %zu bytes instead of %zu", r.sinkBytes, s.task.len);
-    if(cfg_.verbose && s.task.len)
-        logRequest(s, r, token);
+    if(cfg_.verbose && s.task.transfer != Transfer::kNone)
+        logRequest(s, r);
 
     if(problem.empty()) {
         if(s.task.len && s.t0 >= source_->start())
@@ -297,7 +288,7 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode code)
         return;
     }
     if(rdma)
-        replaceBuffer(s, put);
+        replaceBuffer(s, upload);
     const std::string what = q.method + " s3://" + q.bucket + "/" + q.key +
         (s.task.len ? strf(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "") + ": " + problem;
     if(++s.attempt >= s.task.attempts || !retryable(r, rdma))
@@ -365,7 +356,6 @@ void Engine::work(Worker& w)
     for(auto& s : w.slots)
         if(s->state == Slot::Net) {
             curl_multi_remove_handle(w.multi, s->conn->handle());
-            s->token = {};
             inNet_--;
             if(rdma_)
                 replaceBuffer(*s, false);
@@ -377,22 +367,22 @@ void Engine::work(Worker& w)
         s->state = Slot::Done;
 }
 
-void Engine::logRequest(const Slot& s, const S3Response& r, const std::string& token)
+void Engine::logRequest(const Slot& s, const S3Response& r)
 {
     const S3Request& q = s.task.req;
     std::string out = strf("%s %s part %u: HTTP %ld from %s, %s in %.2f ms", q.method.c_str(), q.key.c_str(),
         s.task.part + 1, r.status, r.serverIp.c_str(), humanBytes(s.task.len).c_str(), r.seconds * 1000);
-    if(!token.empty()) {
+    if(const auto* rdma = std::get_if<RdmaTransfer>(&q.payload)) {
         out += strf(", x-amz-rdma-reply=%s", r.header("x-amz-rdma-reply").c_str());
         if(const std::string n = r.header("x-amz-rdma-bytes-transferred"); !n.empty())
             out += ", x-amz-rdma-bytes-transferred=" + n;
         TokenInfo t;
-        if(decodeToken(token, t))
+        if(decodeToken(rdma->token, t))
             out += strf("\n    token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT 0x%x, GID %s; "
                         "server verb (inferred): RDMA %s", (unsigned long long)t.addr, (unsigned long long)t.size,
                 t.rkey, t.lid, t.dctn, t.gid.c_str(), q.method == "PUT" ? "READ" : "WRITE");
         else
-            out += "\n    token (not in the documented format): " + token;
+            out += "\n    token (not in the documented format): " + rdma->token;
     }
     if(cfg_.verbose > 1)
         out += "\n" + r.requestHead + r.responseHead + r.body;

@@ -61,8 +61,13 @@ std::optional<ObjectInfo> headObject(S3Conn& c, const std::string& bucket, const
         return {};
     if(!r.ok())
         throw Error(where(bucket, key) + ": " + r.error());
+    const std::string length = r.header("content-length");
+    const auto size = parseByteCount(length);
+    if(!size)
+        throw Error(where(bucket, key) + ": the server didn't say how long the object is, its Content-Length is " +
+            (length.empty() ? "missing" : "'" + length + "'"));
     ObjectInfo o;
-    o.size = strtoull(r.header("content-length").c_str(), nullptr, 10);
+    o.size = *size;
     o.etag = r.header("etag");
     return o;
 }
@@ -110,8 +115,12 @@ std::map<std::string, ObjectInfo> listPrefix(S3Conn& c, const std::string& bucke
             const std::string item = r.body.substr(p, end - p);
             p = end;
             std::string key = xmlUnescape(xmlValue(item, "Key"));
+            const auto size = parseByteCount(xmlValue(item, "Size"));
+            if(!size)
+                throw Error("cannot list " + where(bucket, prefix) + ": the size of " + key + " is '" +
+                    xmlValue(item, "Size") + "'");
             ObjectInfo o;
-            o.size = strtoull(xmlValue(item, "Size").c_str(), nullptr, 10);
+            o.size = *size;
             o.etag = xmlUnescape(xmlValue(item, "ETag"));
             tm t{};
             if(strptime(xmlValue(item, "LastModified").c_str(), "%Y-%m-%dT%H:%M:%S", &t))
@@ -148,8 +157,7 @@ void completeUpload(S3Conn& c, const std::string& bucket, const std::string& key
     xml += "</CompleteMultipartUpload>";
     S3Request req = request("POST", bucket, key);
     req.query = {{"uploadId", id}};
-    req.body = xml.data();
-    req.bodyLen = xml.size();
+    req.payload = HttpUpload{xml.data(), xml.size()};
     int unanswered = 0;
     const S3Response r = control(c, req, &unanswered);
     // S3 may answer 200 and put the error in the body.

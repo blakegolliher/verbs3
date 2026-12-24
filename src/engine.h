@@ -23,10 +23,13 @@
 
 extern volatile sig_atomic_t interrupted; // set by the SIGINT/SIGTERM handler
 
-// One S3 request and, for data requests, the object range that moves with it.
+enum class Transfer { kNone, kUpload, kDownload };
+
+// One S3 request and, for data requests, the object range that moves with it. The engine sets req.payload.
 struct Task {
     S3Request req;
-    size_t len = 0;      // payload bytes; 0 for requests without data
+    Transfer transfer = Transfer::kNone;
+    size_t len = 0;      // payload bytes, 0 also for an empty object
     uint64_t offset = 0; // in the object
     size_t file = 0;     // which file, for the Source's own use
     uint32_t part = 0;   // from 0
@@ -96,7 +99,6 @@ private:
         char* buf = nullptr;
         std::unique_ptr<S3Conn> conn;
         std::unique_ptr<RdmaBuffer> reg; // null in a TCP-only run
-        std::string token;               // of the request in flight
         uint64_t stamp = 0;              // see arrival.h
         Task task;
         enum { Done, Fill, Net, Drain, Backoff } state = Done;
@@ -123,7 +125,7 @@ private:
     void submit(Worker& w, Slot& s, bool fill);
     void ioThread(size_t index);
     void fail(const std::string& message);
-    void logRequest(const Slot& s, const S3Response& r, const std::string& token);
+    void logRequest(const Slot& s, const S3Response& r);
 
     const S3Config& s3_;
     EngineConfig cfg_;

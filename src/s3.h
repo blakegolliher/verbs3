@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "util.h"
@@ -43,18 +44,29 @@ struct S3Config {
 // The arguments are the command-line flags, empty if not given. Throws Error.
 S3Config loadS3Config(const std::string& endpoint, const std::string& profile, const std::string& region);
 
+// What moves with a request besides its headers. The memory must stay valid until the request is finished.
+struct NoPayload {};
+struct HttpUpload {
+    const void* data;
+    size_t size;
+};
+struct HttpDownload { // the body of a 2xx response must have exactly this size, which may be 0
+    void* data;
+    size_t size;
+};
+struct RdmaTransfer { // the server moves the payload itself, and the HTTP bodies are empty
+    std::string token;
+    size_t size;
+};
+using Payload = std::variant<NoPayload, HttpUpload, HttpDownload, RdmaTransfer>;
+
 struct S3Request {
     std::string method; // GET, PUT, POST, HEAD or DELETE
     std::string bucket;
-    std::string key;                 // raw bytes, like the query; may be empty
+    std::string key; // raw bytes, like the query; may be empty
     StringPairs query, headers;
-    const char* rdmaToken = nullptr; // set: the payload moves by RDMA, and the HTTP body is empty
-    uint64_t payloadLen = 0;         // only for the time limit
-    const void* body = nullptr;      // only for PUT and POST
-    size_t bodyLen = 0;
-    void* sink = nullptr;            // where the body of a 2xx response goes
-    size_t sinkLen = 0;
-    size_t maxBody = 64 * 1024;      // how much is kept of a body that doesn't go to the sink
+    Payload payload;
+    size_t maxBody = 64 * 1024; // how much is kept of a body that isn't the payload
 };
 
 struct S3Response {
@@ -62,8 +74,8 @@ struct S3Response {
     std::string curlError;
     long status = 0;   // 0: no response
     StringMap headers; // lower-case names
-    std::string body;
-    uint64_t sinkBytes = 0;
+    std::string body;       // unless it was the payload
+    size_t downloaded = 0;  // bytes of the payload that came over HTTP
     double seconds = 0;
     std::string serverIp;
     std::string requestHead, responseHead; // only if verbose, without secrets
@@ -117,5 +129,7 @@ private:
 
 std::string uriEncode(const std::string& s, bool keepSlash);
 std::string xmlValue(const std::string& xml, const std::string& tag); // entities stay as they are
-// Empty if the server confirmed that all bytes moved by RDMA, otherwise the reason, for the user
+// Empty if the request succeeded and all of its payload moved, otherwise the reason, for the user
+std::string payloadProblem(const S3Request& q, const S3Response& r);
+// The same for a payload of `size` bytes that had to move by RDMA
 std::string rdmaProblem(const S3Response& r, bool put, uint64_t size);

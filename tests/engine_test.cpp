@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// The engine against a fake store and a fake NIC.
+#include "engine.h"
+
+#include <cstring>
+#include <vector>
+
+#include "support/fake_nic.h"
+#include "support/fake_store.h"
+#include "support/testing.h"
+
+namespace verbs3 {
+namespace {
+
+// Uploads or downloads the given objects, one request for each.
+class ListSource : public Source {
+ public:
+  ListSource(Transfer transfer, std::map<std::string, std::string>& objects)
+      : transfer_(transfer), objects_(objects) {
+    for (const auto& [key, data] : objects) {
+      keys_.push_back(key);
+    }
+  }
+
+  bool next(size_t, Task& task, char* buffer) override {
+    const size_t i = next_++;
+    if (i >= keys_.size()) {
+      return false;
+    }
+    const std::string& data = objects_.at(keys_[i]);
+    task.req.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.req.bucket = "bucket";
+    task.req.key = keys_[i];
+    task.transfer = transfer_;
+    task.len = data.size();
+    if (transfer_ == Transfer::kUpload) {
+      std::memcpy(buffer, data.data(), data.size());
+    }
+    return true;
+  }
+
+  bool finish(Task& task, const S3Response&, char* buffer) override {
+    if (transfer_ == Transfer::kDownload) {
+      EXPECT(std::string(buffer, task.len) == objects_.at(task.req.key));
+    }
+    ++finished_;
+    return false;
+  }
+
+  size_t finished() const { return finished_; }
+
+ private:
+  const Transfer transfer_;
+  const std::map<std::string, std::string>& objects_;
+  std::vector<std::string> keys_;
+  std::atomic<size_t> next_{0};
+  std::atomic<size_t> finished_{0};
+};
+
+EngineConfig SmallEngine() {
+  EngineConfig config;
+  config.threads = 1;
+  config.concurrency = 2;
+  config.partSize = 1 << 20;
+  return config;
+}
+
+// W02: there is no payload that RDMA could move, and a token for 0 bytes would
+// be meaningless.
+TEST(EmptyObjectsNeedNoToken) {
+  FakeNic nic;
+  FakeStore store(&nic);
+  std::map<std::string, std::string> objects = {{"empty", ""},
+                                                {"full", "some data here"}};
+  const S3Config config = store.Config();
+  Engine engine(config, SmallEngine(), &nic);
+  for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
+    ListSource source(transfer, objects);
+    engine.run(source);
+    EXPECT_EQ(source.finished(), 2u);
+  }
+  EXPECT(store.objects() == objects);
+  EXPECT_EQ(store.log().size(), 4u);
+  for (const StoreRequest& request : store.log()) {
+    EXPECT_EQ(request.headers.count("x-amz-rdma-token"),
+              request.key == "full" ? 1u : 0u);
+  }
+}
+
+// W02
+TEST(DownloadOfAnEmptyObjectRefusesData) {
+  FakeStore store;
+  store.Put("object", "data");
+  std::map<std::string, std::string> expected = {{"object", ""}};
+  const S3Config config = store.Config();
+  Engine engine(config, SmallEngine(), nullptr);
+  ListSource source(Transfer::kDownload, expected);
+  EXPECT_ERROR(engine.run(source), "more than the expected 0 bytes");
+  EXPECT_EQ(source.finished(), 0u);
+}
+
+}  // namespace
+}  // namespace verbs3

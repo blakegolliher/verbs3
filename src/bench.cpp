@@ -79,6 +79,7 @@ public:
         t.req.method = put_ ? "PUT" : "GET";
         t.req.bucket = url_.bucket;
         t.req.key = key(i);
+        t.transfer = put_ ? Transfer::kUpload : Transfer::kDownload;
         t.len = size_;
         t.file = i;
         // Both ends of every object carry its number. That is enough to notice a GET that

@@ -44,7 +44,7 @@ struct Check {
         return r;
     }
 
-    void showToken(const char* token, bool put)
+    void showToken(const std::string& token, bool put)
     {
         TokenInfo t;
         if(!opt.verbose)
@@ -53,7 +53,7 @@ struct Check {
             printf("        token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT number 0x%x, GID %s\n",
                 (unsigned long long)t.addr, (unsigned long long)t.size, t.rkey, t.lid, t.dctn, t.gid.c_str());
         else
-            printf("        token (not in the documented format): %s\n", token);
+            printf("        token (not in the documented format): %s\n", token.c_str());
         printf("        the server is expected to issue RDMA %s (inferred from the protocol)\n",
             put ? "READ, pulling from our buffer" : "WRITE, pushing into our buffer");
     }
@@ -118,12 +118,12 @@ int checkPath(const Options& opt, const Session& session, size_t path, const S3U
     {
         const Counters before = readCounters(c.nics);
         const std::string token = srcReg->token(0, SIZE, nic);
-        c.showToken(token.c_str(), true);
+        c.showToken(token, true);
         S3Request put = base;
         put.method = "PUT";
-        put.rdmaToken = token.c_str();
+        put.payload = RdmaTransfer{token, SIZE};
         const S3Response r = c.run(put);
-        const std::string problem = rdmaProblem(r, true, SIZE);
+        const std::string problem = payloadProblem(put, r);
         stored = r.ok();
         putOk = problem.empty();
         c.result(problem.empty(), "PUT 1 MiB over RDMA", problem.empty() ? "" : problem);
@@ -146,12 +146,12 @@ int checkPath(const Options& opt, const Session& session, size_t path, const S3U
         memset(dst.get(), PATTERN, SIZE);
         const Counters before = readCounters(c.nics);
         const std::string token = dstReg->token(0, SIZE, nic);
-        c.showToken(token.c_str(), false);
+        c.showToken(token, false);
         S3Request get = base;
         get.method = "GET";
-        get.rdmaToken = token.c_str();
+        get.payload = RdmaTransfer{token, SIZE};
         const S3Response r = c.run(get);
-        const std::string problem = rdmaProblem(r, false, SIZE);
+        const std::string problem = payloadProblem(get, r);
         c.result(problem.empty(), "GET 1 MiB over RDMA", problem);
         if(problem.empty()) {
             c.counters("NIC counters for the GET", false, before);
@@ -166,11 +166,11 @@ int checkPath(const Options& opt, const Session& session, size_t path, const S3U
         memset(tcp.get(), PATTERN, SIZE);
         S3Request get = base;
         get.method = "GET";
-        get.sink = tcp.get();
-        get.sinkLen = SIZE;
+        get.payload = HttpDownload{tcp.get(), SIZE};
         const S3Response r = c.run(get);
-        std::string diff = !r.ok() ? r.error() :
-            r.sinkBytes != SIZE ? strf("got only %zu bytes", r.sinkBytes) : compare(tcp.get(), src.get());
+        std::string diff = payloadProblem(get, r);
+        if(diff.empty())
+            diff = compare(tcp.get(), src.get());
         c.result(diff.empty(), "Plain HTTP download matches", diff.empty() ? "all bytes identical" : diff);
 
         S3Request del = base;

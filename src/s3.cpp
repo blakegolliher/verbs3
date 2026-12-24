@@ -258,6 +258,17 @@ std::string rdmaProblem(const S3Response& r, bool put, uint64_t size)
     return "";
 }
 
+std::string payloadProblem(const S3Request& q, const S3Response& r)
+{
+    if(const auto* rdma = std::get_if<RdmaTransfer>(&q.payload))
+        return rdmaProblem(r, q.method == "PUT", rdma->size);
+    if(!r.ok())
+        return r.error();
+    if(const auto* http = std::get_if<HttpDownload>(&q.payload); http && r.downloaded != http->size)
+        return strf("got %zu bytes instead of %zu", r.downloaded, http->size);
+    return "";
+}
+
 // Nobody may be able to replay or forge a request from a log
 static std::string withoutSecrets(const std::string& head)
 {
@@ -305,6 +316,17 @@ S3Conn::S3Conn(const S3Config& cfg, size_t index)
     }
 }
 
+static size_t payloadSize(const Payload& payload)
+{
+    if(const auto* p = std::get_if<HttpUpload>(&payload))
+        return p->size;
+    if(const auto* p = std::get_if<HttpDownload>(&payload))
+        return p->size;
+    if(const auto* p = std::get_if<RdmaTransfer>(&payload))
+        return p->size;
+    return 0;
+}
+
 CURL* S3Conn::start(const S3Request& req)
 {
     request = &req;
@@ -313,9 +335,12 @@ CURL* S3Conn::start(const S3Request& req)
     cancelSeen = errorBuffer[0] = 0;
 
     const Endpoint& endpoint = cfg.endpoints.at(route.endpoint);
-    const bool upload = req.method == "PUT" || req.method == "POST";
-    const size_t bodyLen = upload && !req.rdmaToken ? req.bodyLen : 0;
-    const void* body = bodyLen ? req.body : ""; // null would make libcurl ask a callback for the data
+    const bool hasBody = req.method == "PUT" || req.method == "POST"; // it may be empty
+    const auto* rdma = std::get_if<RdmaTransfer>(&req.payload);
+    const auto* upload = std::get_if<HttpUpload>(&req.payload);
+    const auto* download = std::get_if<HttpDownload>(&req.payload);
+    const size_t bodyLen = upload ? upload->size : 0;
+    const void* body = bodyLen ? upload->data : ""; // null would make libcurl ask a callback for the data
     const std::string key = req.key.empty() ? "" : "/" + uriEncode(req.key, true);
     const std::string path = "/" + uriEncode(req.bucket, false) + key, query = canonicalQuery(req.query);
 
@@ -323,10 +348,10 @@ CURL* S3Conn::start(const S3Request& req)
     for(const auto& [name, value] : req.headers)
         if(const auto [it, added] = headers.emplace(toLower(name), trim(value)); !added)
             it->second += "," + trim(value);
-    if(upload)
+    if(hasBody)
         headers.emplace("content-type", "application/octet-stream");
     // Hashing a large body would make TCP look slower than it is
-    const bool hashBody = !req.rdmaToken && bodyLen <= 1 << 20;
+    const bool hashBody = !rdma && bodyLen <= 1 << 20;
     headers["x-amz-content-sha256"] = hashBody ? hex(sha256(body, bodyLen)) : "UNSIGNED-PAYLOAD";
     char date[32];
     const time_t seconds = time(nullptr);
@@ -336,8 +361,8 @@ CURL* S3Conn::start(const S3Request& req)
     headers["host"] = endpoint.authority(); // not left to libcurl, because what is signed must be what is sent
     if(!cfg.sessionToken.empty())
         headers["x-amz-security-token"] = cfg.sessionToken;
-    if(req.rdmaToken)
-        headers["x-amz-rdma-token"] = req.rdmaToken;
+    if(rdma)
+        headers["x-amz-rdma-token"] = rdma->token;
     headers["authorization"] = authorization(cfg, signingKey, req.method, path, query, headers);
 
     curl_slist* list = curl_slist_append(nullptr, "Expect:"); // this form removes libcurl's own header
@@ -349,7 +374,7 @@ CURL* S3Conn::start(const S3Request& req)
     const std::string url = (endpoint.tls ? "https://" : "http://") + endpoint.authority() + path;
     curl_easy_setopt(curl, CURLOPT_URL, (query.empty() ? url : url + "?" + query).c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L); // also undoes the settings of the request before
-    if(upload) {
+    if(hasBody) {
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(bodyLen));
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body); // libcurl doesn't copy it
     } else if(req.method == "HEAD")
@@ -358,8 +383,9 @@ CURL* S3Conn::start(const S3Request& req)
 
     // Large buffers make TCP fast, but they are a waste for the many requests that have no body
     curl_easy_setopt(curl, CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(long(bodyLen), 64L << 10, 2L << 20));
-    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, std::clamp(long(req.sinkLen), 16L << 10, long(CURL_MAX_READ_SIZE)));
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, long(60000 + req.payloadLen / 10000)); // 10 MB/s
+    const long receiveSize = download ? long(download->size) : 0;
+    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, std::clamp(receiveSize, 16L << 10, long(CURL_MAX_READ_SIZE)));
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, long(60000 + payloadSize(req.payload) / 10000)); // 10 MB/s
     return curl;
 }
 
@@ -397,14 +423,15 @@ size_t S3Conn::onBody(char* data, size_t size, size_t count, void* self)
     const S3Request& req = *c.request;
     S3Response& r = c.response;
     const size_t n = size * count;
-    const bool success = r.status / 100 == 2;
-    if(success && req.rdmaToken && n + r.body.size() + r.sinkBytes > req.maxBody)
+    const bool success = r.status / 100 == 2; // the body of an error is a message
+    const auto* download = success ? std::get_if<HttpDownload>(&req.payload) : nullptr;
+    if(success && std::holds_alternative<RdmaTransfer>(req.payload) && n + r.body.size() > req.maxBody)
         r.curlError = "the server sent the object over HTTP instead of RDMA";
-    else if(success && req.sink && n > req.sinkLen - r.sinkBytes)
-        r.curlError = strf("the server sent more than the expected %zu bytes", req.sinkLen);
-    else if(success && req.sink) {
-        memcpy(static_cast<char*>(req.sink) + r.sinkBytes, data, n);
-        r.sinkBytes += n;
+    else if(download && n > download->size - r.downloaded)
+        r.curlError = strf("the server sent more than the expected %zu bytes", download->size);
+    else if(download) {
+        memcpy(static_cast<char*>(download->data) + r.downloaded, data, n);
+        r.downloaded += n;
     } else
         r.body.append(data, std::min(n, req.maxBody - r.body.size()));
     return r.curlError.empty() ? n : 0; // anything but n ends the transfer

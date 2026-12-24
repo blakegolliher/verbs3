@@ -55,9 +55,11 @@ class SoakSource : public Source {
       object.size = 1 + random() % limit;
       object.version = next_version_++;
       task.req.method = "PUT";
+      task.transfer = Transfer::kUpload;
       task.len = object.size;
     } else {
       task.req.method = "GET";
+      task.transfer = Transfer::kDownload;
       task.offset = random() % 2 == 0 ? 0 : random() % object.size;
       task.len = 1 + random() % (object.size - task.offset);
       task.req.headers = {
