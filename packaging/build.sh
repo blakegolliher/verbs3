@@ -20,7 +20,6 @@ $DOCKER run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" $IMAGE bash -c '
     cmake --build /build -j"$(nproc)"
     ctest --test-dir /build --no-tests=error --output-on-failure
     mkdir -p "/tmp/$1"
-    objcopy --only-keep-debug /build/verbs3 "/tmp/$1.debug"
     strip -o "/tmp/$1/verbs3" /build/verbs3
     cp /src/README.md /src/LICENSE /src/THIRD_PARTY_NOTICES "/tmp/$1/"
     tar -C /tmp --owner=0 --group=0 --numeric-owner -czf "/dist/$1.tar.gz" "$1"
