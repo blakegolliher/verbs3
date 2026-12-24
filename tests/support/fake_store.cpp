@@ -177,6 +177,11 @@ void FakeStore::set_faults(std::function<Fault(const StoreRequest&)> plan) {
   plan_ = std::move(plan);
 }
 
+void FakeStore::set_versioning(const std::string& status) {
+  const std::lock_guard lock(mutex_);
+  versioning_ = status;
+}
+
 std::map<std::string, std::string> FakeStore::objects() const {
   const std::lock_guard lock(mutex_);
   return objects_;
@@ -281,6 +286,14 @@ StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
   const std::lock_guard lock(mutex_);
   if (request.method == "GET" && request.Has("list-type")) {
     return List(request);
+  }
+  if (request.method == "GET" && request.Has("versioning")) {
+    reply.body = "<VersioningConfiguration>";
+    if (!versioning_.empty()) {
+      reply.body += "<Status>" + versioning_ + "</Status>";
+    }
+    reply.body += "</VersioningConfiguration>";
+    return reply;
   }
   if (request.method == "POST" && request.Has("uploads")) {
     const std::string id = "upload-" + std::to_string(next_upload_++);

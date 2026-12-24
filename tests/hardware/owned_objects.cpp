@@ -4,6 +4,7 @@
 
 #include <cstdio>
 
+#include "scratch.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -39,9 +40,14 @@ std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
 
 }  // namespace
 
-OwnedObjects::OwnedObjects(const S3Url& parent, const std::string& test)
-    : bucket_(parent.bucket),
-      prefix_(parent.key + test + "-" + RandomId() + "/") {}
+OwnedObjects::OwnedObjects(const S3Config& config, const S3Url& parent,
+                           const std::string& test)
+    : config_(config),
+      bucket_(parent.bucket),
+      prefix_(parent.key + test + "-" + RandomId() + "/") {
+  S3Conn connection(config_, 0);
+  requireUnversionedBucket(connection, bucket_);
+}
 
 std::string OwnedObjects::Claim(const std::string& name) {
   const std::string key = prefix_ + name;
@@ -55,12 +61,12 @@ size_t OwnedObjects::size() const {
   return keys_.size();
 }
 
-bool OwnedObjects::DeleteAll(const S3Config& config) {
+bool OwnedObjects::DeleteAll() {
   const std::lock_guard lock(mutex_);
   if (keys_.empty()) {
     return true;
   }
-  S3Conn connection(config, 0);
+  S3Conn connection(config_, 0);
   size_t left = 0;
   for (const std::string& key : keys_) {
     const std::string problem = DeleteAndConfirm(connection, bucket_, key);
@@ -71,8 +77,9 @@ bool OwnedObjects::DeleteAll(const S3Config& config) {
     }
   }
   if (left > 0) {
-    std::printf("  %zu of this run's %zu objects may be left below s3://%s/%s\n",
-                left, keys_.size(), bucket_.c_str(), prefix_.c_str());
+    std::printf(
+        "  %zu of this run's %zu objects may be left below s3://%s/%s\n", left,
+        keys_.size(), bucket_.c_str(), prefix_.c_str());
   }
   return left == 0;
 }

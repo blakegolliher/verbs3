@@ -45,6 +45,15 @@ ListingPage parseListingPage(const XmlElement& root); // throws Error if anythin
 void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix,
     const std::function<void(const ListedObject&)>& visit);
 
+struct VersioningStatus {
+    bool known = false;
+    std::string text; // "", "Enabled" or "Suspended", or why it isn't known
+};
+VersioningStatus versioningStatus(S3Conn& c, const std::string& bucket);
+
+// Without a version, deletes the current object. Returns what went wrong, or an empty string.
+std::string deleteObject(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& version = "");
+
 std::string createUpload(S3Conn& c, const std::string& bucket, const std::string& key);
 // Returns only if the server confirmed that the object is complete. Throws OutcomeUnknown if nobody can tell, and any
 // other Error if it certainly is not.

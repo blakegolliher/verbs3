@@ -15,8 +15,11 @@ namespace verbs3 {
 
 class OwnedObjects {
  public:
-  // Objects go to <parent><test>-<random number>/
-  OwnedObjects(const S3Url& parent, const std::string& test);
+  // Objects go to <parent><test>-<random number>/. Throws Error if the bucket
+  // keeps old versions of its objects: deleting them would only hide them.
+  // `config` has to outlive this object.
+  OwnedObjects(const S3Config& config, const S3Url& parent,
+               const std::string& test);
 
   // Records `name` as this run's own and returns its key. Call it before the
   // write is sent: a write that gets no answer may have stored something too.
@@ -26,13 +29,14 @@ class OwnedObjects {
   // Deletes the claimed keys and nothing else, and looks whether they are gone.
   // Prints what is left. True if nothing is. A write that never got an answer
   // could still arrive later; no client can rule that out.
-  bool DeleteAll(const S3Config& config);
+  bool DeleteAll();
 
   const std::string& bucket() const { return bucket_; }
   const std::string& prefix() const { return prefix_; }
   size_t size() const;
 
  private:
+  const S3Config& config_;
   const std::string bucket_;
   const std::string prefix_;
   mutable std::mutex mutex_;

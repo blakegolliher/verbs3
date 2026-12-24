@@ -149,7 +149,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
                  settings.largest_object, 0},
                 &target.rdma);
   engine.openConnections(target.parent.bucket);
-  OwnedObjects owned(target.parent, "soak");
+  OwnedObjects owned(target.s3, target.parent, "soak");
   SoakSource source(owned, settings, engine.slots());
   const Counters before = readCounters(target.nics);
   std::string error;
@@ -169,7 +169,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
   if (!error.empty()) {
     std::printf("  FAIL  %s\n", error.c_str());
   }
-  const bool clean = owned.DeleteAll(target.s3);
+  const bool clean = owned.DeleteAll();
   return error.empty() && clean;
 }
 

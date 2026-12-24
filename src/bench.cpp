@@ -11,6 +11,8 @@
 #include "engine.h"
 #include "ops.h"
 #include "options.h"
+#include "scratch.h"
+#include "transfer.h"
 #include "util.h"
 
 namespace {
@@ -73,6 +75,11 @@ public:
     size_t objects() const { return written_; } // in all phases; a later phase can write fewer than an earlier one
     uint64_t bytesInTime() const { return bytes_; }
 
+    struct Version {
+        std::string key, id;
+    };
+    const std::vector<Version>& versions() const { return versions_; } // not while a phase runs
+
     bool next(size_t, Task& t, char* buf) override
     {
         if(now() >= deadline_)
@@ -94,8 +101,14 @@ public:
         return true;
     }
 
-    FinishAction finish(Task& t, const S3Response&, char* buf) override
+    FinishAction finish(Task& t, const S3Response& r, char* buf) override
     {
+        if(const std::string version = put_ ? createdVersion(r) : ""; !version.empty()) {
+            const std::lock_guard lock(mutex_);
+            versions_.push_back({t.req.key, version});
+            throw Error("s3://" + url_.bucket + " keeps old versions of its objects, so the data of a benchmark would "
+                "stay there after its objects are deleted. Use a bucket without versioning.");
+        }
         uint64_t a, b;
         memcpy(&a, buf, 8);
         memcpy(&b, buf + size_ - 8, 8);
@@ -115,15 +128,19 @@ private:
     std::atomic<size_t> limit_, count_{0}, written_{0};
     std::atomic<uint64_t> bytes_{0};
     bool put_ = true;
+    std::mutex mutex_;
+    std::vector<Version> versions_; // that uploads created although nobody expected any; guarded by mutex_
     std::atomic<double> start_{0}, deadline_{0};
 };
 
+// Deletes all objects, or exactly the known versions if there are any
 struct DeleteSource : Source {
     const BenchSource& bench;
-    std::string bucket;
-    size_t count;
+    const std::string bucket;
+    const size_t count;
     std::atomic<size_t> i{0};
-    DeleteSource(const BenchSource& b, const std::string& bucket, size_t n) : bench(b), bucket(bucket), count(n) {}
+    DeleteSource(const BenchSource& b, const std::string& bucketName) :
+        bench(b), bucket(bucketName), count(b.versions().empty() ? b.objects() : b.versions().size()) {}
     bool usesBuffers() const override { return false; }
     bool tolerate(const Task&, const S3Response&, const std::string& problem) override // the other objects still have to go
     {
@@ -138,17 +155,23 @@ struct DeleteSource : Source {
     bool next(size_t, Task& t, char*) override
     {
         const size_t n = i++;
+        if(n >= count)
+            return false;
         t.req.method = "DELETE";
         t.req.bucket = bucket;
-        t.req.key = n < count ? bench.key(n) : "";
-        return n < count;
+        t.req.key = bench.key(n);
+        if(!bench.versions().empty()) {
+            t.req.key = bench.versions()[n].key;
+            t.req.query = {{"versionId", bench.versions()[n].id}};
+        }
+        return true;
     }
 };
 
 // Deletes every object that the benchmark may have written, even after Ctrl-C. Returns what went wrong.
 std::string deleteObjects(Engine& engine, const BenchSource& bench, const S3Url& url)
 {
-    DeleteSource source(bench, url.bucket, bench.objects());
+    DeleteSource source(bench, url.bucket);
     const std::string names = " objects whose names start with s3://" + url.bucket + "/" + bench.prefix() + ": ";
     try {
         engine.cleanUp(source, CLEANUP_SECONDS);
@@ -156,9 +179,12 @@ std::string deleteObjects(Engine& engine, const BenchSource& bench, const S3Url&
     catch(const std::exception& e) {
         return strf("could not delete all of the %zu", source.count) + names + e.what();
     }
-    if(source.failures == 0)
-        return "";
-    return strf("could not delete %zu of %zu", source.failures, source.count) + names + source.firstProblem;
+    if(source.failures)
+        return strf("could not delete %zu of %zu", source.failures, source.count) + names + source.firstProblem;
+    if(bench.objects() > source.count) // uploads whose answer never came, and with it the version
+        return strf("there may be old versions of up to %zu", bench.objects() - source.count) + names +
+            "their uploads were interrupted";
+    return "";
 }
 
 struct Result {
@@ -195,6 +221,7 @@ int runBench(const Options& opt)
         throw Error("--part-size must be between 4 KiB and 4 GiB - 64 KiB");
     const double t0 = now();
     Session s(opt, opt.rdma || opt.compare);
+    requireUnversionedBucket(*controlConnection(s), url.bucket);
     const EngineConfig cfg{opt.threads, autoConcurrency(opt, opt.partSize), opt.partSize, opt.verbose};
     Engine engine(s.s3, cfg, s.rdma.get());
     engine.openConnections(url.bucket);

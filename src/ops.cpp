@@ -233,6 +233,28 @@ void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix
     } while(!page.next.empty());
 }
 
+VersioningStatus versioningStatus(S3Conn& c, const std::string& bucket)
+{
+    S3Request req = request("GET", bucket, "");
+    req.query = {{"versioning", ""}};
+    const Operation op = perform(c, req, "VersioningConfiguration");
+    throwIfCancelled(c, op);
+    if(op.answer != Answer::kSuccess)
+        return {false, op.error};
+    const std::string status = op.document.value("Status"); // there is none if it was never enabled
+    const bool known = status.empty() || status == "Enabled" || status == "Suspended";
+    return {known, known ? status : "the server says '" + status + "'"};
+}
+
+std::string deleteObject(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& version)
+{
+    S3Request req = request("DELETE", bucket, key);
+    if(!version.empty())
+        req.query = {{"versionId", version}};
+    const Operation op = perform(c, req);
+    return op.answer == Answer::kSuccess || op.response.status == 404 ? "" : op.error;
+}
+
 std::string createUpload(S3Conn& c, const std::string& bucket, const std::string& key)
 {
     S3Request req = request("POST", bucket, key);

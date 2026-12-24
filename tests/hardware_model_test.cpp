@@ -99,13 +99,29 @@ TEST(ObjectsOfUnansweredUploadsAreDeletedToo) {
 
 TEST(OnlyClaimedKeysAreDeleted) {
   Lab lab;
-  OwnedObjects owned({"bucket", kParent}, "soak");
+  OwnedObjects owned(lab.config, {"bucket", kParent}, "soak");
   lab.store.Put(owned.Claim("mine"), "data");
   lab.store.Put(owned.prefix() + "not-claimed", "data");
-  EXPECT(owned.DeleteAll(lab.config));
+  EXPECT(owned.DeleteAll());
   EXPECT_EQ(lab.store.Count("DELETE"), 1u);
-  EXPECT_EQ(lab.store.Count("GET"), 0u);  // it never lists a prefix
+  for (const StoreRequest& request : lab.store.log()) {
+    EXPECT(!request.Has("list-type"));  // it never lists a prefix
+  }
   EXPECT(lab.store.objects().count(owned.prefix() + "not-claimed") == 1);
+}
+
+TEST(VersionedBucketIsRefusedBeforeTheFirstWrite) {
+  Lab lab;
+  for (const char* status : {"Enabled", "Suspended"}) {
+    lab.store.set_versioning(status);
+    EXPECT_ERROR(RunSoakTest(lab.target(), SmallSoak()), status);
+    EXPECT_ERROR(RunFaultsTest(lab.target(), SmallFaults()), status);
+    EXPECT_ERROR(RunRevokedTest(lab.target()), status);
+  }
+  for (const StoreRequest& request : lab.store.log()) {
+    EXPECT(!IsWrite(request));
+  }
+  EXPECT(lab.OnlyForeignLeft());
 }
 
 TEST(FailedCleanupFailsTheTest) {

@@ -65,6 +65,9 @@ class FakeStore {
   // Called for every request, from the thread of its connection.
   void set_faults(std::function<Fault(const StoreRequest&)> plan);
 
+  // What it says about its bucket. It never keeps old versions.
+  void set_versioning(const std::string& status);
+
   std::map<std::string, std::string> objects() const;
   void Put(const std::string& key, const std::string& data);
   size_t open_uploads() const;
@@ -96,6 +99,7 @@ class FakeStore {
   std::map<std::string, std::string> objects_;
   std::map<std::string, Upload> uploads_;  // by upload ID
   int next_upload_ = 1;
+  std::string versioning_;  // empty: never enabled
   std::vector<StoreRequest> log_;
 };
 

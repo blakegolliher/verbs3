@@ -114,10 +114,11 @@ class RevokedTest {
     const double start = now();
     const S3Response response = Send("GET", object_, stale);
     // The server may claim success here, see src/arrival.h.
-    std::printf("  note  download with a revoked token: HTTP %ld, "
-                "x-amz-rdma-reply %s (%.3f s)\n",
-                response.status, response.header("x-amz-rdma-reply").c_str(),
-                now() - start);
+    std::printf(
+        "  note  download with a revoked token: HTTP %ld, "
+        "x-amz-rdma-reply %s (%.3f s)\n",
+        response.status, response.header("x-amz-rdma-reply").c_str(),
+        now() - start);
     Check(Changes(old).empty(), "the old buffer is untouched", Changes(old));
     Check(Changes(fresh).empty(), "the new buffer is untouched",
           Changes(fresh));
@@ -149,14 +150,14 @@ class RevokedTest {
 }  // namespace
 
 bool RunRevokedTest(const TestTarget& target) {
-  OwnedObjects owned(target.parent, "revoked");
+  OwnedObjects owned(target.s3, target.parent, "revoked");
   bool ok = false;
   try {
     ok = RevokedTest(target, owned).Run();
   } catch (const Error& e) {
     std::printf("  FAIL  %s\n", e.what());
   }
-  return owned.DeleteAll(target.s3) && ok;
+  return owned.DeleteAll() && ok;
 }
 
 }  // namespace verbs3

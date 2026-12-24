@@ -221,7 +221,7 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
       target.s3,
       {settings.threads, settings.requests_per_thread, settings.object_size, 0},
       &faulty);
-  OwnedObjects owned(target.parent, "faults");
+  OwnedObjects owned(target.s3, target.parent, "faults");
   ObjectSource source(owned, sabotage, settings);
   bool ok = true;
   try {
@@ -239,7 +239,7 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
     std::printf("  FAIL  %s\n", e.what());
     ok = false;
   }
-  return owned.DeleteAll(target.s3) && ok;
+  return owned.DeleteAll() && ok;
 }
 
 }  // namespace verbs3
