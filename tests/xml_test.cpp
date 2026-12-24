@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "xml.h"
+
+#include "support/testing.h"
+
+namespace verbs3 {
+namespace {
+
+std::string Value(const std::string& document, const char* child) {
+  const auto root = parseXml(document);
+  return root ? root->value(child) : "(broken)";
+}
+
+// W04.03
+TEST(ElementsAreFoundWhateverTheirPrefix) {
+  EXPECT_EQ(Value("<A><Code>NoSuchKey</Code></A>", "Code"), "NoSuchKey");
+  EXPECT_EQ(Value("<A xmlns='u'><Code>x</Code></A>", "Code"), "x");
+  EXPECT_EQ(Value("<s:A xmlns:s=\"u\" a = 'b>' ><s:Code >x</s:Code ></s:A>",
+                  "Code"),
+            "x");
+  EXPECT_EQ(Value("<A><KeyCount>1</KeyCount><Key>k</Key></A>", "Key"), "k");
+  EXPECT_EQ(Value("<A><B><Code>inner</Code></B></A>", "Code"), "");
+  EXPECT_EQ(Value("<A><Code/><Code>second</Code></A>", "Code"), "");
+  EXPECT_EQ(parseXml("<x:Name/>")->name, "Name");
+}
+
+TEST(WhatSurroundsTheRootIsSkipped) {
+  EXPECT_EQ(Value("\xef\xbb\xbf<?xml version=\"1.0\"?>\n<!-- <A> --><A><B>x</B>"
+                  "</A>\n<!-- end -->\n",
+                  "B"),
+            "x");
+  EXPECT_EQ(Value("  \r\n <?xml version=\"1.0\"?> <A><B> x\n</B></A>", "B"),
+            "x");
+}
+
+TEST(TextIsDecoded) {
+  EXPECT_EQ(Value("<A><B>&lt;a&gt; &amp;amp; &quot;&apos;</B></A>", "B"),
+            "<a> &amp; \"'");
+  EXPECT_EQ(Value("<A><B>&#65;&#x42;&#xe9;&#x20AC;&#x1F600;</B></A>", "B"),
+            "AB\u00e9\u20ac\U0001F600");
+  EXPECT_EQ(Value("<A><B>1<![CDATA[<&]]>2<!-- 3 -->4</B></A>", "B"), "1<&24");
+}
+
+TEST(BrokenDocumentsHaveNoRoot) {
+  for (const char* text :
+       {"", " ", "text", "<", "<A", "<A>", "<A><B></A>", "<A></B>", "<A></A",
+        "<A/", "<A></A><B/>", "<A/>text", "x<A/>", "< A/>", "<A></ A>",
+        "<A b/>", "<A b=c/>", "<A b='c/>", "<A b='c'd='e'/>", "<A><!-- </A>",
+        "<?xml <A/>", "<A><![CDATA[</A>", "<A>&unknown;</A>", "<A>&lt</A>",
+        "<A>&#;</A>", "<A>&#0;</A>", "<A>&#xD800;</A>", "<A>&#x110000;</A>",
+        "<A>&#99999999999;</A>", "<A>&#12x;</A>", "<!DOCTYPE A><A/>",
+        "<a:A></b:A>"}) {
+    if (parseXml(text)) {
+      EXPECT_EQ(std::string(text), "refused");
+    } else {
+      EXPECT(true);
+    }
+  }
+  const std::string whole = "<?xml version='1.0'?><A x='1'><B>&lt;</B><C/></A>";
+  EXPECT(parseXml(whole).has_value());
+  for (size_t size = 0; size < whole.size(); ++size) {
+    EXPECT(!parseXml(whole.substr(0, size)));
+  }
+}
+
+TEST(NestingIsLimited) {
+  const auto nested = [](int depth) {
+    std::string start;
+    std::string end;
+    for (int i = 0; i < depth; ++i) {
+      start += "<A>";
+      end += "</A>";
+    }
+    return start + end;
+  };
+  EXPECT(parseXml(nested(10)).has_value());
+  EXPECT(!parseXml(nested(100000)));
+}
+
+TEST(EscapedTextComesBack) {
+  const std::string text = "\"<&>'é ]]>&amp;\"";
+  EXPECT_EQ(parseXml("<A>" + xmlEscape(text) + "</A>")->text, text);
+}
+
+}  // namespace
+}  // namespace verbs3

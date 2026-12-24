@@ -59,7 +59,7 @@ add_library(test_support STATIC tests/support/fake_nic.cpp tests/support/fake_st
 target_compile_options(test_support PRIVATE -Wall -Wextra)
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
-foreach(t engine hardware_model range util)
+foreach(t engine hardware_model range util xml)
   add_executable(${t}_test tests/${t}_test.cpp)
   target_compile_options(${t}_test PRIVATE -Wall -Wextra)
   target_link_libraries(${t}_test PRIVATE hardware_tests test_support)
@@ -68,7 +68,7 @@ endforeach()
 
 # The real program against a fake store. One test for each file, so that they can run at the same time.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-foreach(t download)
+foreach(t download multipart)
   add_test(NAME cli_${t} COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/cli/run.py test_${t})
   set_tests_properties(cli_${t} PROPERTIES ENVIRONMENT "VERBS3=$<TARGET_FILE:verbs3>;PYTHONDONTWRITEBYTECODE=1")
 endforeach()
