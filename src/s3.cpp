@@ -142,14 +142,16 @@ static std::string hex(const std::string& bytes)
 static std::string sha256(const void* data, size_t len)
 {
     unsigned char hash[32];
-    EVP_Digest(data, len, hash, nullptr, EVP_sha256(), nullptr);
+    if(EVP_Digest(data, len, hash, nullptr, EVP_sha256(), nullptr) != 1)
+        throw Error("OpenSSL can't calculate SHA-256");
     return {hash, hash + 32};
 }
 
 static std::string hmacSha256(const std::string& key, const std::string& text)
 {
     unsigned char mac[32];
-    HMAC(EVP_sha256(), key.data(), int(key.size()), (const unsigned char*)text.data(), text.size(), mac, nullptr);
+    if(!HMAC(EVP_sha256(), key.data(), int(key.size()), (const unsigned char*)text.data(), text.size(), mac, nullptr))
+        throw Error("OpenSSL can't calculate HMAC-SHA-256");
     return {mac, mac + 32};
 }
 
