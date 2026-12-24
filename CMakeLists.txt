@@ -59,7 +59,7 @@ add_library(test_support STATIC tests/support/fake_nic.cpp tests/support/fake_st
 target_compile_options(test_support PRIVATE -Wall -Wextra)
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
-foreach(t engine hardware_model range util xml)
+foreach(t arrival engine hardware_model range util xml)
   add_executable(${t}_test tests/${t}_test.cpp)
   target_compile_options(${t}_test PRIVATE -Wall -Wextra)
   target_link_libraries(${t}_test PRIVATE hardware_tests test_support)

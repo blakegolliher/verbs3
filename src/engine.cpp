@@ -272,9 +272,9 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode code)
     const bool rdma = std::holds_alternative<RdmaTransfer>(q.payload), upload = s.task.transfer == Transfer::kUpload;
     std::string problem = payloadProblem(q, r);
     if(rdma && !upload && problem.empty())
-        if(const size_t missing = missingBlocks(s.buf, s.task.len, s.stamp))
+        if(const size_t unchanged = unchangedStamps(s.buf, s.task.len, s.stamp))
             problem = s.task.len < 8 ? "these few bytes can't be told apart from missing data" : // by chance
-                strf("the server reported success, but %zu KiB or more never arrived", missing * STAMP_DISTANCE / 1024);
+                strf("the server reported success, but data is missing: %zu samples in the buffer didn't change", unchanged);
     if(cfg_.verbose && s.task.transfer != Transfer::kNone)
         logRequest(s, r);
 

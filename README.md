@@ -81,7 +81,8 @@ and Ubuntu 22.04 and 24.04, but was not tested with a NIC there, except on Rocky
 The client registers a memory buffer with the RDMA NIC and gets a token that describes it. It then
 sends an ordinary signed S3 request with that token in a header and **no payload**. The *server*
 performs the RDMA operation on the client's memory: RDMA READ for an upload, RDMA WRITE for a
-download. The client's CPU never touches the data.
+download. The client's CPU doesn't copy the data. For a download it only writes and reads small samples in the
+buffer, to notice data that never arrived ([why](#what-counts-as-success)).
 
 ```
   verbs3                                             object store
@@ -183,10 +184,15 @@ are the system's; `AWS_CA_BUNDLE` or `SSL_CERT_FILE` select another file.
 - the response has `x-amz-rdma-reply` 200, 204 or 206. A server that doesn't know RDMA ignores the token, sees
   an empty PUT and answers `200 OK` with an ETag. The result is an empty object that looks like a success.
 - for downloads, `x-amz-rdma-bytes-transferred` is exactly the requested size.
-- for downloads, **the data is really in memory**. When the server's RDMA WRITE fails, it can still report success
-  and the full byte count; we saw that in tests that provoke such failures. So verbs3 puts a random mark into
-  every KiB of the buffer before the request, and none may be left afterwards. That is where the 0.2 CPU cores
-  of a download at full speed go.
+- for downloads, **something was written everywhere in the buffer**. When the server's RDMA WRITE fails, it can still
+  report success and the full byte count; we saw that in tests that provoke such failures. So verbs3 puts a random
+  mark of 8 bytes at every 1008th byte of the buffer and at its end before the request, and none may be left
+  afterwards. That finds every gap of 1 KiB or more, which is the smallest packet that RDMA can lose with a common
+  MTU. Most of the 0.2 CPU cores of a download at full speed go there.
+
+These marks are samples, not a checksum. They can't find wrong data, a gap that fits between two of them, or a
+missing end of less than 8 bytes. To compare every byte, use `check`, or compare a checksum of the file that you
+know from elsewhere.
 
 A buffer of a failed request is never used again, because the server might still access it. Deregistering
 alone isn't safe: the NIC tends to give the next registration the same key, which makes the old token
@@ -224,7 +230,7 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 | `is not an RDMA NIC with a RoCE v2 address` | The route to the endpoint uses another NIC. Check `ip route get <address>`, or choose one with `--nics`. |
 | `the server declined RDMA` | S3 over RDMA isn't enabled for this bucket or this address. |
 | `it ignored the RDMA token` | The server doesn't support S3 over RDMA. |
-| `NO DATA ARRIVED`, `never arrived` | The RDMA transfer failed. The MTU may differ between client and server: compare `active_mtu` in `ibv_devinfo` with the server. |
+| `NO DATA ARRIVED`, `data is missing` | The RDMA transfer failed. The MTU may differ between client and server: compare `active_mtu` in `ibv_devinfo` with the server. |
 | HTTP works, but RDMA requests fail with HTTP 500 or time out | MTU mismatch, wrong `--dc-key`, or a firewall that blocks RoCE (UDP port 4791) |
 | `could not register a ... buffer` | The locked memory limit is too low. Check `ulimit -l`. |
 | Certificate error | Install the CA certificate on this host, point `SSL_CERT_FILE` to it, or use `--insecure` if you accept the risk. |

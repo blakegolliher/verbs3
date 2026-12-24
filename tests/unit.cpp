@@ -4,9 +4,7 @@
 // Tests that need neither a NIC nor a server.
 #include <cstdio>
 #include <cstring>
-#include <vector>
 
-#include "arrival.h"
 #include "protocol.h"
 #include "s3.h"
 #include "util.h"
@@ -87,34 +85,6 @@ int main()
     equal("token ignored", accepted(response(200, "", ""), true), false);
     equal("declined behind HTTP 200", accepted(response(200, "501", ""), true), false);
     equal("HTTP error", accepted(response(500, "200", "4096"), false), false);
-
-    // Every lost packet must be found, wherever it starts. Packets are 1, 2 or 4 KiB.
-    std::vector<char> data(1 << 20), buf(1 << 20);
-    fillRandom(data.data(), data.size());
-    size_t missed = 0, falseAlarms = 0;
-    for(const size_t len : {size_t(9), size_t(4095), size_t(4096), size_t(100001), data.size()}) {
-        const uint64_t seed = stampBuffer(buf.data(), len);
-        missed += missingBlocks(buf.data(), len, seed) == 0; // nothing arrived
-        memcpy(buf.data(), data.data(), len);
-        falseAlarms += missingBlocks(buf.data(), len, seed) != 0;
-    }
-    for(const size_t packet : {1024, 2048, 4096})
-        for(size_t start = 0; start + packet <= data.size(); start += start % 3 ? 7912 : 4096) {
-            const uint64_t seed = stampBuffer(buf.data(), buf.size());
-            memcpy(buf.data(), data.data(), start);
-            memcpy(buf.data() + start + packet, data.data() + start + packet, buf.size() - start - packet);
-            missed += missingBlocks(buf.data(), buf.size(), seed) == 0;
-        }
-    // Lengths around the block size, where stamps could get short or overlap
-    for(int i = 0; i < 300000; i++) {
-        const size_t len = i % 2 ? 1016 + size_t(i) % 24 : 8 + size_t(i) % 24, at = size_t(i) * 8 % (data.size() - len);
-        const uint64_t seed = stampBuffer(buf.data(), len);
-        missed += missingBlocks(buf.data(), len, seed) == 0;
-        memcpy(buf.data(), &data[at], len);
-        falseAlarms += missingBlocks(buf.data(), len, seed) != 0;
-    }
-    equal("lost data that wasn't noticed", missed, 0);
-    equal("complete data that was rejected", falseAlarms, 0);
 
     equal("size with a unit", parseSize("16M"), 16 << 20);
     equal("size with a long unit", parseSize("16MiB"), 16 << 20);

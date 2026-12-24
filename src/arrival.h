@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Did a download really arrive? The server's word is not enough: when its RDMA WRITE fails, it may still
-// answer with success and the full byte count. tests/faults.cpp provokes that, with writes that fail
-// completely and with writes that stop halfway. So stamp the buffer before the request and look
-// afterwards whether stamps are left.
+// Did a download arrive? The server's word is not enough: when its RDMA WRITE fails, it may still answer with success
+// and the full byte count. tests/hardware/faults.cpp provokes that, with writes that fail completely and with writes
+// that stop halfway. So the buffer gets samples before the request: random stamps of 8 bytes at fixed places. A stamp
+// that is still there afterwards means that nothing was written to that place.
 //
-// RDMA delivers whole packets, and they are at least 1 KiB (4 KiB with jumbo frames). A stamp in every
-// KiB therefore finds every lost packet, wherever it starts, at the cost of touching 1 of 16 cache lines.
+// What this finds: every gap of 1 KiB or more, wherever it starts. RDMA loses whole packets, and they carry 1 KiB or
+// more with every Ethernet MTU from 1500 up.
+//
+// What it doesn't find: smaller gaps between two stamps, a missing end of 1 to 7 bytes, and wrong data. It is no
+// checksum. Only comparing the content can show that a download is right, as "verbs3 check" does.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 
-constexpr size_t STAMP_DISTANCE = 1024;
-uint64_t stampBuffer(char* buf, size_t len);                      // returns the seed, new every time
-size_t missingBlocks(const char* buf, size_t len, uint64_t seed); // 0: everything arrived
+// The CPU touches one cache line in 16 for this, twice. A gap that starts just behind the first byte of a stamp must
+// reach over the whole next one, and the last stamp can be 7 bytes farther away than the others. So 1 KiB gaps need a
+// distance of at most 1024 + 1 - 8 - 7 = 1010 bytes. This is the largest multiple of 16 below that.
+constexpr size_t STAMP_DISTANCE = 1008;
+
+uint64_t stampBuffer(char* buf, size_t len); // returns the seed of the stamps, new every time
+size_t unchangedStamps(const char* buf, size_t len, uint64_t seed);
