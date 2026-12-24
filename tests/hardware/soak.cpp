@@ -148,7 +148,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
                 {settings.threads, settings.requests_per_thread,
                  settings.largest_object, 0},
                 &target.rdma);
-  engine.connect(target.parent.bucket);
+  engine.openConnections(target.parent.bucket);
   OwnedObjects owned(target.parent, "soak");
   SoakSource source(owned, settings, engine.slots());
   const Counters before = readCounters(target.nics);

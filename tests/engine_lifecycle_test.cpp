@@ -190,7 +190,7 @@ TEST(NoStepIsLostOrRepeated) {
   FakeStore store(&nic);
   const S3Config config = store.Config();
   Engine engine(config, Config([](int) { return 0.001; }), &nic);
-  engine.connect("bucket");
+  engine.openConnections("bucket");
   for (const bool rdma : {true, false}) {
     engine.useRdma(rdma);
     for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
@@ -224,7 +224,7 @@ std::vector<Cancellation> Cancellations() {
     return source.Stuck();
   };
   const auto requested = [](const StrictSource&, const FakeStore& store) {
-    return store.log().size() >= 24;  // the first half is from connect()
+    return store.log().size() >= 24;  // the first half is from openConnections()
   };
   return {
       {"before anything", Transfer::kUpload, Step::kNone, Fault{},
@@ -248,7 +248,7 @@ TEST(CtrlCEndsARunInEveryState) {
       const S3Config config = store.Config();
       Engine engine(config, Config([](int) { return kForever; }),
                     rdma ? &nic : nullptr);
-      engine.connect("bucket");
+      engine.openConnections("bucket");
       store.set_faults([&c](const StoreRequest&) { return c.fault; });
       std::string message;
       double seconds = 0;

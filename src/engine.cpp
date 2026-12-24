@@ -385,7 +385,7 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
         s.failures++;
         if(s.failures < s.task.attempts && retryable(r, rdma))
             return retry(w, s, problem);
-        if(!source_->tolerate(s.task, problem))
+        if(!source_->tolerate(s.task, r, problem))
             throw Error(problem);
         if(s.exposed)
             retireBuffer(s);
@@ -467,7 +467,7 @@ void Engine::logRequest(const Slot& s, const S3Response& r)
 
 namespace {
 
-struct ConnectSource : Source {
+struct ConnectionSource : Source {
     std::string bucket;
     std::vector<char> started;
     bool usesBuffers() const override { return false; }
@@ -481,6 +481,7 @@ struct ConnectSource : Source {
         t.attempts = 2;
         return true;
     }
+    bool tolerate(const Task&, const S3Response& r, const std::string&) override { return r.status == 403; }
 };
 
 void printProgress(const Progress& p, uint64_t bytes, double current, double average, bool tty, bool last)
@@ -546,9 +547,9 @@ void printRetries(const RetryStats& stats)
         printf("  ...\n");
 }
 
-void Engine::connect(const std::string& bucket)
+void Engine::openConnections(const std::string& bucket)
 {
-    ConnectSource src;
+    ConnectionSource src;
     src.bucket = bucket;
     src.started.resize(slots());
     run(src);

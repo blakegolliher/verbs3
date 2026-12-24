@@ -125,7 +125,7 @@ struct DeleteSource : Source {
     std::atomic<size_t> i{0};
     DeleteSource(const BenchSource& b, const std::string& bucket, size_t n) : bench(b), bucket(bucket), count(n) {}
     bool usesBuffers() const override { return false; }
-    bool tolerate(const Task&, const std::string& problem) override // the other objects still have to go
+    bool tolerate(const Task&, const S3Response&, const std::string& problem) override // the other objects still have to go
     {
         const std::lock_guard lock(mutex);
         if(failures++ == 0)
@@ -197,7 +197,7 @@ int runBench(const Options& opt)
     Session s(opt, opt.rdma || opt.compare);
     const EngineConfig cfg{opt.threads, autoConcurrency(opt, opt.partSize), opt.partSize, opt.verbose};
     Engine engine(s.s3, cfg, s.rdma.get());
-    engine.connect(url.bucket);
+    engine.openConnections(url.bucket);
     printf("Endpoint: %zu path%s to the server, %d threads x %d requests, %s per request\n", s.s3.paths.size(),
         s.s3.paths.size() == 1 ? "" : "s", cfg.threads, cfg.concurrency, humanBytes(opt.partSize).c_str());
     fputs(s.about().c_str(), stdout);

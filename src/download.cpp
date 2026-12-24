@@ -128,7 +128,6 @@ int downloadOne(const Options& opt, const S3Url& from, const std::string& path)
     Totals t;
     add(t, object->size, part);
     Engine engine(s.s3, engineConfig(opt, t, part), s.rdma.get());
-    engine.connect(from.bucket);
     printSetup(opt, s, engine, std::min(part, std::max<uint64_t>(object->size, 1)), now() - t0);
 
     DownloadSource source(from, *object, to, part);

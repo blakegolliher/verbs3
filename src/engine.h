@@ -56,7 +56,7 @@ public:
     virtual FinishAction finish(Task&, const S3Response&, char* /*buf*/) { return FinishAction::kComplete; }
     virtual void drain(Task&, char* /*buf*/, S3Conn& /*control*/) {} // after the request
     // The request of this task failed for good. False: that ends the run.
-    virtual bool tolerate(const Task&, const std::string& /*problem*/) { return false; }
+    virtual bool tolerate(const Task&, const S3Response&, const std::string& /*problem*/) { return false; }
     virtual bool complete() const { return false; } // everything was transferred and finished
     virtual double start() const { return 0; }      // latencies of earlier requests don't count
 };
@@ -100,8 +100,9 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
-    // Open every connection and check that the bucket is reachable.
-    void connect(const std::string& bucket);
+    // Opens the connections before the first run, so that a measurement doesn't include it. It takes a request for the
+    // bucket on each of them. Not being allowed to make it is no error, because runs need permissions only for objects.
+    void openConnections(const std::string& bucket);
     // Runs until the source has no more work. Throws the first error, or Interrupted after Ctrl-C. The engine can be
     // used again in every case.
     RunStats run(Source& source, const Progress* progress = nullptr);

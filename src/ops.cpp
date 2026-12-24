@@ -124,11 +124,11 @@ std::optional<ObjectInfo> headObject(S3Conn& c, const std::string& bucket, const
         return {};
     throwIfCancelled(c, op);
     if(op.answer != Answer::kSuccess)
-        throw Error(where(bucket, key) + ": " + op.error);
+        throw Error("HEAD " + where(bucket, key) + ": " + op.error);
     const std::string length = op.response.header("content-length");
     const auto size = parseByteCount(length);
     if(!size)
-        throw Error(where(bucket, key) + ": the server didn't say how long the object is, its Content-Length is " +
+        throw Error("HEAD " + where(bucket, key) + ": the server didn't say how long the object is, its Content-Length is " +
             (length.empty() ? "missing" : "'" + length + "'"));
     ObjectInfo o;
     o.size = *size;
