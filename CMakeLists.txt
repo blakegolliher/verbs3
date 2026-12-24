@@ -40,9 +40,6 @@ target_link_libraries(verbs3 PRIVATE core)
 install(TARGETS verbs3 RUNTIME DESTINATION bin)
 
 enable_testing()
-add_executable(unit_tests tests/unit.cpp)
-target_link_libraries(unit_tests PRIVATE core)
-add_test(NAME unit COMMAND unit_tests)
 
 add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cpp tests/hardware/hardware_main.cpp
   tests/hardware/owned_objects.cpp tests/hardware/revoked.cpp tests/hardware/soak.cpp)

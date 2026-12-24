@@ -89,5 +89,40 @@ TEST(HeaderNamesHaveNoCase) {
   EXPECT_EQ(response.header("x-amz-mixed"), "");
 }
 
+// When can a transfer by RDMA be trusted?
+TEST(RdmaNeedsAConfirmation) {
+  struct Case {
+    const char* what;
+    long status;
+    const char* reply;  // empty: no such header
+    const char* bytes;  // the same
+    bool put;
+    bool accepted;
+  };
+  const Case cases[] = {
+      {"GET confirmed", 200, "200", "4096", false, true},
+      {"GET without a byte count", 200, "200", "", false, false},
+      {"GET with too few bytes", 200, "200", "4095", false, false},
+      {"PUT without a byte count", 200, "200", "", true, true},
+      {"PUT with too few bytes", 200, "200", "0", true, false},
+      {"token ignored", 200, "", "", true, false},
+      {"declined behind HTTP 200", 200, "501", "", true, false},
+      {"HTTP error", 500, "200", "4096", false, false},
+  };
+  for (const Case& c : cases) {
+    S3Response response;
+    response.status = c.status;
+    if (*c.reply != '\0') {
+      response.headers["x-amz-rdma-reply"] = c.reply;
+    }
+    if (*c.bytes != '\0') {
+      response.headers["x-amz-rdma-bytes-transferred"] = c.bytes;
+    }
+    const bool accepted = rdmaProblem(response, c.put, 4096).empty();
+    EXPECT_EQ(std::string(c.what) + (accepted ? ": yes" : ": no"),
+              std::string(c.what) + (c.accepted ? ": yes" : ": no"));
+  }
+}
+
 }  // namespace
 }  // namespace verbs3
