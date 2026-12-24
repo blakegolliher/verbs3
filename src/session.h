@@ -18,7 +18,7 @@ struct Session {
     std::vector<Nic> nics; // empty if TCP was asked for and the route uses no RDMA NIC
     std::unique_ptr<Rdma> rdma; // null for TCP
 
-    Session(const Options& opt, bool rdma); // throws Error
+    explicit Session(const Options& opt); // throws Error
     std::string about() const; // NICs and RDMA settings, for the user
     // The buffers for this many requests of up to this size, with all that the user chose. Throws Error.
     BufferPlan plan(const Options& opt, uint64_t requestSize, uint64_t requests = UINT64_MAX) const;

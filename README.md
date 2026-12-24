@@ -138,15 +138,19 @@ verbs3 --version
 | `--transport rdma\|tcp` | Default `rdma` |
 | `--threads N` | Worker threads. Default 8, or fewer if memory is short. |
 | `--concurrency N` | Requests in flight **per thread**. By default 8 to 32: more for smaller parts, fewer if memory is short. |
-| `--part-size SIZE` | Part size for uploads and range size for downloads. Default 128M, minimum 5M. |
+| `--part-size SIZE` | Part size for uploads, range size for downloads, request size for `bench`. Default 128M. At least 5M, for `bench` 4K, and at most 4 GiB - 64 KiB. `K`, `M`, `G` and `T` are powers of 1024. |
 | `--skip-unchanged` | `sync`: skip files whose remote copy has the same size and is newer |
-| `--compare` | `bench`: run RDMA, then TCP |
+| `--compare` | `bench`: run RDMA, then TCP. Not together with `--transport tcp`. |
 | `--duration SEC` | `bench`: length of each phase, after 3 seconds of warm-up. Default 10. |
 | `--insecure` | Skip TLS certificate checks |
 | `--nics LIST` | Spread the work over these NICs, such as `mlx5_0,mlx5_1`, or their IPv4 addresses. Default: the NIC that the route to the server uses. |
 | `--traffic-class N` | RoCE traffic class, if the system doesn't set one. See below. |
 | `--dc-key KEY` | Must match the server's. Default `0xffeeddcc`. |
 | `-v`, `-vv` | Explain the RDMA side. `-vv` adds the full headers. |
+| `-h`, `--help` | Print all options. |
+
+Values follow after a space or `=`. An option that the command doesn't have, or that contradicts another one, is an
+error, and then verbs3 sends nothing. `check` has only the options for the connection and for RDMA, and `-v`.
 
 Every request in flight has a buffer of its own. So memory use is threads × concurrency × part size, in whole
 2 MiB pages, and never more than the job needs. RDMA also locks this memory, once for every NIC. If memory is short,

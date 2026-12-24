@@ -115,7 +115,7 @@ int downloadOne(const Options& opt, const S3Url& from, const std::string& path)
     if(from.key.empty() || from.key.back() == '/')
         throw Error("cp downloads one object, not a prefix");
     const fs::path to = fs::is_directory(path) ? path / fs::path(from.key).filename() : fs::path(path);
-    const Session s(opt, opt.rdma);
+    const Session s(opt);
     const double t0 = now();
     const auto object = headObject(*controlConnection(s), from.bucket, from.key);
     if(!object)

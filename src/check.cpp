@@ -265,10 +265,8 @@ CheckResult checkPath(const CheckTarget& target, size_t path)
 
 int runCheck(const Options& opt)
 {
-    if(opt.args.size() != 1)
-        throw Error("usage: verbs3 check s3://bucket/prefix/");
     const S3Url url = parseS3Prefix(opt.args[0]);
-    const Session session(opt, true);
+    const Session session(opt);
     fputs(session.about().c_str(), stdout);
     requireUnversionedBucket(*controlConnection(session), url.bucket);
 

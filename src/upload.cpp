@@ -302,7 +302,7 @@ int uploadOne(const Options& opt, const std::string& path, S3Url to)
         throw Error(fs::is_directory(path) ? path + " is a directory. Use: verbs3 sync" : "no such file: " + path);
     if(to.key.empty() || to.key.back() == '/')
         to.key += fs::path(path).filename();
-    const Session s(opt, opt.rdma);
+    const Session s(opt);
     const FileSet set{path, {{"", stateOf(path)}}}; // no name, because path and key are already complete
     const RunStats st = upload(opt, s, set, to);
     const auto o = verifyUpload([&] { return headObject(*controlConnection(s), to.bucket, to.key); });
@@ -314,14 +314,14 @@ int uploadOne(const Options& opt, const std::string& path, S3Url to)
 
 int runSync(const Options& opt)
 {
-    if(opt.args.size() != 2 || opt.args[0].starts_with("s3://"))
-        throw Error("usage: verbs3 sync <dir> s3://bucket/prefix/");
+    if(opt.args[0].starts_with("s3://"))
+        throw Error("sync only uploads: verbs3 sync <directory> s3://bucket/prefix/");
     if(!fs::is_directory(opt.args[0]))
         throw Error("not a directory: " + opt.args[0]);
     const S3Url to = parseS3Prefix(opt.args[1]);
     auto [set, skipped] = readDirectory(opt.args[0]);
 
-    const Session s(opt, opt.rdma);
+    const Session s(opt);
     const auto control = controlConnection(s);
     const size_t unchanged = opt.skipUnchanged ? removeUnchanged(set, *control, to) : 0;
     for(const std::string& name : skipped)

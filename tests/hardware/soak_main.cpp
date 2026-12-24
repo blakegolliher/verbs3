@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     Options options;
     options.nics = argc == 4 ? argv[3] : "";
     installSignalHandlers();
-    const Session session(options, true);
+    const Session session(options);
     std::fputs(session.about().c_str(), stdout);
     return verbs3::RunSoakTest(
         {session.s3, session.nics, *session.rdma, parent}, settings);

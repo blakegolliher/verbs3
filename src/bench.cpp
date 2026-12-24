@@ -176,14 +176,9 @@ std::vector<PhaseResult> runPhases(const Options& opt, const Session& s, Engine&
 
 int runBench(const Options& opt)
 {
-    if(opt.args.size() != 1)
-        throw Error("usage: verbs3 bench s3://bucket/prefix/ [--compare]");
     const S3Url url = parseS3Prefix(opt.args[0]);
-    if(opt.partSize > MAX_TOKEN_BYTES || opt.partSize < 4096)
-        throw Error("--part-size must be between 4 KiB and 4 GiB - 64 KiB");
-
     const double t0 = now();
-    const Session s(opt, opt.rdma || opt.compare);
+    const Session s(opt);
     requireUnversionedBucket(*controlConnection(s), url.bucket);
     EngineConfig cfg;
     cfg.buffers = s.plan(opt, opt.partSize);

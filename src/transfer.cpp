@@ -89,8 +89,6 @@ void printResult(const char* verb, const RunStats& st, bool rdma, size_t files)
 
 int runCp(const Options& opt)
 {
-    if(opt.args.size() != 2)
-        throw Error("usage: verbs3 cp <file> s3://bucket/key   or   verbs3 cp s3://bucket/key <file>");
     const bool from = opt.args[0].starts_with("s3://"), to = opt.args[1].starts_with("s3://");
     if(from == to)
         throw Error("exactly one side of cp must be an s3:// URL");

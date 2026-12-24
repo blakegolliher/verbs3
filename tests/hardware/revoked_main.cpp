@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
       throw Error("usage: revoked_test s3://bucket/prefix/");
     }
     const S3Url parent = verbs3::ParseTestPrefix(argv[1]);
-    const Session session(Options{}, true);
+    const Session session(Options{});
     return verbs3::RunRevokedTest(
         {session.s3, session.nics, *session.rdma, parent});
   });

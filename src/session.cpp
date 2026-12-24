@@ -21,10 +21,11 @@ void Session::chooseNics(const Options& opt)
         readDetails(n);
 }
 
-Session::Session(const Options& opt, bool useRdma) : s3(loadS3Config(opt.endpoint, opt.profile, opt.region))
+Session::Session(const Options& opt) : s3(loadS3Config(opt.endpoint, opt.profile, opt.region))
 {
     s3.insecure = opt.insecure;
     s3.verbose = opt.verbose;
+    const bool useRdma = opt.usesRdma();
     if(useRdma)
         requireRdmaLibraries(); // before anything else can fail because of it
     try {

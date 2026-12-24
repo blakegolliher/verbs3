@@ -86,8 +86,6 @@ int main()
     equal("declined behind HTTP 200", accepted(response(200, "501", ""), true), false);
     equal("HTTP error", accepted(response(500, "200", "4096"), false), false);
 
-    equal("size with a unit", parseSize("16M"), 16 << 20);
-    equal("size with a long unit", parseSize("16MiB"), 16 << 20);
     equal("URI encoding of a key", uriEncode("a b/ü+%~", true), "a%20b/%C3%BC%2B%25~");
     equal("URI encoding of a query value", uriEncode("a/b", false), "a%2Fb");
 

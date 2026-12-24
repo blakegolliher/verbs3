@@ -39,20 +39,6 @@ std::string humanBytes(uint64_t n)
     return u ? strf("%.1f %s", v, units[u]) : strf("%llu B", (unsigned long long)n);
 }
 
-uint64_t parseSize(const std::string& s)
-{
-    char* end = nullptr;
-    const double v = strtod(s.c_str(), &end);
-    std::string unit = toLower(end);
-    for(const char* suffix : {"ib", "b"})
-        if(unit.size() > strlen(suffix) && unit.ends_with(suffix))
-            unit.resize(unit.size() - strlen(suffix));
-    const size_t shift = unit.empty() || unit == "b" ? 0 : std::string("kmgt").find(unit) * 10 + 10;
-    if(end == s.c_str() || v <= 0 || unit.size() > 1 || shift > 40)
-        throw Error("not a size: " + s);
-    return uint64_t(v * double(1ull << shift));
-}
-
 std::optional<uint64_t> parseByteCount(std::string_view s)
 {
     uint64_t n = 0;
