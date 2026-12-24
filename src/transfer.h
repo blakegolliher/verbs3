@@ -10,6 +10,8 @@
 
 #include "engine.h"
 #include "options.h"
+#include "s3_url.h"
+#include "session.h"
 #include "util.h"
 
 inline constexpr uint64_t DISK_CHUNK = 1 * MIB; // size of one read or write call

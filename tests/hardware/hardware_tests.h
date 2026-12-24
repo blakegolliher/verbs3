@@ -11,9 +11,9 @@
 
 #include "engine.h"
 #include "nic.h"
-#include "options.h"
 #include "rdma.h"
 #include "s3.h"
+#include "s3_url.h"
 
 namespace verbs3 {
 

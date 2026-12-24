@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <cstring>
 
+#include "cancel.h"
+#include "commands.h"
 #include "options.h"
+#include "plan.h"
 #include "util.h"
 
 static const char* USAGE =

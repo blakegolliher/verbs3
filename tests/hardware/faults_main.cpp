@@ -3,6 +3,7 @@
 //
 //   faults_test s3://bucket/prefix/ [nics]
 #include "hardware/hardware_tests.h"
+#include "session.h"
 #include "util.h"
 
 int main(int argc, char** argv) {

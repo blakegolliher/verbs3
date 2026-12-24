@@ -9,7 +9,7 @@
 #include <fstream>
 #include <iterator>
 
-#include "options.h"
+#include "commands.h"
 #include "support/fake_store.h"
 #include "support/file_failures.h"
 #include "support/testing.h"

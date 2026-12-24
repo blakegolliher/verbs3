@@ -10,10 +10,12 @@
 
 #include "buffer.h"
 #include "cancel.h"
+#include "commands.h"
 #include "counters.h"
 #include "ops.h"
 #include "protocol.h"
 #include "scratch.h"
+#include "session.h"
 #include "transfer.h"
 #include "util.h"
 

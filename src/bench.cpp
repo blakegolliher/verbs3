@@ -9,9 +9,11 @@
 
 #include "bench_report.h"
 #include "bench_source.h"
+#include "commands.h"
 #include "engine.h"
-#include "options.h"
+#include "s3_url.h"
 #include "scratch.h"
+#include "session.h"
 #include "thread.h"
 #include "transfer.h"
 #include "util.h"

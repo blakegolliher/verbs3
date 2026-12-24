@@ -6,9 +6,9 @@
 #include <vector>
 
 #include "nic.h"
-#include "options.h"
 #include "rdma.h"
 #include "s3.h"
+#include "s3_url.h"
 
 struct CheckTarget {
     const S3Config& s3;

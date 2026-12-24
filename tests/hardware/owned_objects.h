@@ -8,8 +8,8 @@
 #include <set>
 #include <string>
 
-#include "options.h"
 #include "s3.h"
+#include "s3_url.h"
 
 namespace verbs3 {
 

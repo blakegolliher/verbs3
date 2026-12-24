@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <fcntl.h>
 
+#include "commands.h"
 #include "counters.h"
 #include "util.h"
 

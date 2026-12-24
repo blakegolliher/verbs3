@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "commands.h"
 #include "engine.h"
 #include "local_files.h"
 #include "ops.h"
