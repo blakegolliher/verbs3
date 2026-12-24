@@ -1,0 +1,256 @@
+# verbs3
+
+A small, fast command-line client for **S3 over RDMA**. It uploads and downloads S3 objects with the
+payload moving by RDMA instead of TCP, and it shows you what that gives you.
+
+- `check` proves that RDMA really works, in both directions, byte for byte
+- `cp` and `sync` move files
+- `bench` measures the network path without a disk, and `--compare` puts RDMA and TCP side by side
+
+It is one file. You don't need CUDA, a GPU or a compiler.
+
+## Quick start
+
+Download the archive from [Releases](https://github.com/blakegolliher/verbs3/releases), then:
+
+```bash
+tar -xzf verbs3-*-linux-x86_64.tar.gz && cd verbs3-*-linux-x86_64
+
+aws configure --profile s3rdma               # or export AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+export AWS_PROFILE=s3rdma
+export AWS_ENDPOINT_URL=http://s3.example.com
+
+./verbs3 check s3://mybucket/test/             # does RDMA work?
+./verbs3 bench s3://mybucket/test/ --compare   # what does it give me?
+```
+
+```bash
+./verbs3 cp ./big.file s3://mybucket/test/big.file
+./verbs3 cp s3://mybucket/test/big.file ./copy
+./verbs3 sync ./dir s3://mybucket/test/dir/
+```
+
+`check` and `bench` delete the objects they create. verbs3 never falls back to TCP on its own. If RDMA
+doesn't work, it stops and says why.
+
+Let the endpoint name resolve to **all** addresses of the object store, or list several endpoints
+separated by commas. verbs3 spreads its connections across all of them.
+
+## Requirements
+
+- **x86_64 Linux** with glibc 2.28 or later: RHEL, Rocky or Alma 8 and later, Ubuntu 20.04 and later
+- **A ConnectX-5 or later NIC**, which has the DC transport, with RoCE v2 and an IPv4 address
+- **The RDMA packages of your distribution**: `dnf install rdma-core libibverbs` or
+  `apt install ibverbs-providers`
+- **Enough locked memory** for the buffers (`ulimit -l`). By default that is up to 8 GiB; verbs3 prints it.
+- **An object store with S3 over RDMA** that accepts the `x-amz-rdma-token` header (see
+  [The protocol](#the-protocol)), enabled for the bucket, and a network set up for RoCE. Client and server must
+  use the same MTU.
+
+## Measured results
+
+`verbs3 bench --compare` with the release binary and default settings (64 requests of 128 MiB in flight),
+median of three runs of 10 seconds per phase, December 2026:
+
+| | RDMA PUT | RDMA GET | TCP PUT | TCP GET |
+|---|---:|---:|---:|---:|
+| Throughput (GB/s) | 24.52 | 23.39 | 24.71 | 24.84 |
+| Share of the 200 Gb/s link | 98% | 94% | 99% | 99% |
+| CPU cores, whole machine | 0.01 | 0.24 | 5.03 | 9.26 |
+| Latency p50 (ms) | 350 | 264 | 200 | 344 |
+| Latency p99 (ms) | 434 | 819 | 989 | 795 |
+
+- **RDMA's gain here is CPU time, not throughput.** One client fills its link either way. TCP needs 5 to 9 cores
+  for that.
+- **With two NICs** (`--nics`, 128 requests), RDMA moved 29.8 GB/s up and 32.0 GB/s down, and TCP 29.7 and 47.6.
+  RDMA downloads were limited by the server side of this setup: one server address delivers 11 to 14 GB/s
+  over RDMA, and more over TCP.
+- **With files, the disk decides.** Uploads ran at 4.6 GB/s and downloads at 1.45 GB/s on an NVMe drive that `fio`
+  measured at 4.9 GB/s for reads and 1.5 GB/s for writes.
+
+**Tested with:** ConnectX-7, 200 Gb/s, RoCE v2, RDMA MTU 4096, Ethernet MTU 9000; AMD EPYC 9555P; Rocky Linux 9.6;
+one S3 object store with 6 addresses, plain HTTP. That is a single client and a single cluster, so treat the
+numbers as an example and run `bench` on your own. The binary also starts in clean containers of Rocky 8 and 9
+and Ubuntu 22.04 and 24.04, but was not tested with a NIC there, except on Rocky 9.
+
+## How it works
+
+The client registers a memory buffer with the RDMA NIC and gets a token that describes it. It then
+sends an ordinary signed S3 request with that token in a header and **no payload**. The *server*
+performs the RDMA operation on the client's memory: RDMA READ for an upload, RDMA WRITE for a
+download. The client's CPU never touches the data.
+
+```
+  verbs3                                             object store
+    |  PUT /bucket/key   x-amz-rdma-token: ...   (TCP)    |
+    |---------------------------------------------------->|
+    |  <==============  RDMA READ of the buffer  ======== |
+    |  200 OK            x-amz-rdma-reply: 200    (TCP)   |
+    |<----------------------------------------------------|
+```
+
+PutObject, UploadPart and GetObject (including ranges) use RDMA. Everything else is plain HTTP.
+
+### The protocol
+
+It is the protocol that NVIDIA introduced with cuObject, and that several object stores support. Published
+descriptions:
+
+- NVIDIA, [Technical Specifications and Protocols](https://docs.nvidia.com/gpudirect-storage/cuobject/technical-specifications-and-protocols.html):
+  the flow of a request, the headers, and the DC transport
+- SeaweedFS, [Protocol & Configuration Reference](https://seaweedfs.com/docs/reference/s3_rdma/): the fields of the
+  token, the reply headers, and the direction of the transfers
+
+The S3 client and the token code in verbs3 were written from these descriptions and from AWS's documentation of
+[Signature Version 4](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-header-based-auth.html). Where
+they leave a detail open, such as the width of the token's fields, verbs3 does what existing clients do.
+
+The RDMA side works directly on `libibverbs` and `mlx5dv`: it opens a DC target on the NIC and registers the
+buffers. verbs3 contains no code by NVIDIA, and is **not affiliated with or endorsed by NVIDIA**.
+
+## Commands and options
+
+```
+verbs3 check s3://bucket/prefix/
+verbs3 cp    <file> s3://bucket/key
+verbs3 cp    s3://bucket/key <file>
+verbs3 sync  <dir> s3://bucket/prefix/
+verbs3 bench s3://bucket/prefix/ [--compare]
+verbs3 --version
+```
+
+| Option | Meaning |
+|---|---|
+| `--endpoint URL` | `http(s)://host[:port]`, or a comma-separated list. Default: `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`, then the profile. |
+| `--profile NAME` | AWS profile. Default: `AWS_PROFILE`. Keys in the environment are used if no `--profile` is given. |
+| `--region NAME` | Region for signing. Default: `AWS_REGION`, the profile, then `us-east-1`. |
+| `--transport rdma\|tcp` | Default `rdma` |
+| `--threads N` | Worker threads. Default 8. |
+| `--concurrency N` | Requests in flight **per thread**. By default 8 to 32: more for smaller parts, fewer if memory is short. |
+| `--part-size SIZE` | Part size for uploads and range size for downloads. Default 128M, minimum 5M. |
+| `--skip-unchanged` | `sync`: skip files whose remote copy has the same size and is newer |
+| `--compare` | `bench`: run RDMA, then TCP |
+| `--duration SEC` | `bench`: length of each phase. Default 10. |
+| `--insecure` | Skip TLS certificate checks |
+| `--nics LIST` | Spread the work over these NICs, such as `mlx5_0,mlx5_1`. Default: the NIC that the route to the server uses. |
+| `--traffic-class N` | RoCE traffic class, if the system doesn't set one. See below. |
+| `--dc-key KEY` | Must match the server's. Default `0xffeeddcc`. |
+| `-v`, `-vv` | Explain the RDMA side. `-vv` adds the full headers. |
+
+Memory use is threads × concurrency × part size, and never more than the job needs. verbs3 refuses to start
+if it doesn't fit.
+
+**`cp`** uses a single PUT for files up to one part and a multipart upload above that. It raises the part
+size if a file would need more than 10,000 parts. Downloads go to a temporary name and are renamed when
+they are complete.
+
+**`sync`** uploads every regular file and keeps relative paths. It never deletes anything in the bucket.
+It doesn't follow symlinks, and it lists everything it skipped. At the end it lists the prefix and
+checks the size of every object.
+
+**On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C or
+a fatal error it aborts open multipart uploads and exits with an error.
+
+**Traffic class.** On uploads the payload leaves *this* NIC, as the answer to the server's RDMA READ. So its
+priority is decided here, and it must be the lossless one. If the administrator has set a traffic class for
+RDMA on the NIC (`/sys/class/infiniband/<nic>/tc/1/traffic_class`), the driver applies it to every program, and
+nothing can or needs to be done here. Otherwise ask which value your network expects, and set it with
+`--traffic-class`. The default is 0. `-v` shows the value and where it came from.
+
+**Several NICs.** Each connection sends its HTTP requests and receives its RDMA data through the same NIC.
+Every NIC needs its own IPv4 address with working routing for that source address.
+
+**TLS.** With an `https://` endpoint the requests are encrypted, but RDMA payload never is. The CA certificates
+are the system's; `AWS_CA_BUNDLE` or `SSL_CERT_FILE` select another file.
+
+## What counts as success
+
+**The server's word is not enough.** verbs3 accepts an RDMA transfer only if
+
+- the response has `x-amz-rdma-reply` 200, 204 or 206. A server that doesn't know RDMA ignores the token, sees
+  an empty PUT and answers `200 OK` with an ETag. The result is an empty object that looks like a success.
+- for downloads, `x-amz-rdma-bytes-transferred` is exactly the requested size.
+- for downloads, **the data is really in memory**. When the server's RDMA WRITE fails, it can still report success
+  and the full byte count; we saw that in tests that provoke such failures. So verbs3 puts a random mark into
+  every KiB of the buffer before the request, and none may be left afterwards. That is where the 0.2 CPU cores
+  of a download at full speed go.
+
+A buffer of a failed request is never used again, because the server might still access it. Deregistering
+alone isn't safe: the NIC tends to give the next registration the same key, which makes the old token
+valid again. verbs3 moves to a new address, and leaves the old one without access rights.
+
+`cp` and `sync` also check the size of the stored object afterwards. `check` compares every byte, once
+over RDMA and once over plain HTTP, and looks at the NIC's counters.
+
+## Reading `-v`
+
+```
+PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-reply=200
+    token: address 0x7f8cd8e00000, length 46137344, rkey 0x2abd9, LID 0, DCT 0xa88d, GID 00000000000000000000ffffc0000205; server verb (inferred): RDMA READ
+```
+
+- **token** is what the server gets to see: where the buffer is, its remote key, and how to reach this NIC
+  (DC target number and GID; the LID is 0 on Ethernet).
+- **server verb** is inferred from the protocol. The client can't observe which operation the server posts,
+  but the counters below show it.
+- **NIC counters** cover the whole port for the duration of the run, so other traffic counts too:
+
+| Counter | Meaning |
+|---|---|
+| `port_xmit_data`, `port_rcv_data` | RDMA bytes sent and received. Plain TCP doesn't count here. |
+| `rx_read_requests` | RDMA READs from the server: uploads |
+| `rx_write_requests` | RDMA WRITEs from the server: downloads |
+| `out_of_sequence`, `packet_seq_err`, `local_ack_timeout_err`, `rnr_nak_retry_err` | Should stay at 0. Anything else means packets were lost or resent. |
+| `np_cnp_sent`, `rp_cnp_handled` | Congestion signals. The network asked a sender to slow down. |
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `the RDMA libraries are not installed` | Install the packages that the message names. |
+| `is not an RDMA NIC with a RoCE v2 address` | The route to the endpoint uses another NIC. Check `ip route get <address>`, or choose one with `--nics`. |
+| `the server declined RDMA` | S3 over RDMA isn't enabled for this bucket or this address. |
+| `it ignored the RDMA token` | The server doesn't support S3 over RDMA. |
+| `NO DATA ARRIVED`, `never arrived` | The RDMA transfer failed. The MTU may differ between client and server: compare `active_mtu` in `ibv_devinfo` with the server. |
+| HTTP works, but RDMA requests fail with HTTP 500 or time out | MTU mismatch, wrong `--dc-key`, or a firewall that blocks RoCE (UDP port 4791) |
+| `could not register a ... buffer` | The locked memory limit is too low. Check `ulimit -l`. |
+| Certificate error | Install the CA certificate on this host, point `SSL_CERT_FILE` to it, or use `--insecure` if you accept the risk. |
+| `The local disk was the limit` | Not an error. `bench` shows what the network can do. |
+
+## Build from source
+
+```bash
+scripts/setup.sh                                # lists missing packages; --install installs them
+cmake -S . -B build && cmake --build build -j
+build/unit_tests
+packaging/build.sh                              # the release archive, in a container
+```
+
+Tests against a real bucket and NIC, with more detail at the top of each file:
+
+```bash
+tests/store.sh build/verbs3 s3://mybucket/test /scratch/dir sizes big sync interrupt errors retries tls bench
+cmake --build build --target faults_test revoked_test soak_test
+build/faults_test s3://mybucket/test/           # makes RDMA transfers fail: is every failure noticed?
+build/revoked_test s3://mybucket/test/          # late access to the buffer of a failed request
+build/soak_test s3://mybucket/test/ 600         # mixed uploads and downloads, every byte verified
+```
+
+`RELEASING.md` describes how a release is made and tested.
+
+## Limits
+
+- Only x86_64, RoCE v2 and IPv4 are tested. InfiniBand and arm64 are not.
+- On a bonded NIC verbs3 opens a single DC target, so uploads may use only one of the ports. Not tested.
+- No GPU memory. No download of whole prefixes, and no deleting.
+
+## Credits and license
+
+`src/rdma.cpp` started from the host-memory RDMA client of the
+[Versity S3 Gateway](https://github.com/versity/versitygw). Thanks to its authors. `THIRD_PARTY_NOTICES` has the
+details, also for the libraries in the release binary.
+
+Copyright (C) 2026 Blake Golliher ([blakegolliher](https://github.com/blakegolliher)).
+Licensed under the [GNU General Public License v3.0 only](LICENSE).
+
+NVIDIA, ConnectX, cuObject and CUDA are trademarks of NVIDIA Corporation.

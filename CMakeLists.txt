@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+cmake_minimum_required(VERSION 3.20)
+project(verbs3 VERSION 0.2.0 LANGUAGES CXX)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -g1")
+
+find_package(Threads REQUIRED)
+if(STATIC_DEPS) # directory with static builds of libcurl and OpenSSL, see packaging/
+  add_library(deps INTERFACE)
+  target_include_directories(deps INTERFACE ${STATIC_DEPS}/include)
+  target_compile_definitions(deps INTERFACE CURL_STATICLIB)
+  target_link_libraries(deps INTERFACE ${STATIC_DEPS}/lib/libcurl.a ${STATIC_DEPS}/lib/libssl.a
+    ${STATIC_DEPS}/lib/libcrypto.a -static-libstdc++ -static-libgcc)
+else()
+  find_package(CURL REQUIRED)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  add_library(deps INTERFACE)
+  target_link_libraries(deps INTERFACE CURL::libcurl OpenSSL::Crypto)
+endif()
+# Only the headers. The libraries are loaded at run time, see src/verbs_loader.cpp.
+find_path(VERBS_INCLUDE infiniband/mlx5dv.h REQUIRED)
+
+file(GLOB SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+list(REMOVE_ITEM SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
+add_library(core STATIC ${SOURCES})
+target_compile_options(core PRIVATE -Wall -Wextra)
+target_include_directories(core PUBLIC ${CMAKE_SOURCE_DIR}/src SYSTEM PUBLIC ${VERBS_INCLUDE})
+target_link_libraries(core PUBLIC deps Threads::Threads ${CMAKE_DL_LIBS})
+
+add_executable(verbs3 src/main.cpp)
+target_compile_options(verbs3 PRIVATE -Wall -Wextra)
+target_compile_definitions(verbs3 PRIVATE VERBS3_VERSION="${PROJECT_VERSION}")
+target_link_libraries(verbs3 PRIVATE core)
+install(TARGETS verbs3 RUNTIME DESTINATION bin)
+
+enable_testing()
+add_executable(unit_tests tests/unit.cpp)
+target_link_libraries(unit_tests PRIVATE core)
+add_test(NAME unit COMMAND unit_tests)
+foreach(t revoked faults soak) # these need an object store
+  add_executable(${t}_test EXCLUDE_FROM_ALL tests/${t}.cpp)
+  target_link_libraries(${t}_test PRIVATE core)
+endforeach()

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <curl/curl.h>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "util.h"
+
+using StringMap = std::map<std::string, std::string>;
+using StringPairs = std::vector<std::pair<std::string, std::string>>;
+
+struct Endpoint {
+    bool tls = false;
+    std::string host; // as the user wrote it
+    int port = 0;
+    std::vector<std::string> ips;
+    std::string authority() const { return port == (tls ? 443 : 80) ? host : host + ":" + std::to_string(port); }
+};
+
+// One way to reach a server
+struct Path {
+    size_t endpoint = 0; // index into S3Config::endpoints
+    std::string ip{};
+    size_t nic = 0;       // for callers, not used here
+    std::string source{}; // local IPv4 address, empty: the system chooses
+};
+
+struct S3Config {
+    std::vector<Endpoint> endpoints;
+    std::vector<Path> paths;
+    std::string region;
+    std::string accessKey, secretKey, sessionToken; // the token may be empty
+    std::string caFile;                             // empty: libcurl's default
+    bool insecure = false;                          // don't check TLS certificates
+    int verbose = 0;
+};
+
+// The arguments are the command-line flags, empty if not given. Throws Error.
+S3Config loadS3Config(const std::string& endpoint, const std::string& profile, const std::string& region);
+
+struct S3Request {
+    std::string method; // GET, PUT, POST, HEAD or DELETE
+    std::string bucket;
+    std::string key;                 // raw bytes, like the query; may be empty
+    StringPairs query, headers;
+    const char* rdmaToken = nullptr; // set: the payload moves by RDMA, and the HTTP body is empty
+    uint64_t payloadLen = 0;         // only for the time limit
+    const void* body = nullptr;      // only for PUT and POST
+    size_t bodyLen = 0;
+    void* sink = nullptr;            // where the body of a 2xx response goes
+    size_t sinkLen = 0;
+    size_t maxBody = 64 * 1024;      // how much is kept of a body that doesn't go to the sink
+};
+
+struct S3Response {
+    CURLcode curl = CURLE_OK;
+    std::string curlError;
+    long status = 0;   // 0: no response
+    StringMap headers; // lower-case names
+    std::string body;
+    uint64_t sinkBytes = 0;
+    double seconds = 0;
+    std::string serverIp;
+    std::string requestHead, responseHead; // only if verbose, without secrets
+    bool ok() const { return curl == CURLE_OK && status / 100 == 2; }
+    std::string header(const std::string& n) const { return headers.count(toLower(n)) ? headers.at(toLower(n)) : ""; }
+    std::string error() const; // one line for the user, empty if ok()
+};
+
+struct SigningKey {
+    std::string date, key; // deriving a key is expensive, and it is valid for a whole day
+};
+// Signature Version 4: the value of the Authorization header. Path and query must be encoded as in the URL. All of the
+// headers are signed. Their names are in lower case, and x-amz-date and x-amz-content-sha256 must be among them.
+std::string authorization(const S3Config& cfg, SigningKey& cache, const std::string& method, const std::string& path,
+                          const std::string& query, const StringMap& headers);
+
+// One connection, which carries one request at a time and stays open in between
+class S3Conn {
+public:
+    S3Conn(const S3Config& cfg, size_t index); // index modulo the number of paths picks the path
+    ~S3Conn() { curl_easy_cleanup(curl); }
+    S3Conn(const S3Conn&) = delete;
+    S3Response run(const S3Request& req) { return finish(curl_easy_perform(start(req))); }
+    // The same in two steps, for curl_multi. CURLOPT_PRIVATE is the S3Conn*. The request must stay valid in between.
+    CURL* start(const S3Request& req);
+    S3Response finish(CURLcode result);
+    CURL* handle() const { return curl; }
+    // Once the flag is true, a request has 3 more seconds: enough for a healthy server to say what happened to it
+    void cancelOn(const std::atomic<bool>* flag) { cancelFlag = flag; }
+    bool cancelled() const { return cancelFlag && *cancelFlag; }
+    const Path& path() const { return route; }
+
+private:
+    static size_t onHeader(char* data, size_t size, size_t count, void* self);
+    static size_t onBody(char* data, size_t size, size_t count, void* self);
+    static int onProgress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
+    static int onDebug(CURL*, curl_infotype type, char* data, size_t size, void* self);
+
+    const S3Config& cfg;
+    const Path& route;
+    CURL* curl;
+    std::unique_ptr<curl_slist, void (*)(curl_slist*)> connectTo, headerList;
+    char errorBuffer[CURL_ERROR_SIZE];
+    SigningKey signingKey;
+    const std::atomic<bool>* cancelFlag = nullptr;
+    // The request in flight, and when it noticed the flag
+    const S3Request* request = nullptr;
+    S3Response response;
+    double cancelSeen = 0;
+};
+
+std::string uriEncode(const std::string& s, bool keepSlash);
+std::string xmlValue(const std::string& xml, const std::string& tag); // entities stay as they are
+// Empty if the server confirmed that all bytes moved by RDMA, otherwise the reason, for the user
+std::string rdmaProblem(const S3Response& r, bool put, uint64_t size);
