@@ -23,10 +23,11 @@ namespace verbs3 {
 
 struct StoreRequest {
   std::string method;
-  std::string key;    // decoded; empty if the request is for the bucket itself
-  StringMap query;    // decoded
-  StringMap headers;  // lower-case names
-  std::string body;   // cleared in the log
+  std::string key;     // decoded; empty if the request is for the bucket itself
+  StringMap query;     // decoded
+  StringMap headers;   // lower-case names
+  std::string body;    // cleared in the log
+  std::string client;  // its IPv4 address
   bool Has(const std::string& name) const { return query.count(name) > 0; }
 };
 
@@ -81,7 +82,7 @@ class FakeStore {
   };
 
   void Accept();
-  void Serve(int connection);
+  void Serve(int connection, const std::string& client);
   StoreReply Handle(StoreRequest& request, const Fault& fault);
   StoreReply Get(const StoreRequest& request, const Fault& fault);
   StoreReply List(const StoreRequest& request);

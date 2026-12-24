@@ -3,9 +3,9 @@
 #include "options.h"
 
 #include <algorithm>
-#include <numeric>
 #include <utility>
 
+#include "route.h"
 #include "util.h"
 
 S3Url parseS3Url(const std::string& url)
@@ -26,35 +26,17 @@ S3Url parseS3Prefix(const std::string& url)
     return u;
 }
 
-// Pick the NICs, and give every path to the server one of them. A path uses the same NIC for its HTTP
-// requests and for RDMA. That matters for safety: within one NIC, the HTTP reply can't become visible in
-// memory before the RDMA data that came before it. Between two NICs, nothing guarantees that order.
 void Session::chooseNics(const Options& opt)
 {
-    if(opt.nics.empty()) { // follow the routing table
-        for(Path& p : s3.paths) {
-            const std::string local = localAddressFor(p.ip);
-            const auto known = std::find_if(nics.begin(), nics.end(), [&](const Nic& n) { return n.ipv4 == local; });
-            p.nic = size_t(known - nics.begin());
-            if(known == nics.end())
-                nics.push_back(nicWithAddress(local));
-        }
-        return;
+    const std::vector<Nic> available = roceNics();
+    if(opt.nics.empty()) {
+        nics = followRoutes(s3.paths, available, localAddressFor);
+    } else {
+        nics = nicsNamed(opt.nics, available);
+        s3.paths = pathsThrough(nics, s3.paths);
     }
-    for(size_t pos = 0; pos <= opt.nics.size();) {
-        const size_t comma = std::min(opt.nics.find(',', pos), opt.nics.size());
-        nics.push_back(nicByName(trim(opt.nics.substr(pos, comma - pos))));
-        pos = comma + 1;
-    }
-    // Every address through every NIC, ordered so that any number of connections is spread evenly
-    const std::vector<Path> addresses = std::exchange(s3.paths, {});
-    const size_t a = addresses.size(), n = nics.size();
-    for(size_t i = 0; i < a * n; i++) {
-        Path p = addresses[i % a];
-        p.nic = (i + i / std::lcm(a, n)) % n;
-        p.source = nics[p.nic].ipv4;
-        s3.paths.push_back(p);
-    }
+    for(Nic& n : nics)
+        readDetails(n);
 }
 
 Session::Session(const Options& opt, bool useRdma) : s3(loadS3Config(opt.endpoint, opt.profile, opt.region))

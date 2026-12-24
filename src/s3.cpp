@@ -419,10 +419,25 @@ S3Response S3Conn::finish(CURLcode result)
         response.curlError = firstSet({response.curlError, errorBuffer, curl_easy_strerror(result)});
     if(response.status < 200) // the connection broke after a 100 Continue
         response.status = 0, response.headers.clear();
+    if(result == CURLE_INTERFACE_FAILED)
+        response.curlError = "can't connect from the local address " + route.source + ": " + response.curlError;
+    checkLocalAddress();
     curl_easy_getinfo(curl.get(), CURLINFO_TOTAL_TIME, &response.seconds);
     response.requestHead = withoutSecrets(response.requestHead);
     response.responseHead = withoutSecrets(response.responseHead);
     return std::move(response);
+}
+
+// Another local address can mean another NIC. Then the reply says nothing about the RDMA data, see route.h.
+void S3Conn::checkLocalAddress()
+{
+    const char* used = nullptr;
+    if(curl_easy_getinfo(curl.get(), CURLINFO_LOCAL_IP, &used) != CURLE_OK || !used || !*used) // it never connected
+        return;
+    if(route.source.empty() || route.source == used)
+        return;
+    response.curl = CURLE_INTERFACE_FAILED;
+    response.curlError = std::string("the connection uses the local address ") + used + " instead of " + route.source;
 }
 
 template<typename Function> size_t S3Conn::contain(Function function) noexcept

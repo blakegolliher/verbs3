@@ -213,30 +213,36 @@ size_t FakeStore::Count(const std::string& method) const {
 
 void FakeStore::Accept() {
   for (;;) {
-    const int connection = accept(listener_, nullptr, nullptr);
+    sockaddr_in peer{};
+    socklen_t size = sizeof(peer);
+    const int connection =
+        accept(listener_, reinterpret_cast<sockaddr*>(&peer), &size);
     if (connection < 0) {
       return;
     }
+    char client[INET_ADDRSTRLEN] = "";
+    inet_ntop(AF_INET, &peer.sin_addr, client, sizeof(client));
     const int on = 1;
     setsockopt(connection, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
     const std::lock_guard lock(mutex_);
     connections_.push_back(connection);
-    threads_.emplace_back([this, connection] {
+    threads_.emplace_back([this, connection, client = std::string(client)] {
       if (on_thread_start != nullptr) {
         on_thread_start();
       }
-      Serve(connection);
+      Serve(connection, client);
     });
   }
 }
 
-void FakeStore::Serve(int connection) {
+void FakeStore::Serve(int connection, const std::string& client) {
   std::string buffer;
   for (;;) {
     StoreRequest request;
     if (!ReadRequest(connection, buffer, request)) {
       break;
     }
+    request.client = client;
     std::function<Fault(const StoreRequest&)> plan;
     {
       const std::lock_guard lock(mutex_);

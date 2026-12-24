@@ -143,7 +143,7 @@ verbs3 --version
 | `--compare` | `bench`: run RDMA, then TCP |
 | `--duration SEC` | `bench`: length of each phase, after 3 seconds of warm-up. Default 10. |
 | `--insecure` | Skip TLS certificate checks |
-| `--nics LIST` | Spread the work over these NICs, such as `mlx5_0,mlx5_1`. Default: the NIC that the route to the server uses. |
+| `--nics LIST` | Spread the work over these NICs, such as `mlx5_0,mlx5_1`, or their IPv4 addresses. Default: the NIC that the route to the server uses. |
 | `--traffic-class N` | RoCE traffic class, if the system doesn't set one. See below. |
 | `--dc-key KEY` | Must match the server's. Default `0xffeeddcc`. |
 | `-v`, `-vv` | Explain the RDMA side. `-vv` adds the full headers. |
@@ -201,6 +201,11 @@ A buffer of a failed request is never used again, because the server might still
 alone isn't safe: the NIC tends to give the next registration the same key, which makes the old token
 valid again. verbs3 moves to a new address, and leaves the old one without access rights.
 
+The HTTP requests and the RDMA data of a connection must use the same NIC, because only then does the reply arrive
+after the data. So verbs3 binds every connection to the address of its NIC, and accepts no reply on a connection
+that has another one. That is an address and not a cable: with routing by policy, or with a bond, the system
+decides which port packets really take. The port counters show it (`-v`).
+
 `cp` and `sync` also check the size of the stored object afterwards. `check` compares every byte, once
 over RDMA and once over plain HTTP, and looks at the NIC's counters.
 
@@ -231,6 +236,8 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 |---|---|
 | `the RDMA libraries are not installed` | Install the packages that the message names. |
 | `is not an RDMA NIC with a RoCE v2 address` | The route to the endpoint uses another NIC. Check `ip route get <address>`, or choose one with `--nics`. |
+| `has several addresses` | Give `--nics` the IPv4 address to use instead of the name. |
+| `can't connect from the local address` | The NIC lost its address, or can't reach the server. |
 | `the server declined RDMA` | S3 over RDMA isn't enabled for this bucket or this address. |
 | `it ignored the RDMA token` | The server doesn't support S3 over RDMA. |
 | `NO DATA ARRIVED`, `data is missing` | The RDMA transfer failed. The MTU may differ between client and server: compare `active_mtu` in `ibv_devinfo` with the server. |

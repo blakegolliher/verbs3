@@ -30,7 +30,7 @@ struct Path {
     size_t endpoint = 0; // index into S3Config::endpoints
     std::string ip{};
     size_t nic = 0;       // for callers, not used here
-    std::string source{}; // local IPv4 address, empty: the system chooses
+    std::string source{}; // the local IPv4 address that connections have to use, empty: any
 };
 
 struct S3Config {
@@ -125,6 +125,8 @@ public:
     const Path& path() const { return route; }
 
 private:
+    void checkLocalAddress();
+
     using HeaderList = std::unique_ptr<curl_slist, void (*)(curl_slist*)>;
     struct Cleanup {
         void operator()(CURL* easy) const { curl_easy_cleanup(easy); }

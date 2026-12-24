@@ -23,6 +23,8 @@ Answer classify(const S3Response& r)
 {
     if(r.httpSucceeded())
         return Answer::kSuccess;
+    if(r.curl == CURLE_INTERFACE_FAILED && r.status == 0) // no connection from this address, and that won't change
+        return Answer::kPermanentError;
     // 502 and 504 come from a gateway that got no answer from the server behind it
     if(r.curl != CURLE_OK || r.status == 0 || r.status == 502 || r.status == 504)
         return Answer::kUnclear;
@@ -35,6 +37,8 @@ Answer classify(const S3Response& r)
 bool retryable(const S3Response& r, bool rdma)
 {
     const RdmaReply reply = classifyReply(r.header("x-amz-rdma-reply"));
+    if(r.curl == CURLE_INTERFACE_FAILED)
+        return false;
     if(r.curl == CURLE_ABORTED_BY_CALLBACK || r.curl == CURLE_WRITE_ERROR) // cancelled, or a body we didn't ask for
         return false;
     if(rdma && (reply == RdmaReply::Declined || (reply == RdmaReply::Absent && r.status / 100 == 2)))

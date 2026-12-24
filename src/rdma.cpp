@@ -83,6 +83,9 @@ Device::Device(const Nic& n, const RdmaSettings& settings)
     // An unused entry of the table can be read, it is all zeros
     if(ibv_query_gid(context.get(), portNumber, nic.gidIndex, &gid) != 0 || gid.global.interface_id == 0)
         throw nicError(nic, strf("there is no GID %d on port %d", nic.gidIndex, nic.port), errno);
+    // The server's RDMA goes to the GID, and our HTTP requests come from the address. Both have to be the same NIC.
+    if(!std::equal(std::begin(gid.raw), std::end(gid.raw), gidOf(nic.ipv4).begin()))
+        throw nicError(nic, strf("GID %d on port %d is no longer that of ", nic.gidIndex, nic.port) + nic.ipv4);
 
     // The target needs both queues to exist, but RDMA reads and writes don't use them. So they are minimal.
     pd.reset(require(nic, "could not allocate a protection domain", [&] { return ibv_alloc_pd(context.get()); }));
