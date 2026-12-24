@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+#include "hardware/hardware_tests.h"
+#include "util.h"
+
+namespace verbs3 {
+
+S3Url ParseTestPrefix(const std::string& url) {
+  const S3Url parent = parseS3Prefix(url);
+  if (parent.key.empty()) {
+    throw Error("give a prefix that is meant for tests, such as "
+                "s3://bucket/test/, and not a whole bucket: " + url);
+  }
+  return parent;
+}
+
+double ParseSeconds(const std::string& text) {
+  char* end = nullptr;
+  const double seconds = std::strtod(text.c_str(), &end);
+  if (text.empty() || *end != '\0' || !std::isfinite(seconds) || seconds <= 0) {
+    throw Error("'" + text + "' is not a number of seconds above 0");
+  }
+  return seconds;
+}
+
+int HardwareTestMain(const char* name, const std::function<bool()>& test) {
+  try {
+    const bool passed = test();
+    std::puts(passed ? "ALL PASSED" : "FAILED");
+    return passed ? 0 : 1;
+  } catch (const std::exception& e) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "%s: %s\n", name, e.what());
+    return 1;
+  }
+}
+
+}  // namespace verbs3

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+//   faults_test s3://bucket/prefix/ [nics]
+#include "hardware/hardware_tests.h"
+#include "util.h"
+
+int main(int argc, char** argv) {
+  return verbs3::HardwareTestMain("faults_test", [&] {
+    if (argc != 2 && argc != 3) {
+      throw Error("usage: faults_test s3://bucket/prefix/ [nics]");
+    }
+    const S3Url parent = verbs3::ParseTestPrefix(argv[1]);
+    Options options;
+    options.nics = argc == 3 ? argv[2] : "";
+    const Session session(options, true);
+    return verbs3::RunFaultsTest(
+        {session.s3, session.nics, *session.rdma, parent}, {});
+  });
+}

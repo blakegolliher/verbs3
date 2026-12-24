@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "hardware/owned_objects.h"
+
+#include <cstdio>
+
+#include "util.h"
+
+namespace verbs3 {
+namespace {
+
+constexpr int kDeleteAttempts = 3;
+
+std::string RandomId() {
+  uint64_t id = 0;
+  fillRandom(&id, sizeof(id));
+  return strf("%016llx", static_cast<unsigned long long>(id));
+}
+
+// Returns why the object may still exist, or nothing if it is gone.
+std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
+                             const std::string& key) {
+  S3Request request;
+  request.bucket = bucket;
+  request.key = key;
+  std::string problem;
+  for (int attempt = 0; attempt < kDeleteAttempts; ++attempt) {
+    request.method = "DELETE";
+    const S3Response deleted = connection.run(request);
+    request.method = "HEAD";
+    const S3Response found = connection.run(request);
+    if (found.status == 404) {
+      return "";
+    }
+    problem = deleted.ok() ? "it still exists" : deleted.error();
+  }
+  return problem;
+}
+
+}  // namespace
+
+OwnedObjects::OwnedObjects(const S3Url& parent, const std::string& test)
+    : bucket_(parent.bucket),
+      prefix_(parent.key + test + "-" + RandomId() + "/") {}
+
+std::string OwnedObjects::Claim(const std::string& name) {
+  const std::string key = prefix_ + name;
+  const std::lock_guard lock(mutex_);
+  keys_.insert(key);
+  return key;
+}
+
+size_t OwnedObjects::size() const {
+  const std::lock_guard lock(mutex_);
+  return keys_.size();
+}
+
+bool OwnedObjects::DeleteAll(const S3Config& config) {
+  const std::lock_guard lock(mutex_);
+  if (keys_.empty()) {
+    return true;
+  }
+  S3Conn connection(config, 0);
+  size_t left = 0;
+  for (const std::string& key : keys_) {
+    const std::string problem = DeleteAndConfirm(connection, bucket_, key);
+    if (!problem.empty()) {
+      ++left;
+      std::printf("  NOT DELETED  s3://%s/%s: %s\n", bucket_.c_str(),
+                  key.c_str(), problem.c_str());
+    }
+  }
+  if (left > 0) {
+    std::printf("  %zu of this run's %zu objects may be left below s3://%s/%s\n",
+                left, keys_.size(), bucket_.c_str(), prefix_.c_str());
+  }
+  return left == 0;
+}
+
+}  // namespace verbs3

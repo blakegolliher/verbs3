@@ -43,7 +43,23 @@ enable_testing()
 add_executable(unit_tests tests/unit.cpp)
 target_link_libraries(unit_tests PRIVATE core)
 add_test(NAME unit COMMAND unit_tests)
-foreach(t revoked faults soak) # these need an object store
-  add_executable(${t}_test EXCLUDE_FROM_ALL tests/${t}.cpp)
-  target_link_libraries(${t}_test PRIVATE core)
+
+add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cpp tests/hardware/hardware_main.cpp
+  tests/hardware/owned_objects.cpp tests/hardware/revoked.cpp tests/hardware/soak.cpp)
+target_compile_options(hardware_tests PRIVATE -Wall -Wextra)
+target_include_directories(hardware_tests PUBLIC ${CMAKE_SOURCE_DIR}/tests)
+target_link_libraries(hardware_tests PUBLIC core)
+foreach(t revoked faults soak) # these need an object store and an RDMA NIC
+  add_executable(${t}_test EXCLUDE_FROM_ALL tests/hardware/${t}_main.cpp)
+  target_link_libraries(${t}_test PRIVATE hardware_tests)
 endforeach()
+
+# Offline tests with a fake store and a fake NIC
+add_library(test_support STATIC tests/support/fake_nic.cpp tests/support/fake_store.cpp tests/support/testing_main.cpp)
+target_compile_options(test_support PRIVATE -Wall -Wextra)
+target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
+target_link_libraries(test_support PUBLIC core)
+add_executable(hardware_model_test tests/hardware_model_test.cpp)
+target_link_libraries(hardware_model_test PRIVATE hardware_tests test_support)
+target_compile_options(hardware_model_test PRIVATE -Wall -Wextra)
+add_test(NAME hardware_model COMMAND hardware_model_test)
