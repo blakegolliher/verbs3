@@ -36,4 +36,4 @@ std::array<uint8_t, 16> gidOf(const std::string& ipv4);
 using Counters = std::map<std::string, uint64_t>;
 Counters readCounters(const std::vector<Nic>& nics); // the sum
 Counters operator-(const Counters& after, const Counters& before);
-void printCounters(const Counters& delta);
+void printCounters(const Counters& delta, const char* period = "this run");

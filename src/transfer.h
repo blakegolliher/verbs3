@@ -29,8 +29,9 @@ EngineConfig engineConfig(const Options& opt, const Session& s, const Totals& t,
 // A connection for requests before and after the transfer, which end with Ctrl-C
 std::unique_ptr<S3Conn> controlConnection(const Session& s);
 
-// engine.run(), and with -v also what the NICs counted
-RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress& progress);
+// engine.run(), and with -v also what the NICs counted in `period`. Without it, nothing reads the counters.
+RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress* progress,
+                     const char* period = "this run");
 
 void printSetup(const Options& opt, const Session& s, const Engine& e, double seconds);
 void printLimit(const BufferPlan& plan); // if memory keeps the job from being as fast as it could be

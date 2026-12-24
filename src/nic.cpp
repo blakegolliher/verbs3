@@ -168,9 +168,9 @@ Counters operator-(const Counters& after, const Counters& before)
     return d;
 }
 
-void printCounters(const Counters& delta)
+void printCounters(const Counters& delta, const char* period)
 {
-    printf("NIC counters for this run (whole port, so other traffic counts too):\n");
+    printf("NIC counters for %s (whole port, so other traffic counts too):\n", period);
     for(const auto& [k, v] : delta) {
         const bool loss = k == "out_of_sequence" || k == "packet_seq_err" || k == "local_ack_timeout_err" ||
             k == "rnr_nak_retry_err";

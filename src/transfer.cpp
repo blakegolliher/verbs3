@@ -48,13 +48,15 @@ std::unique_ptr<S3Conn> controlConnection(const Session& s)
     return c;
 }
 
-RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress& progress)
+RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress* progress,
+                     const char* period)
 {
-    const Counters before = opt.verbose ? readCounters(s.nics) : Counters{};
-    RunStats st = engine.run(source, &progress);
-    if(opt.verbose && !s.nics.empty())
-        printCounters(readCounters(s.nics) - before);
-    return st;
+    if(!opt.verbose || s.nics.empty())
+        return engine.run(source, progress);
+    const Counters before = readCounters(s.nics);
+    RunStats stats = engine.run(source, progress);
+    printCounters(readCounters(s.nics) - before, period);
+    return stats;
 }
 
 void printLimit(const BufferPlan& plan)

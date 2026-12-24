@@ -407,6 +407,7 @@ CURL* S3Conn::start(const S3Request& req)
     const long receiveSize = download ? long(download->size) : 0;
     set(CURLOPT_BUFFERSIZE, std::clamp(receiveSize, 16L << 10, long(CURL_MAX_READ_SIZE)));
     set(CURLOPT_TIMEOUT_MS, long(60000 + payloadSize(req.payload) / 10000)); // 10 MB/s
+    started = now();
     return curl.get();
 }
 
@@ -422,7 +423,7 @@ S3Response S3Conn::finish(CURLcode result)
     if(result == CURLE_INTERFACE_FAILED)
         response.curlError = "can't connect from the local address " + route.source + ": " + response.curlError;
     checkLocalAddress();
-    curl_easy_getinfo(curl.get(), CURLINFO_TOTAL_TIME, &response.seconds);
+    response.seconds = now() - started;
     response.requestHead = withoutSecrets(response.requestHead);
     response.responseHead = withoutSecrets(response.responseHead);
     return std::move(response);

@@ -161,6 +161,12 @@ they are complete.
 It doesn't follow symlinks, and it lists everything it skipped. At the end it lists the prefix and
 checks the size of every object.
 
+**`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
+requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt
+of a request; p50 and p99 are nearest ranks, exact to half a percent. `n/a` means that there was nothing to measure.
+With `--compare`, RDMA and TCP get the same number of requests of the same size, one after the other. That compares
+the cost of the same work. It doesn't show the best that each could do with settings of its own.
+
 **On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C or
 a fatal error it aborts open multipart uploads and exits with an error.
 

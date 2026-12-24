@@ -60,7 +60,6 @@ public:
     // The request of this task failed for good. False: that ends the run.
     virtual bool tolerate(const Task&, const S3Response&, const std::string& /*problem*/) { return false; }
     virtual bool complete() const { return false; } // everything was transferred and finished
-    virtual double start() const { return 0; }      // latencies of earlier requests don't count
 };
 
 struct EngineConfig {
@@ -86,7 +85,6 @@ void printRetries(const RetryStats& stats); // nothing if there were none
 struct RunStats {
     uint64_t bytes = 0;
     double seconds = 0;
-    std::vector<float> latencies; // of data requests, in seconds
     double waitingForDisk = 0, waitingForNetwork = 0; // average number of slots
     RetryStats retries;
 };
@@ -144,7 +142,7 @@ private:
         Task task;
         SlotState state = SlotState::kIdle;
         int failures = 0; // of the task's request
-        double started = 0, retryAt = 0;
+        double retryAt = 0;
 
         char* data() const { return buffer ? buffer->data() : nullptr; }
     };
@@ -158,7 +156,6 @@ private:
         std::unordered_map<CURL*, Slot*> slotOf;
         std::array<std::atomic<size_t>, SLOT_STATES> slotsIn{}; // only the worker changes it, others may read it
         std::atomic<uint64_t> bytes{0};                         // the same
-        std::vector<float> latencies;
 
         // The slots whose fill or drain ended. An I/O thread that puts one here is done with it.
         std::mutex mutex;

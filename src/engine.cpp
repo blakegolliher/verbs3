@@ -348,7 +348,6 @@ void Engine::startRequest(Worker& w, Slot& s)
         s.stamp = stampBuffer(s.data(), size);
 
     CURL* const easy = s.conn->start(s.task.req);
-    s.started = now();
     checkMulti(curl_multi_add_handle(w.multi.get(), easy), "start a request");
     s.exposed = rdma;
     enter(w, s, SlotState::kSending);
@@ -358,7 +357,6 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
 {
     checkMulti(curl_multi_remove_handle(w.multi.get(), s.conn->handle()), "end a request");
     enter(w, s, SlotState::kIdle);
-    const double seconds = now() - s.started;
     const S3Response r = s.conn->finish(result);
     const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
 
@@ -383,8 +381,6 @@ void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
     }
 
     s.exposed = false; // the server says that it is done, and all of the data is there
-    if(s.task.len && s.started >= source_->start())
-        w.latencies.push_back(float(seconds));
     switch(source_->finish(s.task, r, s.data())) {
         case FinishAction::kDrain: return submit(w, s, IoOperation::kDrain);
         case FinishAction::kComplete: return taskDone(w, s);
@@ -563,10 +559,8 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
     stop_ = false;
     failure_ = nullptr;
     retries_ = {};
-    for(auto& w : workers_) {
+    for(auto& w : workers_)
         w->bytes = 0;
-        w->latencies.clear();
-    }
     RunStats stats;
     std::atomic<size_t> finished{0};
     const double start = now();
@@ -597,8 +591,6 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
 
     stats.bytes = bytesDone();
     stats.retries = std::move(retries_);
-    for(auto& w : workers_)
-        stats.latencies.insert(stats.latencies.end(), w->latencies.begin(), w->latencies.end());
     try {
         throwFailure();
     }

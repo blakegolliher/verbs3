@@ -218,7 +218,8 @@ RunStats upload(const Options& opt, const Session& s, const FileSet& set, const 
 
     UploadSource source(set, to, part);
     try {
-        return runTransfer(opt, s, engine, source, {"Uploading", t.bytes, set.files.size(), &source.filesDone});
+        const Progress progress{"Uploading", t.bytes, set.files.size(), &source.filesDone};
+        return runTransfer(opt, s, engine, source, &progress);
     }
     catch(...) {
         printf("\n");

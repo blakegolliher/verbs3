@@ -85,7 +85,7 @@ struct S3Response {
     StringMap headers; // lower-case names
     std::string body;       // unless it was the payload
     size_t downloaded = 0;  // bytes of the payload that came over HTTP
-    double seconds = 0;
+    double seconds = 0; // from start() to finish()
     std::string serverIp;
     std::string requestHead, responseHead; // only if verbose, without secrets
     // Says nothing about the operation: S3 can report an error in the body of a success.
@@ -154,10 +154,10 @@ private:
     SigningKey signingKey;
     const std::atomic<bool>* cancelFlag = nullptr;
     double deadline = std::numeric_limits<double>::infinity();
-    // The request in flight, and when it noticed that it is cancelled
+    // The request in flight, when it started, and when it noticed that it is cancelled
     const S3Request* request = nullptr;
     S3Response response;
-    double cancelSeen = 0;
+    double started = 0, cancelSeen = 0;
     bool callbackFailed = false;
 };
 
