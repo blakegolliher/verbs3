@@ -213,8 +213,8 @@ RunStats upload(const Options& opt, const Session& s, const FileSet& set, const 
     Totals t;
     for(const LocalFile& f : set.files)
         add(t, f.state.size, part);
-    Engine engine(s.s3, engineConfig(opt, t, part), s.rdma.get());
-    printSetup(opt, s, engine, std::min(part, std::max<uint64_t>(t.largest, 1)), now() - t0);
+    Engine engine(s.s3, engineConfig(opt, s, t, part), s.rdma.get());
+    printSetup(opt, s, engine, now() - t0);
 
     UploadSource source(set, to, part);
     try {

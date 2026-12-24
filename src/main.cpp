@@ -146,7 +146,7 @@ int main(int argc, char** argv)
             return 0;
         }
         const Options d;
-        fprintf(o.command == "help" ? stdout : stderr, USAGE, d.threads, humanBytes(d.partSize).c_str(),
+        fprintf(o.command == "help" ? stdout : stderr, USAGE, DEFAULT_THREADS, humanBytes(d.partSize).c_str(),
             d.duration, DEFAULT_DC_KEY);
         return o.command == "help" ? 0 : 2;
     }

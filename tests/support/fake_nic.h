@@ -33,6 +33,8 @@ class FakeNic : public Rdma {
   std::atomic<int> registrations_until_failure{-1};
   // The same for ending the access. A registration that can't be ended stays.
   std::atomic<int> revocations_until_failure{-1};
+  // How much memory can be registered at the same time, like with `ulimit -l`.
+  std::atomic<uint64_t> lock_limit{UINT64_MAX};
   // Lets the server use any address, whatever is registered.
   std::atomic<bool> unprotected{false};
 
@@ -49,6 +51,7 @@ class FakeNic : public Rdma {
   std::map<uint32_t, Range> ranges_;  // by remote key
   std::vector<uint32_t> free_keys_;   // given out again, like real NICs do
   uint32_t next_key_ = 0x100;
+  uint64_t locked_ = 0;  // bytes in ranges_
 };
 
 }  // namespace verbs3

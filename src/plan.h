@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// How a job is divided into requests, how many of them are in flight, and the memory that takes. This is decided here,
+// once, before anything is allocated. What the engine allocates and what the user gets to see follow from the plan.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+inline constexpr int DEFAULT_THREADS = 8;
+inline constexpr uint64_t DISK_BLOCK = 4096; // alignment of direct disk I/O
+inline constexpr uint64_t MAX_PARTS = 10000; // of one object. A limit of S3.
+
+// The size of the parts for files of up to `largestFile` bytes: `wanted` in whole disk blocks, or more if S3 would not
+// allow that many parts. Throws Error if there is none, because an RDMA token can't describe more than 4 GiB - 64 KiB.
+uint64_t partSizeFor(uint64_t wanted, uint64_t largestFile);
+
+// 1 for an empty file, because that takes a request too
+uint32_t partCount(uint64_t fileSize, uint64_t partSize);
+
+struct MemoryLimits {
+    uint64_t available = 0; // bytes that programs can still get
+    uint64_t lockable = 0;  // bytes, UINT64_MAX if there is no limit
+};
+MemoryLimits memoryLimits(); // of this process, now
+
+struct Job {
+    uint64_t requestSize = 0; // the most payload of a single request
+    uint64_t requests = UINT64_MAX; // in all; UINT64_MAX: without an end
+    // What the user chose. 0: chosen here, depending on the job and the limits.
+    int threads = 0;
+    int concurrency = 0; // requests in flight per thread
+    // How often every buffer is registered: once per NIC, and 0 times for TCP. Every registration counts as locked
+    // memory of its own, even though all are for the same memory.
+    size_t registrations = 0;
+};
+
+struct BufferPlan {
+    int threads = 1;
+    int concurrency = 1;
+    uint64_t requestSize = 0;
+    std::string limit; // Empty, or the reason why this is less than what would be fastest
+
+    size_t slots() const { return size_t(threads) * size_t(concurrency); } // requests in flight, each with a buffer
+    size_t bufferSize() const; // more than the request, because it is made of whole huge pages
+    uint64_t bytes() const { return slots() * uint64_t(bufferSize()); }
+};
+
+// Keeps what the user chose, or throws Error if that doesn't fit into the limits. What is up to this function gets
+// smaller until it fits.
+//
+// If possible, there is room for one more buffer per thread. A failed RDMA request needs it for its next attempt,
+// because its old buffer ends only after the new one is registered. Without that room, such a retry can fail.
+BufferPlan planBuffers(const Job& job, const MemoryLimits& limits);

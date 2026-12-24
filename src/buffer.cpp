@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "buffer.h"
 
-#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -62,7 +61,7 @@ void Mapping::reserveAddresses()
 TransferBuffer::TransferBuffer(size_t size, Rdma* rdma) : memory(size)
 {
     if(rdma)
-        registration = rdma->registerBuffer(memory.data(), std::min<uint64_t>(size, MAX_TOKEN_BYTES));
+        registration = rdma->registerBuffer(memory.data(), registeredBytes(size));
 }
 
 void TransferBuffer::retire(std::unique_ptr<TransferBuffer> buffer)

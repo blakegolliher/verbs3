@@ -128,9 +128,9 @@ class StrictSource : public Source {
 
 EngineConfig Config(double (*retry_delay)(int)) {
   EngineConfig config;
-  config.threads = 3;
-  config.concurrency = 4;
-  config.partSize = kSize;
+  config.buffers.threads = 3;
+  config.buffers.concurrency = 4;
+  config.buffers.requestSize = kSize;
   config.retryDelay = retry_delay;
   return config;
 }
@@ -224,7 +224,8 @@ std::vector<Cancellation> Cancellations() {
     return source.Stuck();
   };
   const auto requested = [](const StrictSource&, const FakeStore& store) {
-    return store.log().size() >= 24;  // the first half is from openConnections()
+    return store.log().size() >=
+           24;  // the first half is from openConnections()
   };
   return {
       {"before anything", Transfer::kUpload, Step::kNone, Fault{},

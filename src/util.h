@@ -29,6 +29,8 @@ uint64_t availableMemory();                  // MemAvailable, in bytes
 uint64_t lockableMemory();                   // the memlock limit, UINT64_MAX if there is none
 void fillRandom(void* buf, size_t len);
 
+inline constexpr uint64_t MIB = 1024 * 1024;
+
 inline uint64_t roundUp(uint64_t n, uint64_t unit) { return (n + unit - 1) / unit * unit; }
 
 inline double now()

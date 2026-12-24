@@ -26,17 +26,6 @@ S3Url parseS3Prefix(const std::string& url)
     return u;
 }
 
-int autoConcurrency(const Options& opt, uint64_t bufferSize)
-{
-    if(opt.concurrency)
-        return opt.concurrency;
-    // Measured: about 4 GiB in flight fills a 200 Gb/s link, and fewer than 64 requests don't.
-    const uint64_t perThread = opt.threads * std::max<uint64_t>(bufferSize, 1);
-    const uint64_t best = std::clamp<uint64_t>((4ull << 30) / perThread, 8, 32);
-    const uint64_t memory = std::min(availableMemory() / 2, opt.rdma ? lockableMemory() : UINT64_MAX);
-    return int(std::max<uint64_t>(1, std::min(best, memory / perThread)));
-}
-
 // Pick the NICs, and give every path to the server one of them. A path uses the same NIC for its HTTP
 // requests and for RDMA. That matters for safety: within one NIC, the HTTP reply can't become visible in
 // memory before the RDMA data that came before it. Between two NICs, nothing guarantees that order.
@@ -97,4 +86,9 @@ std::string Session::about() const
             n.ibdev.c_str(), n.port, n.netdev.c_str(), n.ipv4.c_str(), n.rate.c_str(), n.activeMtu, n.netMtu,
             n.gidIndex, n.numa);
     return rdma ? s + "RDMA: " + rdma->describe() + "\n" : s;
+}
+
+BufferPlan Session::plan(const Options& opt, uint64_t requestSize, uint64_t requests) const
+{
+    return planBuffers({requestSize, requests, opt.threads, opt.concurrency, rdma ? nics.size() : 0}, memoryLimits());
 }

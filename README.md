@@ -42,7 +42,8 @@ separated by commas. verbs3 spreads its connections across all of them.
 - **A ConnectX-5 or later NIC**, which has the DC transport, with RoCE v2 and an IPv4 address
 - **The RDMA packages of your distribution**: `dnf install rdma-core libibverbs` or
   `apt install ibverbs-providers`
-- **Enough locked memory** for the buffers (`ulimit -l`). By default that is up to 8 GiB; verbs3 prints it.
+- **Enough locked memory** for the buffers (`ulimit -l`). By default that is up to 9 GiB for each NIC, because every
+  NIC locks the buffers once more. With less, verbs3 has fewer requests in flight, and says so.
 - **An object store with S3 over RDMA** that accepts the `x-amz-rdma-token` header (see
   [The protocol](#the-protocol)), enabled for the bucket, and a network set up for RoCE. Client and server must
   use the same MTU.
@@ -135,7 +136,7 @@ verbs3 --version
 | `--profile NAME` | AWS profile. Default: `AWS_PROFILE`. Keys in the environment are used if no `--profile` is given. |
 | `--region NAME` | Region for signing. Default: `AWS_REGION`, the profile, then `us-east-1`. |
 | `--transport rdma\|tcp` | Default `rdma` |
-| `--threads N` | Worker threads. Default 8. |
+| `--threads N` | Worker threads. Default 8, or fewer if memory is short. |
 | `--concurrency N` | Requests in flight **per thread**. By default 8 to 32: more for smaller parts, fewer if memory is short. |
 | `--part-size SIZE` | Part size for uploads and range size for downloads. Default 128M, minimum 5M. |
 | `--skip-unchanged` | `sync`: skip files whose remote copy has the same size and is newer |
@@ -147,8 +148,10 @@ verbs3 --version
 | `--dc-key KEY` | Must match the server's. Default `0xffeeddcc`. |
 | `-v`, `-vv` | Explain the RDMA side. `-vv` adds the full headers. |
 
-Memory use is threads × concurrency × part size, and never more than the job needs. verbs3 refuses to start
-if it doesn't fit.
+Every request in flight has a buffer of its own. So memory use is threads × concurrency × part size, in whole
+2 MiB pages, and never more than the job needs. RDMA also locks this memory, once for every NIC. If memory is short,
+verbs3 takes less of what you didn't set, and prints a note. It never changes what you did set: if that doesn't
+fit, it refuses to start.
 
 **`cp`** uses a single PUT for files up to one part and a multipart upload above that. It raises the part
 size if a file would need more than 10,000 parts. Downloads go to a temporary name and are renamed when

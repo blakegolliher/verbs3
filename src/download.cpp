@@ -127,8 +127,8 @@ int downloadOne(const Options& opt, const S3Url& from, const std::string& path)
             std::to_string(object->size));
     Totals t;
     add(t, object->size, part);
-    Engine engine(s.s3, engineConfig(opt, t, part), s.rdma.get());
-    printSetup(opt, s, engine, std::min(part, std::max<uint64_t>(object->size, 1)), now() - t0);
+    Engine engine(s.s3, engineConfig(opt, s, t, part), s.rdma.get());
+    printSetup(opt, s, engine, now() - t0);
 
     DownloadSource source(from, *object, to, part);
     const RunStats st = runTransfer(opt, s, engine, source, {"Downloading", object->size, 1, &source.filesDone});

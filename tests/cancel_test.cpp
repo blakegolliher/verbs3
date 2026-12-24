@@ -135,8 +135,8 @@ TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   });
   const S3Config config = store.Config();
   EngineConfig engine_config;
-  engine_config.threads = engine_config.concurrency = 1;
-  engine_config.partSize = 10;
+  engine_config.buffers.threads = engine_config.buffers.concurrency = 1;
+  engine_config.buffers.requestSize = 10;
   engine_config.retryDelay = [](int) { return 0.001; };
   Engine engine(config, engine_config, nullptr);
   SingleObject source;

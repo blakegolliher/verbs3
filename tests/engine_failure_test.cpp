@@ -87,9 +87,9 @@ class Fixture {
     FakeStore::on_thread_start = ExemptThread;
     store_ = std::make_unique<FakeStore>(&nic);
     config_ = store_->Config();
-    engine_config_.threads = 2;
-    engine_config_.concurrency = 3;
-    engine_config_.partSize = kSize;
+    engine_config_.buffers.threads = 2;
+    engine_config_.buffers.concurrency = 3;
+    engine_config_.buffers.requestSize = kSize;
     engine_config_.retryDelay = [](int) { return 0.001; };
   }
 

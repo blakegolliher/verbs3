@@ -8,8 +8,6 @@
 
 #include "util.h"
 
-static constexpr uint64_t MAX_PARTS = 10000;
-
 int openDirect(const std::string& path, int flags, mode_t mode)
 {
     int fd = open(path.c_str(), flags | O_DIRECT | O_CLOEXEC, mode);
@@ -29,23 +27,17 @@ void add(Totals& t, uint64_t fileSize, uint64_t partSize)
 
 uint64_t choosePartSize(const Options& opt, uint64_t largest)
 {
-    uint64_t part = roundUp(opt.partSize, DISK_BLOCK);
-    if(largest > part * MAX_PARTS) {
-        part = roundUp(largest / MAX_PARTS + 1, MIB);
+    const uint64_t part = partSizeFor(opt.partSize, largest);
+    if(part > roundUp(opt.partSize, DISK_BLOCK))
         printf("Part size raised to %s, because S3 allows at most 10,000 parts per object.\n", humanBytes(part).c_str());
-    }
-    if(part > MAX_TOKEN_BYTES)
-        throw Error("a file is too large: it would need parts above 4 GiB - 64 KiB");
     return part;
 }
 
-EngineConfig engineConfig(const Options& opt, const Totals& t, uint64_t partSize)
+EngineConfig engineConfig(const Options& opt, const Session& s, const Totals& t, uint64_t partSize)
 {
     EngineConfig c;
+    c.buffers = s.plan(opt, std::min(partSize, t.largest), t.parts);
     c.verbose = opt.verbose;
-    c.partSize = std::max<uint64_t>(DISK_BLOCK, std::min(partSize, t.largest));
-    c.threads = int(std::min<uint64_t>(opt.threads, std::max<uint64_t>(1, t.parts)));
-    c.concurrency = int(std::min<uint64_t>(autoConcurrency(opt, c.partSize), (t.parts + c.threads - 1) / c.threads));
     return c;
 }
 
@@ -65,13 +57,21 @@ RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Sourc
     return st;
 }
 
-void printSetup(const Options& opt, const Session& s, const Engine& e, uint64_t partSize, double seconds)
+void printLimit(const BufferPlan& plan)
 {
+    if(!plan.limit.empty())
+        printf("Note: there are only %zu requests at a time, because %s.\n", plan.slots(), plan.limit.c_str());
+}
+
+void printSetup(const Options& opt, const Session& s, const Engine& e, double seconds)
+{
+    const BufferPlan& plan = e.buffers();
     if(opt.verbose)
         fputs(s.about().c_str(), stdout);
-    printf("Setup took %.2f s: %zu %sbuffers of up to %s (%s%s), %zu connections\n", seconds, e.slots(),
-        s.rdma ? "registered " : "", humanBytes(partSize).c_str(), humanBytes(e.bufferBytes()).c_str(),
-        e.hugePages() ? ", huge pages" : "", e.slots());
+    printf("Setup took %.2f s: %zu %sbuffers of up to %s (%s%s), %zu connections\n", seconds, plan.slots(),
+        s.rdma ? "registered " : "", humanBytes(std::max<uint64_t>(plan.requestSize, 1)).c_str(),
+        humanBytes(plan.bytes()).c_str(), e.hugePages() ? ", huge pages" : "", plan.slots());
+    printLimit(plan);
 }
 
 void printResult(const char* verb, const RunStats& st, bool rdma, size_t files)

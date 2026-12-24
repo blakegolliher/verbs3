@@ -219,7 +219,8 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
   FaultyRdma faulty(target.rdma, sabotage, settings.object_size, nics);
   Engine engine(
       target.s3,
-      {settings.threads, settings.requests_per_thread, settings.object_size, 0},
+      MakeEngineConfig(target, settings.threads, settings.requests_per_thread,
+                       settings.object_size),
       &faulty);
   OwnedObjects owned(target.s3, target.parent, "faults");
   ObjectSource source(owned, sabotage, settings);

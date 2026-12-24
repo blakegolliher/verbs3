@@ -3,10 +3,12 @@
 //
 // The memory for the payload of a request, and how it ends.
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <string>
 
+#include "protocol.h"
 #include "rdma.h"
 
 inline constexpr size_t HUGE_PAGE = 2 * 1024 * 1024;
@@ -42,6 +44,9 @@ private:
 class TransferBuffer {
 public:
     TransferBuffer(size_t size, Rdma* rdma); // null: only for HTTP. Throws Error.
+
+    // How much of a buffer each NIC registers: all of it, or as much as a token can describe
+    static size_t registeredBytes(size_t size) { return std::min<size_t>(size, MAX_TOKEN_BYTES); }
 
     char* data() const { return memory.data(); }
     bool hugePages() const { return memory.hugePages(); }

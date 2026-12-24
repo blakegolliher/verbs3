@@ -222,15 +222,18 @@ int runBench(const Options& opt)
     const double t0 = now();
     Session s(opt, opt.rdma || opt.compare);
     requireUnversionedBucket(*controlConnection(s), url.bucket);
-    const EngineConfig cfg{opt.threads, autoConcurrency(opt, opt.partSize), opt.partSize, opt.verbose};
+    EngineConfig cfg;
+    cfg.buffers = s.plan(opt, opt.partSize);
+    cfg.verbose = opt.verbose;
     Engine engine(s.s3, cfg, s.rdma.get());
     engine.openConnections(url.bucket);
     printf("Endpoint: %zu path%s to the server, %d threads x %d requests, %s per request\n", s.s3.paths.size(),
-        s.s3.paths.size() == 1 ? "" : "s", cfg.threads, cfg.concurrency, humanBytes(opt.partSize).c_str());
+        s.s3.paths.size() == 1 ? "" : "s", cfg.buffers.threads, cfg.buffers.concurrency, humanBytes(opt.partSize).c_str());
     fputs(s.about().c_str(), stdout);
     printf("Setup took %.2f s: %zu %sbuffers (%s%s), %zu connections\n", now() - t0, engine.slots(),
-        s.rdma ? "registered " : "", humanBytes(engine.bufferBytes()).c_str(), engine.hugePages() ? ", huge pages" : "",
+        s.rdma ? "registered " : "", humanBytes(cfg.buffers.bytes()).c_str(), engine.hugePages() ? ", huge pages" : "",
         engine.slots());
+    printLimit(cfg.buffers);
 
     // Enough objects that no two requests share one, and at least 16 GiB so that it isn't one hot spot
     const size_t objects = std::max<size_t>(engine.slots() * 2, (16ull << 30) / opt.partSize);

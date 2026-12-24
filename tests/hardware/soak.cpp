@@ -144,10 +144,11 @@ class SoakSource : public Source {
 }  // namespace
 
 bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
-  Engine engine(target.s3,
-                {settings.threads, settings.requests_per_thread,
-                 settings.largest_object, 0},
-                &target.rdma);
+  Engine engine(
+      target.s3,
+      MakeEngineConfig(target, settings.threads, settings.requests_per_thread,
+                       settings.largest_object),
+      &target.rdma);
   engine.openConnections(target.parent.bucket);
   OwnedObjects owned(target.s3, target.parent, "soak");
   SoakSource source(owned, settings, engine.slots());

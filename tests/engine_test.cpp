@@ -61,9 +61,9 @@ class ListSource : public Source {
 
 EngineConfig SmallEngine() {
   EngineConfig config;
-  config.threads = 1;
-  config.concurrency = 2;
-  config.partSize = 1 << 20;
+  config.buffers.threads = 1;
+  config.buffers.concurrency = 2;
+  config.buffers.requestSize = 1 << 20;
   return config;
 }
 

@@ -7,6 +7,7 @@
 
 #include "engine.h"
 #include "nic.h"
+#include "plan.h"
 #include "rdma.h"
 #include "s3.h"
 
@@ -14,8 +15,8 @@ struct Options {
     std::string command;
     std::vector<std::string> args;
     std::string endpoint, profile, region;
-    int threads = 8;
-    int concurrency = 0; // 0: chosen by autoConcurrency()
+    int threads = 0;     // 0: chosen by planBuffers()
+    int concurrency = 0; // the same
     uint64_t partSize = 128 * 1024 * 1024;
     bool rdma = true;
     bool skipUnchanged = false;
@@ -40,13 +41,11 @@ struct Session {
     std::unique_ptr<Rdma> rdma;
     Session(const Options& opt, bool rdma);
     std::string about() const; // NICs and RDMA settings
+    // The buffers for this many requests of up to this size, with all that the user chose. Throws Error.
+    BufferPlan plan(const Options& opt, uint64_t requestSize, uint64_t requests = UINT64_MAX) const;
 private:
     void chooseNics(const Options& opt);
 };
-
-// Requests per thread for a given buffer size, unless the user chose a number. Small requests need
-// many in flight to fill the link; with large ones that would only waste memory.
-int autoConcurrency(const Options& opt, uint64_t bufferSize);
 
 // All return the process exit code.
 int runCheck(const Options& opt);

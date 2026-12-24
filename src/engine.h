@@ -20,6 +20,7 @@
 #include "buffer.h"
 #include "cancel.h"
 #include "io_pool.h"
+#include "plan.h"
 #include "rdma.h"
 #include "s3.h"
 
@@ -62,9 +63,7 @@ public:
 };
 
 struct EngineConfig {
-    int threads = 0;
-    int concurrency = 0; // per thread
-    size_t partSize = 0;
+    BufferPlan buffers;
     int verbose = 0;
     double (*retryDelay)(int failures) = ::retryDelay; // seconds
 };
@@ -93,7 +92,7 @@ struct RunStats {
 
 class Engine {
 public:
-    // `rdma` is null for TCP. Allocates and registers all buffers.
+    // `rdma` is null for TCP. Allocates and registers all buffers of the plan.
     Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma);
     // A run leaves nothing behind that could still use a member, so the order of the members is all that matters here.
     ~Engine() = default;
@@ -111,8 +110,8 @@ public:
 
     void fillBuffers(); // with random data
     void useRdma(bool on) { overRdma_ = on && rdma_; } // switch transport between runs; buffers stay registered
-    size_t slots() const { return size_t(cfg_.threads) * cfg_.concurrency; }
-    size_t bufferBytes() const { return slots() * bufSize_; }
+    const BufferPlan& buffers() const { return cfg_.buffers; }
+    size_t slots() const { return cfg_.buffers.slots(); }
     bool hugePages() const; // for all buffers
 
 private:

@@ -14,6 +14,10 @@ class FakeRegistration : public RdmaBuffer {
   FakeRegistration(FakeNic& nic, uint64_t address, uint64_t size)
       : nic_(nic), address_(address), size_(size) {
     const std::lock_guard lock(nic_.mutex_);
+    if (size >
+        nic_.lock_limit - std::min(nic_.locked_, nic_.lock_limit.load())) {
+      throw Error("no more memory can be locked");
+    }
     nic_.free_keys_.reserve(nic_.ranges_.size() + nic_.free_keys_.size() + 1);
     if (nic_.free_keys_.empty()) {
       key_ = nic_.next_key_++;
@@ -22,6 +26,7 @@ class FakeRegistration : public RdmaBuffer {
       nic_.free_keys_.pop_back();
     }
     nic_.ranges_[key_] = {address_, size_};
+    nic_.locked_ += size_;
   }
 
   ~FakeRegistration() override { End(); }
@@ -52,6 +57,7 @@ class FakeRegistration : public RdmaBuffer {
     if (alive_) {
       alive_ = false;  // somebody else may get the key at once
       nic_.ranges_.erase(key_);
+      nic_.locked_ -= size_;
       nic_.free_keys_.push_back(key_);  // has room, so it can't fail
     }
   }

@@ -2,13 +2,14 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Tests that need an RDMA NIC and an object store to prove anything about
-// RDMA. Their logic also runs offline, in tests/hardware_model_test.cpp, against
-// a fake store and a fake NIC: that shows what they do to a bucket.
+// RDMA. Their logic also runs offline, in tests/hardware_model_test.cpp,
+// against a fake store and a fake NIC: that shows what they do to a bucket.
 #pragma once
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "engine.h"
 #include "nic.h"
 #include "options.h"
 #include "rdma.h"
@@ -41,6 +42,11 @@ struct FaultsSettings {
 bool RunSoakTest(const TestTarget& target, const SoakSettings& settings);
 bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings);
 bool RunRevokedTest(const TestTarget& target);
+
+// Buffers for exactly this many requests, or Error if they don't fit into
+// memory
+EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
+                              int requests_per_thread, size_t request_size);
 
 // Both throw Error for anything that a test should not start with.
 S3Url ParseTestPrefix(const std::string& url);  // s3://bucket/prefix/

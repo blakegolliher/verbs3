@@ -12,8 +12,10 @@ namespace verbs3 {
 S3Url ParseTestPrefix(const std::string& url) {
   const S3Url parent = parseS3Prefix(url);
   if (parent.key.empty()) {
-    throw Error("give a prefix that is meant for tests, such as "
-                "s3://bucket/test/, and not a whole bucket: " + url);
+    throw Error(
+        "give a prefix that is meant for tests, such as "
+        "s3://bucket/test/, and not a whole bucket: " +
+        url);
   }
   return parent;
 }
@@ -25,6 +27,15 @@ double ParseSeconds(const std::string& text) {
     throw Error("'" + text + "' is not a number of seconds above 0");
   }
   return seconds;
+}
+
+EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
+                              int requests_per_thread, size_t request_size) {
+  EngineConfig config;
+  config.buffers = planBuffers({request_size, UINT64_MAX, threads,
+                                requests_per_thread, target.nics.size()},
+                               memoryLimits());
+  return config;
 }
 
 int HardwareTestMain(const char* name, const std::function<bool()>& test) {

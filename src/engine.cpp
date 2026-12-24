@@ -33,17 +33,6 @@ void bindToNode(int node)
         sched_setaffinity(0, sizeof(set), &set);
 }
 
-static void checkMemory(uint64_t need, bool pinned)
-{
-    const std::string hint = "\nUse fewer --threads, less --concurrency or a smaller --part-size.";
-    if(need > availableMemory() / 10 * 9)
-        throw Error("the buffers need " + humanBytes(need) + " (threads x concurrency x part size), but only " +
-            humanBytes(availableMemory()) + " of memory is available." + hint);
-    if(pinned && need > lockableMemory())
-        throw Error("RDMA needs " + humanBytes(need) + " of locked memory (threads x concurrency x part size), but "
-            "`ulimit -l` allows " + humanBytes(lockableMemory()) + "." + hint);
-}
-
 // Empty if every sample of the buffer changed since it was stamped
 static std::string missingDataProblem(const char* buf, size_t size, uint64_t stamp)
 {
@@ -64,17 +53,17 @@ static void checkMulti(CURLMcode code, const char* what)
 // ---- setting up ---------------------------------------------------------------------------------
 
 Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma) :
-    s3_(s3), cfg_(cfg), rdma_(rdma), overRdma_(rdma), bufSize_(roundUp(cfg.partSize, HUGE_PAGE))
+    s3_(s3), cfg_(cfg), rdma_(rdma), overRdma_(rdma), bufSize_(cfg.buffers.bufferSize())
 {
-    checkMemory(bufferBytes(), rdma);
-    for(int t = 0; t < cfg.threads; t++) {
+    const BufferPlan& plan = cfg.buffers;
+    for(int t = 0; t < plan.threads; t++) {
         auto w = std::make_unique<Worker>();
         w->multi.reset(curl_multi_init());
         if(!w->multi)
             throw Error("can't initialize libcurl");
-        for(int c = 0; c < cfg.concurrency; c++) {
+        for(int c = 0; c < plan.concurrency; c++) {
             w->slots.push_back(std::make_unique<Slot>());
-            w->slots.back()->index = size_t(t) * cfg.concurrency + c;
+            w->slots.back()->index = size_t(t) * plan.concurrency + c;
         }
         w->slotsIn[size_t(SlotState::kIdle)] = w->slots.size();
         w->returned.reserve(w->slots.size());
