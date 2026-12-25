@@ -185,7 +185,9 @@ TEST(WhatTheUserChoseIsKeptOrRefused) {
   job.concurrency = 3;
   EXPECT_EQ(Shape(job, tight), "1x3");
   job.concurrency = 4;
-  EXPECT_ERROR(PlanBuffers(job, tight), "8.0 MiB of locked memory");
+  EXPECT_ERROR(PlanBuffers(job, tight),
+               "need 8.0 MiB of locked memory, and 64.0 KiB for queues, "
+               "but `ulimit -l` allows only 8.0 MiB");
   job.threads = 0;  // then only the threads give way
   job.concurrency = 2;
   EXPECT_EQ(Shape(job, tight), "1x2");

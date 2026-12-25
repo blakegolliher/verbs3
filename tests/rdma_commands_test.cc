@@ -366,7 +366,7 @@ TEST(ComparisonFitsIntoTheLockedMemory) {
 
   options.threads = 4;
   options.concurrency = 4;
-  EXPECT_ERROR(RunBench(options), "of locked memory, but `ulimit -l` allows");
+  EXPECT_ERROR(RunBench(options), "for queues, but `ulimit -l` allows");
   EXPECT_EQ(f.store().Count("PUT"), 0u);
 
   options.threads = 0;

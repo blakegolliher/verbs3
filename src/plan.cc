@@ -112,7 +112,9 @@ std::string MemoryLimit(const MemoryLimits& limits) {
               StrFormat(", registered with %zu NIC%s, need ", job.registrations,
                         job.registrations == 1 ? "" : "s") +
               HumanBytes(plan.Bytes() * job.registrations) +
-              " of locked memory, but " + LockLimit(limits) + hint);
+              " of locked memory, and " +
+              HumanBytes(job.registrations * kNicQueueBytes) +
+              " for queues, but " + LockLimit(limits) + hint);
 }
 
 }  // namespace
