@@ -320,9 +320,14 @@ void Engine::Wait(Worker& w) {
 // more, and no server can reach a buffer that is used again.
 void Engine::ShutDown(Worker& w) noexcept {
   for (auto& s : w.slots) {
-    if (s->state == SlotState::kSending &&
-        curl_multi_remove_handle(w.multi.get(), s->conn->handle()) !=
-            CURLM_OK) {
+    if (s->state != SlotState::kSending) {
+      continue;
+    }
+    if (s->conn->sent()) {
+      s->task.unclear = true;
+    }
+    if (curl_multi_remove_handle(w.multi.get(), s->conn->handle()) !=
+        CURLM_OK) {
       w.slot_of.erase(s->conn->handle());
       s->conn.reset();  // libcurl removes it here, whatever its state is
     }
@@ -338,6 +343,9 @@ void Engine::ShutDown(Worker& w) noexcept {
     try {
       if (s->exposed) {
         RetireBuffer(*s);
+      }
+      if (s->task.unclear) {
+        source_->Abandoned(s->task);
       }
     } catch (...) {
       Fail(std::current_exception());
@@ -433,6 +441,7 @@ void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
 
   // the server says that it is done, and all of the data is there
   s.exposed = false;
+  s.task.unclear = false;
   switch (source_->Finish(s.task, r, s.data())) {
     case FinishAction::kDrain:
       return Submit(w, s, IoOperation::kDrain);
@@ -446,7 +455,8 @@ void Engine::RequestFailed(Worker& w, Slot& s, const S3Response& r,
                            const std::string& problem) {
   const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
   s.failures++;
-  if (Classify(r) == Answer::kUnclear) {
+  // after a success, only the data didn't arrive completely
+  if (r.HttpSucceeded() || Classify(r) == Answer::kUnclear) {
     s.task.unclear = true;
   }
   if (s.failures < s.task.attempts && Retryable(r, rdma)) {

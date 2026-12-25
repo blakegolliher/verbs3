@@ -279,6 +279,116 @@ TEST(CtrlCEndsARunInEveryState) {
   }
 }
 
+// Uploads some objects, one after the other, and notes which of them the engine
+// leaves in doubt.
+class DoubtfulUploads : public Source {
+ public:
+  explicit DoubtfulUploads(size_t tasks) : tasks_(tasks) {}
+  bool Next(Task& task, char*) override {
+    task.item = next_++;
+    task.req.method = "PUT";
+    task.req.bucket = "bucket";
+    task.req.key = std::to_string(task.item);
+    task.transfer = Transfer::kUpload;
+    task.len = kSize;
+    return task.item < tasks_;
+  }
+  void Abandoned(const Task& task) override { doubtful.push_back(task.item); }
+
+  std::vector<size_t> doubtful;
+
+ private:
+  const size_t tasks_;
+  size_t next_ = 0;
+};
+
+EngineConfig OneSlot(double (*retry_delay)(int)) {
+  EngineConfig config = Config(retry_delay);
+  config.buffers.threads = 1;
+  config.buffers.concurrency = 1;
+  return config;
+}
+
+double InterruptAndWait(int) {
+  interrupted = true;
+  return kForever;
+}
+
+// W10.04: only what the server may have done is in doubt when a run ends early.
+TEST(TasksWithoutAClearResultAreAbandoned) {
+  Fault refused;
+  refused.apply = false;
+  refused.reply = StoreReply{403, {}, "", {}};
+  Fault busy = refused;
+  busy.reply->status = 503;
+  Fault no_answer;
+  no_answer.answer = false;
+  Fault incomplete;
+  incomplete.reply = StoreReply{200, {{"x-amz-rdma-reply", "500"}}, "", {}};
+  const auto again = [](int) { return 0.001; };
+  struct Case {
+    const char* name;
+    std::vector<Fault> answers;  // in this order, with one request at a time
+    double (*retry_delay)(int);
+    std::vector<size_t> doubtful;
+  };
+  for (const Case& c : {
+           Case{"refused", {refused}, again, {}},
+           Case{"busy, then Ctrl-C", {busy}, InterruptAndWait, {}},
+           Case{"no answer, then Ctrl-C", {no_answer}, InterruptAndWait, {0}},
+           Case{"incomplete, then Ctrl-C", {incomplete}, InterruptAndWait, {0}},
+           Case{"no answer, then refused", {no_answer, refused}, again, {0}},
+           Case{"the second succeeds, the next task fails",
+                {no_answer, Fault{}, refused},
+                again,
+                {}},
+       }) {
+    FakeNic nic;
+    FakeStore store(&nic);
+    auto next = std::make_shared<std::atomic<size_t>>(0);
+    store.set_faults([next, answers = c.answers](const StoreRequest&) {
+      return answers.at((*next)++);
+    });
+    const S3Config s3 = store.Config();
+    Engine engine(s3, OneSlot(c.retry_delay), &nic);
+    DoubtfulUploads source(2);
+    EXPECT(!testing::ErrorOf([&] { engine.Run(source); }).empty());
+    interrupted = false;
+    EXPECT_EQ(
+        std::string(c.name) + ": " + std::to_string(source.doubtful.size()),
+        std::string(c.name) + ": " + std::to_string(c.doubtful.size()));
+    EXPECT(source.doubtful == c.doubtful);
+  }
+}
+
+TEST(RequestsThatNeverLeftAreNotAbandoned) {
+  FakeNic nic;
+  S3Config nobody;
+  {
+    const FakeStore store;
+    nobody = store.Config();
+  }
+  Engine engine(nobody, OneSlot(InterruptAndWait), &nic);
+  DoubtfulUploads source(1);
+  EXPECT_ERROR(engine.Run(source), "interrupted");
+  interrupted = false;
+  EXPECT(source.doubtful.empty());
+}
+
+TEST(RunningRequestsAreAbandoned) {
+  Fault slow;
+  slow.delay = std::chrono::milliseconds(300);
+  FakeNic nic;
+  FakeStore store(&nic);
+  store.set_faults([slow](const StoreRequest&) { return slow; });
+  const S3Config s3 = store.Config();
+  Engine engine(s3, OneSlot([](int) { return kForever; }), &nic);
+  DoubtfulUploads source(1);
+  const InterruptWhen interrupt([&] { return store.Count("PUT") == 1; });
+  EXPECT_ERROR(engine.Run(source), "interrupted");
+  EXPECT(source.doubtful == std::vector<size_t>{0});
+}
+
 // Work without payloads needs no buffers, even if a failed run gave them up.
 class DeleteSource : public Source {
  public:

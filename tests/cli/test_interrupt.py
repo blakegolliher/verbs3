@@ -223,7 +223,7 @@ class AroundPublication(InterruptTest):
 
 class UploadWithoutAnAnswer(InterruptTest):
     """Nobody knows whether the object is stored, and the program says so."""
-    UNKNOWN = "no answer came for the upload of s3://bucket/{}. The object may be stored or not"
+    UNKNOWN = "it is unknown whether the upload of s3://bucket/{} succeeded"
 
     def source(self):
         path = self.directory / "file"
@@ -256,7 +256,20 @@ class UploadWithoutAnAnswer(InterruptTest):
         self.store.hook = lambda r: error(403, "AccessDenied") if r.method == "PUT" else None
         result = self.tcp("cp", self.source(), "s3://bucket/a")
         self.assert_failed(result, "AccessDenied")
-        self.assertNotIn("no answer", result.err)
+        self.assertNotIn("unknown", result.err)
+
+    def test_refusals_are_clear_also_if_interrupted(self):
+        def hook(request):
+            if request.method == "PUT":
+                if len(self.store.sent("PUT")) == 3:
+                    threading.Timer(0.3, self.reached.set).start()  # in the pause of 1.6 s that follows
+                return error(503, "SlowDown")
+            return None
+        self.store.hook = hook
+        result = self.run_interrupted("cp", self.source(), "s3://bucket/a")
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(len(self.store.sent("PUT")), 3)
+        self.assertNotIn("unknown", result.err)
 
     def test_long_lists_are_cut(self):
         self.hold(lambda r: len(self.store.sent("PUT")) == 20)
@@ -270,8 +283,8 @@ class UploadWithoutAnAnswer(InterruptTest):
         self.store.hook = hook
         result = self.run_interrupted("sync", self.tree(files=30), "s3://bucket/x/", "--concurrency", 20)
         self.assert_failed(result, "interrupted", code=130)
-        self.assertEqual(result.err.count("no answer came"), 10, result.err)
-        self.assertRegex(result.err, "nor for 10 more uploads")
+        self.assertEqual(result.err.count("it is unknown whether the upload of"), 10, result.err)
+        self.assertRegex(result.err, "the same goes for 10 more uploads")
 
 
 class SecondInterrupt(InterruptTest):

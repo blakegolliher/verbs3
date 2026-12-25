@@ -129,7 +129,9 @@ TEST(UnansweredUploadsAreNotReadButDeleted) {
   bench.Begin(0);
   bench.End(0);
   bench.Begin(1);  // never ends
+  bench.source.Abandoned(bench.task(1));
   EXPECT_EQ(bench.source.attempted(), 2u);
+  EXPECT(bench.source.in_doubt() == std::vector<size_t>{1});
   EXPECT_ERROR(bench.Start(false), "not all uploads ended");
 }
 

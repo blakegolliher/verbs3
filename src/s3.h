@@ -104,6 +104,8 @@ class S3Conn {
   CURL* Start(const S3Request& req);
   S3Response Finish(CURLcode result);
   CURL* handle() const { return curl_.get(); }
+  // Between Start() and Finish(): the server can have the request
+  bool sent() const { return sends_ > 0; }
   // Once the flag is true or the time (see Now()) is over, requests that only
   // read end within a second. Others have 3 more seconds, which is enough for a
   // healthy server to say what happened to them.

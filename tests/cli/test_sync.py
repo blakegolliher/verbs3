@@ -155,6 +155,7 @@ class SkipUnchanged(SyncTest):
                 second.write_bytes(b"data")
                 result = self.tcp("sync", self.root, "s3://bucket/x/", "--concurrency", 1)
                 self.assert_failed(result, reason)
+                self.assertNotIn("unknown", result.err)  # nothing of it was sent
                 self.assertTrue(first.exists())
 
 

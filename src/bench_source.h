@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,9 +59,9 @@ class BenchSource : public Source {
   // bucket are the first attempted() ones, no matter in which phase. That
   // includes uploads that failed or got no answer.
   size_t attempted() const { return attempted_; }
-  // Those of them whose last upload never got an answer that counts. Not while
-  // a phase runs.
-  std::vector<size_t> Unanswered() const;
+  // Those of them that may still appear, because the run ended before their
+  // upload had a clear result. Not while a phase runs.
+  const std::vector<size_t>& in_doubt() const { return in_doubt_; }
   std::string prefix() const;
   std::string KeyOf(size_t object) const;
 
@@ -83,13 +82,13 @@ class BenchSource : public Source {
 
   bool Next(Task& t, char* buf) override;
   FinishAction Finish(Task& t, const S3Response& r, char* buf) override;
+  void Abandoned(const Task& t) override;
 
  private:
   // of one slot, so that threads don't wait for each other
   struct alignas(64) SlotCounts {
-    std::optional<size_t> uploading;  // this object, right now
-    uint64_t ended = 0;               // successfully, in all of the phase
-    uint64_t measured = 0;            // the same, in the measured time
+    uint64_t ended = 0;     // successfully, in all of the phase
+    uint64_t measured = 0;  // the same, in the measured time
     LatencyHistogram latencies;
   };
 
@@ -112,7 +111,8 @@ class BenchSource : public Source {
   size_t written_ = 0;  // by the last uploads
   std::atomic<size_t> attempted_{0};
   std::mutex mutex_;
-  std::vector<Version> versions_;  // guarded by mutex_
+  std::vector<Version> versions_;  // guarded by mutex_, like the next one
+  std::vector<size_t> in_doubt_;
 };
 
 }  // namespace verbs3

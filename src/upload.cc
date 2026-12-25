@@ -72,8 +72,6 @@ struct FileUpload {
   std::atomic<uint32_t> to_read, to_finish;  // parts
   // of completing the multipart upload
   std::atomic<bool> outcome_unknown{false};
-  // the server certainly didn't store the only part
-  std::atomic<bool> refused{false};
 };
 
 // Hands out the files part by part, in order.
@@ -162,32 +160,29 @@ class UploadSource : public Source {
     FileDone(t.item);
   }
 
-  bool Tolerate(const Task& t, const S3Response&, const std::string&) override {
-    uploads_[t.item]->refused = !t.unclear;
-    return false;
+  // What became of a multipart upload is known, or see `outcome_unknown`.
+  void Abandoned(const Task& t) override {
+    if (uploads_[t.item]->parts == 1) {
+      const std::lock_guard lock(mutex_);
+      in_doubt_.push_back(t.item);
+    }
   }
 
   size_t files_done() const override { return files_done_; }
   bool IsComplete() const override { return files_done_ == set_.files.size(); }
 
-  // After an error or Ctrl-C: names the objects that nobody knows about,
-  // because their only request got no answer
-  void ReportUnanswered() const noexcept {
-    constexpr size_t kMost = 10;
-    size_t count = 0;
-    for (const auto& f : uploads_) {
-      if (!f || f->parts > 1 || f->to_read > 0 || f->refused) {
-        continue;
-      }
-      if (++count <= kMost) {
-        fprintf(stderr,
-                "verbs3: no answer came for the upload of s3://%s/%s. The "
-                "object may be stored or not.\n",
-                to_.bucket.c_str(), f->key.c_str());
-      }
+  // After an error or Ctrl-C: names the objects that may be stored or not
+  void ReportInDoubt() const noexcept {
+    const size_t named = std::min<size_t>(in_doubt_.size(), 10);
+    for (size_t i = 0; i < named; i++) {
+      fprintf(stderr,
+              "verbs3: it is unknown whether the upload of s3://%s/%s "
+              "succeeded. Check the object before you use it.\n",
+              to_.bucket.c_str(), uploads_[in_doubt_[i]]->key.c_str());
     }
-    if (count > kMost) {
-      fprintf(stderr, "verbs3: nor for %zu more uploads\n", count - kMost);
+    if (in_doubt_.size() > named) {
+      fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
+              in_doubt_.size() - named);
     }
   }
 
@@ -278,9 +273,11 @@ class UploadSource : public Source {
   const FileSet& set_;
   const S3Url to_;  // the key is the beginning of every key
   const uint64_t part_size_;
-  std::mutex mutex_;        // for the next two
+  std::mutex mutex_;        // for the next three
   size_t current_ = 0;      // the file that Next() hands out
   uint32_t next_part_ = 0;  // and its part
+  std::vector<size_t>
+      in_doubt_;  // files whose only request had no clear result
   // by file, null before and after its upload
   std::vector<std::unique_ptr<FileUpload>> uploads_;
   std::atomic<size_t> files_done_{0};
@@ -307,7 +304,7 @@ RunStats Upload(const Options& opt, const Session& s, const FileSet& set,
     return RunTransfer(opt, s, engine, source, &progress);
   } catch (...) {
     printf("\n");
-    source.ReportUnanswered();
+    source.ReportInDoubt();
     source.AbortUnfinished(s.s3);
     throw;
   }

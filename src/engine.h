@@ -47,7 +47,8 @@ struct Task {
   // where the engine runs it, and only it. Known in Next() already.
   size_t slot = 0;
   int attempts = 4;
-  // set by the engine: an attempt got no answer, so the server may have done it
+  // Set by the engine: no attempt succeeded, but after one of them the server
+  // may have done what the task asks for, completely or not.
   bool unclear = false;
 };
 
@@ -82,6 +83,10 @@ class Source {
                         const std::string& /*problem*/) {
     return false;
   }
+  // The run ends without knowing what became of this task: the server may have
+  // done what it asks for, completely or not. Called before Run() returns, from
+  // a worker thread, and no other call for this task follows.
+  virtual void Abandoned(const Task&) {}
   // For the progress, while the run goes on
   virtual size_t files_done() const { return 0; }
   // everything was transferred and finished

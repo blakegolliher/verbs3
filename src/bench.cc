@@ -194,13 +194,14 @@ std::string DeleteObjects(Engine& engine, const BenchSource& bench,
     return BenchSource::Version{bench.KeyOf(n), ""};
   });
   const std::string problem = RunDeletes(engine, all, names);
-  const std::vector<size_t> unanswered = bench.Unanswered();
-  if (unanswered.empty()) {
+  const std::vector<size_t>& in_doubt = bench.in_doubt();
+  if (in_doubt.empty()) {
     return problem;
   }
-  usleep(static_cast<useconds_t>(kLateUpload * 1e6));
-  DeleteSource late(url.bucket, unanswered.size(), [&](size_t n) {
-    return BenchSource::Version{bench.KeyOf(unanswered[n]), ""};
+  const double later = Now() + kLateUpload;
+  SleepUntil([later] { return later; });
+  DeleteSource late(url.bucket, in_doubt.size(), [&](size_t n) {
+    return BenchSource::Version{bench.KeyOf(in_doubt[n]), ""};
   });
   return FirstNonEmpty({problem, RunDeletes(engine, late, names)});
 }
