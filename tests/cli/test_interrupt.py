@@ -364,6 +364,27 @@ class SecondInterrupt(InterruptTest):
         self.assertLess(time.monotonic() - self.interrupted_at, 2)
 
 
+class ClosedTerminal(InterruptTest):
+    """SIGHUP, which a program can get twice when its terminal closes."""
+
+    def hang_up(self, process):
+        self.assertTrue(self.reached.wait(20), "the program never got there")
+        process.send_signal(signal.SIGHUP)
+        time.sleep(0.05)
+        process.send_signal(signal.SIGHUP)
+
+    def test_upload_is_aborted(self):
+        self.hold(lambda r: "partNumber" in r.query)
+        result = self.tcp("cp",
+                          self.file(),
+                          "s3://bucket/a",
+                          "--part-size",
+                          "5M",
+                          while_running=self.hang_up)
+        self.assert_failed(result, "interrupted", code=130)
+        self.assert_no_upload_left()
+
+
 class Bench(InterruptTest):
     """A benchmark deletes its objects, however it ends."""
 

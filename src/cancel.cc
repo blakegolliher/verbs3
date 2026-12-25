@@ -9,8 +9,10 @@
 namespace verbs3 {
 namespace {
 
-void OnSignal(int /*signal*/) {
-  if (interrupted.exchange(true)) {
+void OnSignal(int signal) {
+  const bool is_first = !interrupted.exchange(true);
+  // A closed terminal can send several SIGHUP, and nobody asked for haste.
+  if (!is_first && signal != SIGHUP) {
     _exit(kInterruptedExitCode);
   }
 }
@@ -25,6 +27,12 @@ void InstallSignalHandlers() {
   action.sa_handler = OnSignal;
   sigaction(SIGINT, &action, nullptr);
   sigaction(SIGTERM, &action, nullptr);
+  // `nohup` ignores it, so that the program goes on without the terminal.
+  struct sigaction inherited{};
+  sigaction(SIGHUP, nullptr, &inherited);
+  if (inherited.sa_handler != SIG_IGN) {
+    sigaction(SIGHUP, &action, nullptr);
+  }
   signal(SIGPIPE, SIG_IGN);
 }
 

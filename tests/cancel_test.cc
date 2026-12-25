@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -175,6 +176,19 @@ TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   EXPECT_EQ(stats.retries.requests, 1U);
   EXPECT_EQ(stats.retries.retries, 3U);
   EXPECT_EQ(stats.retries.reasons.size(), 3U);
+}
+
+TEST(ClosedTerminalInterruptsOnlyWithoutNohup) {
+  signal(SIGHUP, SIG_IGN);  // As nohup does it.
+  InstallSignalHandlers();
+  raise(SIGHUP);
+  EXPECT(!interrupted);
+
+  signal(SIGHUP, SIG_DFL);
+  InstallSignalHandlers();
+  raise(SIGHUP);
+  EXPECT(interrupted);
+  raise(SIGHUP);  // This one must not end the program.
 }
 
 }  // namespace

@@ -21,9 +21,10 @@ namespace verbs3 {
 using CancelFlag = std::atomic<bool>;
 static_assert(CancelFlag::is_always_lock_free, "The signal handler sets one.");
 
-// Set by Ctrl-C and SIGTERM, and never cleared. What has to happen even then,
-// like deleting temporary objects, doesn't look at it, but has a deadline. A
-// second signal ends the program at once, also with exit code 130.
+// Set by Ctrl-C, SIGTERM and SIGHUP, and never cleared. What has to happen even
+// then, like deleting temporary objects, doesn't look at it, but has a
+// deadline. A second Ctrl-C or SIGTERM ends the program at once, also with exit
+// code 130.
 //
 // It is global, because a signal handler has no other way to reach it.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
@@ -32,8 +33,9 @@ extern CancelFlag interrupted;
 // The exit code after Ctrl-C: 128 plus the number of SIGINT, as shells do it.
 inline constexpr int kInterruptedExitCode = 130;
 
-// Makes Ctrl-C and SIGTERM set `interrupted`. Also makes the program ignore
-// SIGPIPE, so that writing to a closed connection is an ordinary error.
+// Makes Ctrl-C and SIGTERM set `interrupted`, and SIGHUP unless the program was
+// started so that it ignores that. Also makes it ignore SIGPIPE, so that
+// writing to a closed connection is an ordinary error.
 void InstallSignalHandlers();
 
 // Says that a function ended early because of `interrupted`.

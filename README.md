@@ -192,8 +192,14 @@ ask for it, they print a warning that names the prefix where old versions can be
 
 **On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C, SIGTERM or
 a fatal error it stops, aborts open multipart uploads, and says which ones are left and why if it can't. `bench` and
-`check` still delete their objects then. A second Ctrl-C ends it at once, without any of that. The exit code is 0 only
-if everything worked, 130 after Ctrl-C or SIGTERM, 2 for a missing or unknown command, and otherwise 1.
+`check` still delete their objects then. A second Ctrl-C ends it at once, without any of that. Closing the terminal
+does the same as the first one, unless `nohup` prevents it. The exit code is 0 only if everything worked, 130 after
+Ctrl-C, SIGTERM or SIGHUP, 2 for a missing or unknown command, and otherwise 1.
+
+**Time limits.** A transfer may take as long as it needs, as long as data moves. Without RDMA, a request fails if the
+server is silent for 60 seconds. With RDMA there is nothing to see until the answer arrives. So the limit is the time
+that all buffers together need at 100 MB/s, plus 60 seconds: for the 8 GiB of the default settings that is 2.4 minutes.
+For the last step of a multipart upload the server has 10 minutes. A connection has to be there within 5 seconds.
 
 **Permissions**: `cp` and `sync` read, write and abort uploads of the objects that they are asked to move, and `sync`
 lists the prefix. `check` and `bench` also delete their objects and read the versioning of the bucket. Two more requests
