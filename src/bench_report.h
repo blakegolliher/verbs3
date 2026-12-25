@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_BENCH_REPORT_H_
+#define VERBS3_BENCH_REPORT_H_
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -31,3 +33,5 @@ struct PhaseResult {
 std::string ResultTable(const std::vector<PhaseResult>& results);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_BENCH_REPORT_H_

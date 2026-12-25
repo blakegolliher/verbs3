@@ -4,7 +4,9 @@
 // An RDMA NIC for tests without hardware. It keeps a table of registered memory
 // in this process, and FakeStore moves data through it like a real server does.
 // It says nothing about the behavior or the ordering of real hardware.
-#pragma once
+#ifndef VERBS3_TESTS_SUPPORT_FAKE_NIC_H_
+#define VERBS3_TESTS_SUPPORT_FAKE_NIC_H_
+
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -55,3 +57,5 @@ class FakeNic : public Rdma {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_SUPPORT_FAKE_NIC_H_

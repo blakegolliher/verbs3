@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_CHECK_H_
+#define VERBS3_CHECK_H_
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -31,3 +33,5 @@ struct CheckResult {
 CheckResult CheckPath(const CheckTarget& target, size_t path);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_CHECK_H_

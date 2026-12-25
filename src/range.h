@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_RANGE_H_
+#define VERBS3_RANGE_H_
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -39,3 +41,5 @@ struct ContentRange {
 std::optional<ContentRange> ParseContentRange(std::string_view s);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_RANGE_H_

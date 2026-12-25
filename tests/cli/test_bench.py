@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-"""A whole benchmark. What it counts is tested in tests/bench_test.cpp. W16"""
+"""A whole benchmark. What it counts is tested in tests/bench_test.cc. W16"""
 
 import re
 import unittest

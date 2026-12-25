@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_PROTOCOL_H_
+#define VERBS3_PROTOCOL_H_
+
 #include <cstdint>
 #include <string>
 
@@ -42,3 +44,5 @@ enum class RdmaReply {
 RdmaReply ClassifyReply(const std::string& text);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_PROTOCOL_H_

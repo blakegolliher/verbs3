@@ -4,7 +4,9 @@
 // For objects that check and bench write only to delete them again. That needs
 // a bucket without versioning. In others, deleting an object only hides it: its
 // data stays, and takes up space until somebody deletes the versions.
-#pragma once
+#ifndef VERBS3_SCRATCH_H_
+#define VERBS3_SCRATCH_H_
+
 #include <string>
 
 #include "s3.h"
@@ -21,3 +23,5 @@ void RequireUnversionedBucket(S3Conn& c, const std::string& bucket);
 std::string CreatedVersion(const S3Response& r);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_SCRATCH_H_

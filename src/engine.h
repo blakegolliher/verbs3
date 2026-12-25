@@ -5,7 +5,9 @@
 // buffer and a connection of its own. Every worker thread drives its slots with
 // one curl_multi loop. Disk I/O runs on separate threads, so that the disk and
 // the network never wait for each other.
-#pragma once
+#ifndef VERBS3_ENGINE_H_
+#define VERBS3_ENGINE_H_
+
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -285,3 +287,5 @@ class Engine {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_ENGINE_H_

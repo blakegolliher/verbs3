@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // What uploads and downloads have in common
-#pragma once
+#ifndef VERBS3_TRANSFER_H_
+#define VERBS3_TRANSFER_H_
+
 #include <sys/types.h>
 
 #include <cstdint>
@@ -56,3 +58,5 @@ int UploadOne(const Options& opt, const std::string& path, S3Url to);
 int DownloadOne(const Options& opt, const S3Url& from, const std::string& path);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TRANSFER_H_

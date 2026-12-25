@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Just enough of a test framework: TEST() registers a test, the EXPECT macros
-// report failures and go on, and testing_main.cpp runs everything.
-#pragma once
+// report failures and go on, and testing_main.cc runs everything.
+#ifndef VERBS3_TESTS_SUPPORT_TESTING_H_
+#define VERBS3_TESTS_SUPPORT_TESTING_H_
+
 #include <functional>
 #include <sstream>
 #include <string>
@@ -57,3 +59,5 @@ std::string ErrorOf(const std::function<void()>& function);
         #statement " fails with '" + std::string(part) + "', got: '" + \
             message_ + "'");                                           \
   } while (false)
+
+#endif  // VERBS3_TESTS_SUPPORT_TESTING_H_

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 """A wrong command line ends the program before it sends anything. W18
 
-tests/options_test.cpp has all the cases.
+tests/options_test.cc has all the cases.
 """
 
 import re

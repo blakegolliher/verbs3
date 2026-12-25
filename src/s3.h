@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_S3_H_
+#define VERBS3_S3_H_
+
 #include <curl/curl.h>
 
 #include <atomic>
@@ -172,3 +174,5 @@ std::string PayloadProblem(const S3Request& q, const S3Response& r);
 std::string RdmaProblem(const S3Response& r, bool put, uint64_t size);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_S3_H_

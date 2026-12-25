@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_BENCH_SOURCE_H_
+#define VERBS3_BENCH_SOURCE_H_
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -109,3 +111,5 @@ class BenchSource : public Source {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_BENCH_SOURCE_H_

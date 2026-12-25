@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // The command line
-#pragma once
+#ifndef VERBS3_OPTIONS_H_
+#define VERBS3_OPTIONS_H_
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -56,3 +58,5 @@ std::string Usage();  // what --help prints
 uint64_t ParseSize(const std::string& text);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_OPTIONS_H_

@@ -12,7 +12,9 @@
 // That is an address and not a cable. The routing policy of the system can send
 // packets with this address out through another port, and a bond decides by
 // itself which of its ports it uses. No program can see that from here.
-#pragma once
+#ifndef VERBS3_ROUTE_H_
+#define VERBS3_ROUTE_H_
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -42,3 +44,5 @@ std::vector<Nic> FollowRoutes(
     const std::function<std::string(const std::string&)>& local_address);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_ROUTE_H_

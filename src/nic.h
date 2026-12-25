@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_NIC_H_
+#define VERBS3_NIC_H_
+
 #include <array>
 #include <cstdint>
 #include <string>
@@ -38,3 +40,5 @@ void ReadDetails(Nic& nic, const std::string& sysfs = "/sys");  // the rest
 std::array<uint8_t, 16> GidOf(const std::string& ipv4);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_NIC_H_

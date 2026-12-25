@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 """What the program says about its buffers, and that it says so before it writes anything. W14
 
-tests/plan_test.cpp tests the plan itself.
+tests/plan_test.cc tests the plan itself.
 """
 
 import unittest

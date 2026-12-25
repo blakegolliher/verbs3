@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_TESTS_SUPPORT_FAKE_SYSTEM_H_
+#define VERBS3_TESTS_SUPPORT_FAKE_SYSTEM_H_
+
 #include <stdlib.h>
 
 #include <cstdio>
@@ -73,3 +75,5 @@ class FakeSystem {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_SUPPORT_FAKE_SYSTEM_H_

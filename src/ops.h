@@ -3,7 +3,9 @@
 //
 // S3 control requests. They are plain HTTP, blocking, and retried on transient
 // failures.
-#pragma once
+#ifndef VERBS3_OPS_H_
+#define VERBS3_OPS_H_
+
 #include <ctime>
 #include <functional>
 #include <optional>
@@ -85,3 +87,5 @@ bool AbortUpload(S3Conn& c, const std::string& bucket, const std::string& key,
                  const std::string& id);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_OPS_H_

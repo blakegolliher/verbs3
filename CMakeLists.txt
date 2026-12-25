@@ -27,48 +27,48 @@ else()
   add_library(deps INTERFACE)
   target_link_libraries(deps INTERFACE CURL::libcurl OpenSSL::Crypto)
 endif()
-# Only the headers. The libraries are loaded at run time, see src/verbs_loader.cpp.
+# Only the headers. The libraries are loaded at run time, see src/verbs_loader.cc.
 find_path(VERBS_INCLUDE infiniband/mlx5dv.h REQUIRED)
 
 add_library(core STATIC
-  src/arrival.cpp
-  src/bench.cpp
-  src/bench_report.cpp
-  src/bench_source.cpp
-  src/buffer.cpp
-  src/cancel.cpp
-  src/check.cpp
-  src/counters.cpp
-  src/download.cpp
-  src/engine.cpp
-  src/io_pool.cpp
-  src/latency_histogram.cpp
-  src/local_files.cpp
-  src/nic.cpp
-  src/ops.cpp
-  src/options.cpp
-  src/plan.cpp
-  src/protocol.cpp
-  src/range.cpp
-  src/rdma.cpp
-  src/route.cpp
-  src/s3.cpp
-  src/s3_config.cpp
-  src/s3_url.cpp
-  src/scratch.cpp
-  src/session.cpp
-  src/signing.cpp
-  src/transfer.cpp
-  src/upload.cpp
-  src/util.cpp
-  src/verbs_loader.cpp
-  src/xml.cpp)
+  src/arrival.cc
+  src/bench.cc
+  src/bench_report.cc
+  src/bench_source.cc
+  src/buffer.cc
+  src/cancel.cc
+  src/check.cc
+  src/counters.cc
+  src/download.cc
+  src/engine.cc
+  src/io_pool.cc
+  src/latency_histogram.cc
+  src/local_files.cc
+  src/nic.cc
+  src/ops.cc
+  src/options.cc
+  src/plan.cc
+  src/protocol.cc
+  src/range.cc
+  src/rdma.cc
+  src/route.cc
+  src/s3.cc
+  src/s3_config.cc
+  src/s3_url.cc
+  src/scratch.cc
+  src/session.cc
+  src/signing.cc
+  src/transfer.cc
+  src/upload.cc
+  src/util.cc
+  src/verbs_loader.cc
+  src/xml.cc)
 target_compile_options(core PRIVATE ${WARNINGS})
 target_include_directories(core PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_include_directories(core SYSTEM PUBLIC ${VERBS_INCLUDE})
 target_link_libraries(core PUBLIC deps Threads::Threads ${CMAKE_DL_LIBS})
 
-add_executable(verbs3 src/main.cpp)
+add_executable(verbs3 src/main.cc)
 target_compile_options(verbs3 PRIVATE ${WARNINGS})
 target_compile_definitions(verbs3 PRIVATE VERBS3_VERSION="${PROJECT_VERSION}")
 target_link_libraries(verbs3 PRIVATE core)
@@ -95,23 +95,23 @@ add_library(header_checks OBJECT ${HEADER_CHECKS})
 target_compile_options(header_checks PRIVATE ${WARNINGS})
 target_link_libraries(header_checks PRIVATE core)
 
-add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cpp tests/hardware/hardware_main.cpp
-  tests/hardware/owned_objects.cpp tests/hardware/revoked.cpp tests/hardware/soak.cpp)
+add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cc tests/hardware/hardware_main.cc
+  tests/hardware/owned_objects.cc tests/hardware/revoked.cc tests/hardware/soak.cc)
 target_compile_options(hardware_tests PRIVATE ${WARNINGS})
 target_include_directories(hardware_tests PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(hardware_tests PUBLIC core)
 foreach(t revoked faults soak) # these need an object store and an RDMA NIC
-  add_executable(${t}_test EXCLUDE_FROM_ALL tests/hardware/${t}_main.cpp)
+  add_executable(${t}_test EXCLUDE_FROM_ALL tests/hardware/${t}_main.cc)
   target_compile_options(${t}_test PRIVATE ${WARNINGS})
   target_link_libraries(${t}_test PRIVATE hardware_tests)
 endforeach()
 
 # Offline tests with a fake store and a fake NIC
-add_library(test_support STATIC tests/support/fake_nic.cpp tests/support/fake_store.cpp tests/support/testing_main.cpp)
+add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_store.cc tests/support/testing_main.cc)
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
-file(GLOB TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cpp) # so that no test can be forgotten here
+file(GLOB TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cc) # so that no test can be forgotten here
 if(STATIC_DEPS)
   # These replace functions at link time. A static libcurl uses some of them itself, and the old glibc of the container
   # that builds the release has other names for some. They run in every other build.
@@ -127,14 +127,14 @@ endforeach()
 
 if(NOT STATIC_DEPS)
   # Lets calls to the system and to libcurl fail, see tests/support/failures.h
-  target_sources(engine_failure_test PRIVATE tests/support/failures.cpp)
+  target_sources(engine_failure_test PRIVATE tests/support/failures.cc)
   foreach(f mmap munmap curl_multi_init curl_multi_cleanup curl_easy_init curl_easy_cleanup curl_easy_setopt
     curl_slist_append curl_multi_add_handle curl_multi_remove_handle curl_multi_perform curl_multi_poll curl_multi_wakeup
     _ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE) # starts a std::thread
     target_link_options(engine_failure_test PRIVATE LINKER:--wrap=${f})
   endforeach()
   set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
-  target_sources(file_failure_test PRIVATE tests/support/file_failures.cpp)
+  target_sources(file_failure_test PRIVATE tests/support/file_failures.cc)
   foreach(f open fstat posix_fallocate pread pwrite ftruncate fsync rename)
     target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
   endforeach()

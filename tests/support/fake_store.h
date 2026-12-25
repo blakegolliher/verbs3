@@ -5,7 +5,9 @@
 // server. It serves one bucket, keeps the objects in memory, records every
 // request, and fails where a test tells it to. With a FakeNic it also moves
 // payloads by "RDMA".
-#pragma once
+#ifndef VERBS3_TESTS_SUPPORT_FAKE_STORE_H_
+#define VERBS3_TESTS_SUPPORT_FAKE_STORE_H_
+
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -107,3 +109,5 @@ class FakeStore {
 std::string FakeEtag(const std::string& data);  // with the quotes
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_SUPPORT_FAKE_STORE_H_

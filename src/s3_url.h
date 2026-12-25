@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_S3_URL_H_
+#define VERBS3_S3_URL_H_
+
 #include <string>
 
 namespace verbs3 {
@@ -13,3 +15,5 @@ S3Url ParseS3Url(const std::string& url);  // throws Error
 S3Url ParseS3Prefix(const std::string& url);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_S3_URL_H_

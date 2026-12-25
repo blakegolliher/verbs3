@@ -4,7 +4,9 @@
 // Makes calls to the system and to libcurl fail on demand, and counts what was
 // acquired and not released. It replaces these functions with the linker option
 // --wrap, so the code under test has no traces of it. See CMakeLists.txt.
-#pragma once
+#ifndef VERBS3_TESTS_SUPPORT_FAILURES_H_
+#define VERBS3_TESTS_SUPPORT_FAILURES_H_
+
 #include <cstdint>
 
 namespace verbs3 {
@@ -45,3 +47,5 @@ struct Resources {
 Resources LiveResources();
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_SUPPORT_FAILURES_H_

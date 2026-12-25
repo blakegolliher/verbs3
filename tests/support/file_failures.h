@@ -3,7 +3,9 @@
 //
 // Makes calls for files fail on demand, with the linker option --wrap. See
 // CMakeLists.txt.
-#pragma once
+#ifndef VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
+#define VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
+
 #include <string>
 
 namespace verbs3 {
@@ -16,3 +18,5 @@ void StopFileFailures();
 int FailedFileCalls();
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_

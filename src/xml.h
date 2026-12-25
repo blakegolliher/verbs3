@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_XML_H_
+#define VERBS3_XML_H_
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,3 +30,5 @@ std::optional<XmlElement> ParseXml(std::string_view document);
 std::string XmlEscape(std::string_view text);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_XML_H_

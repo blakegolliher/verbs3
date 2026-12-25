@@ -3,7 +3,9 @@
 //
 // Signature Version 4 of S3 requests:
 // https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-header-based-auth.html
-#pragma once
+#ifndef VERBS3_SIGNING_H_
+#define VERBS3_SIGNING_H_
+
 #include <cstddef>
 #include <map>
 #include <string>
@@ -34,3 +36,5 @@ std::string Authorization(const S3Config& cfg, SigningKey& cache,
                           const std::string& query, const StringMap& headers);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_SIGNING_H_

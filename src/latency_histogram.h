@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_LATENCY_HISTOGRAM_H_
+#define VERBS3_LATENCY_HISTOGRAM_H_
+
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -39,3 +41,5 @@ class LatencyHistogram {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_LATENCY_HISTOGRAM_H_

@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // The files of an upload, before anything is opened
-#pragma once
+#ifndef VERBS3_LOCAL_FILES_H_
+#define VERBS3_LOCAL_FILES_H_
+
 #include <cstdint>
 #include <ctime>
 #include <string>
@@ -53,3 +55,5 @@ struct Directory {
 Directory ReadDirectory(const std::string& path);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_LOCAL_FILES_H_

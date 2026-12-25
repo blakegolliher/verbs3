@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Tests that need an RDMA NIC and an object store to prove anything about
-// RDMA. Their logic also runs offline, in tests/hardware_model_test.cpp,
+// RDMA. Their logic also runs offline, in tests/hardware_model_test.cc,
 // against a fake store and a fake NIC: that shows what they do to a bucket.
-#pragma once
+#ifndef VERBS3_TESTS_HARDWARE_HARDWARE_TESTS_H_
+#define VERBS3_TESTS_HARDWARE_HARDWARE_TESTS_H_
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -56,3 +58,5 @@ double ParseSeconds(const std::string& text);   // finite and above 0
 int HardwareTestMain(const char* name, const std::function<bool()>& test);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_HARDWARE_HARDWARE_TESTS_H_

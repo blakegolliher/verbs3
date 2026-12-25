@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Where the store is, and as whom to use it
-#pragma once
+#ifndef VERBS3_S3_CONFIG_H_
+#define VERBS3_S3_CONFIG_H_
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -44,3 +46,5 @@ S3Config LoadS3Config(const std::string& endpoint, const std::string& profile,
                       const std::string& region);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_S3_CONFIG_H_

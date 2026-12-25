@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_THREAD_H_
+#define VERBS3_THREAD_H_
+
 #include <string>
 #include <system_error>
 #include <thread>
@@ -21,3 +23,5 @@ std::jthread StartThread(Function&& function) {
 }
 
 }  // namespace verbs3
+
+#endif  // VERBS3_THREAD_H_

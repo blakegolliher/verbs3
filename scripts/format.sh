@@ -15,4 +15,4 @@ case ${1:-} in
     --check) options=(--dry-run -Werror) ;;
     *) echo "usage: scripts/format.sh [--check]" >&2; exit 1 ;;
 esac
-find src tests -name '*.cpp' -o -name '*.h' | sort | xargs clang-format "${options[@]}"
+find src tests -name '*.cc' -o -name '*.h' | sort | xargs clang-format "${options[@]}"

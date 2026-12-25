@@ -3,7 +3,9 @@
 //
 // What the ports of the NICs counted, from sysfs. A port counts everything that
 // goes through it, so other traffic shows up here too.
-#pragma once
+#ifndef VERBS3_COUNTERS_H_
+#define VERBS3_COUNTERS_H_
+
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -40,3 +42,5 @@ std::string CounterText(const std::vector<PortChanges>& changes,
                         const std::string& period);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_COUNTERS_H_

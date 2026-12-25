@@ -3,7 +3,9 @@
 //
 // Which objects a test may delete: those that it tried to write itself, below a
 // prefix that no other run uses. Never what a prefix happens to contain.
-#pragma once
+#ifndef VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_
+#define VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_
+
 #include <mutex>
 #include <set>
 #include <string>
@@ -44,3 +46,5 @@ class OwnedObjects {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_

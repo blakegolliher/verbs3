@@ -3,7 +3,9 @@
 //
 // The client side of S3 over RDMA: register memory and describe it to the
 // server in a token.
-#pragma once
+#ifndef VERBS3_RDMA_H_
+#define VERBS3_RDMA_H_
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -47,3 +49,5 @@ std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>& nics,
 void RequireRdmaLibraries();  // throws Error that says which package to install
 
 }  // namespace verbs3
+
+#endif  // VERBS3_RDMA_H_

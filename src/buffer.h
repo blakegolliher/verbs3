@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // The memory for the payload of a request, and how it ends.
-#pragma once
+#ifndef VERBS3_BUFFER_H_
+#define VERBS3_BUFFER_H_
+
 #include <algorithm>
 #include <cstddef>
 #include <memory>
@@ -79,3 +81,5 @@ class TransferBuffer {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_BUFFER_H_

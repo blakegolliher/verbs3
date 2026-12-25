@@ -4,7 +4,9 @@
 // How a job is divided into requests, how many of them are in flight, and the
 // memory that takes. This is decided here, once, before anything is allocated.
 // What the engine allocates and what the user gets to see follow from the plan.
-#pragma once
+#ifndef VERBS3_PLAN_H_
+#define VERBS3_PLAN_H_
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -69,3 +71,5 @@ struct BufferPlan {
 BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits);
 
 }  // namespace verbs3
+
+#endif  // VERBS3_PLAN_H_

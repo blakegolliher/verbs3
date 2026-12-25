@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_IO_POOL_H_
+#define VERBS3_IO_POOL_H_
+
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -45,3 +47,5 @@ class IoPool {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_IO_POOL_H_

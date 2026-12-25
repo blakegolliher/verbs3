@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_SESSION_H_
+#define VERBS3_SESSION_H_
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -34,3 +36,5 @@ struct Session {
 };
 
 }  // namespace verbs3
+
+#endif  // VERBS3_SESSION_H_

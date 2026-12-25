@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-#pragma once
+#ifndef VERBS3_UTIL_H_
+#define VERBS3_UTIL_H_
+
 #include <chrono>
 #include <cstdint>
 #include <initializer_list>
@@ -48,3 +50,5 @@ inline double Now() {
 }
 
 }  // namespace verbs3
+
+#endif  // VERBS3_UTIL_H_
