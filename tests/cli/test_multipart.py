@@ -11,21 +11,28 @@ from fake_s3 import NO_ANSWER, XMLNS, Reply, error, etag_of, xml
 
 PART = 5 * MIB
 DATA = b"A" * PART + b"Z"
-OLD = b"o" * len(DATA)  # an older object with the same size
+# An older object with the same size.
+OLD = b"o" * len(DATA)
 SAID_SUCCESS = r"Uploaded|Verified"
+COMPLETED = "CompleteMultipartUploadResult"
 
 
-def error_xml(code, message="", start="<Error>", end="</Error>"):
-    return f"{start}<Code>{code}</Code><Message>{message}</Message>{end}".encode()
+def error_xml(code, message="", start="<Error>", end="</Error>", prefix=""):
+    """Returns an error document that isn't quite like those of the store."""
+    return (f"{start}<{prefix}Code>{code}</{prefix}Code>"
+            f"<{prefix}Message>{message}</{prefix}Message>{end}").encode()
 
 
 class MultipartTest(CliTest):
+    """Uploads a file in two parts over an older object."""
+
     def setUp(self):
         super().setUp()
         self.file = self.directory / "file"
         self.reset()
 
     def reset(self, old=OLD):
+        """Starts again, with this older object or none."""
         self.file.write_bytes(DATA)
         self.store.hook = None
         self.store.requests.clear()
@@ -35,13 +42,15 @@ class MultipartTest(CliTest):
             self.store.put("key", old)
 
     def upload(self, *flags):
-        return self.tcp("cp", self.file, "s3://bucket/key", "--part-size", "5M", *flags)
+        return self.tcp("cp", self.file, "s3://bucket/key", "--part-size", "5M",
+                        *flags)
 
     def answer_commits(self, *answers):
-        """The n-th completion gets the n-th answer, and later ones get the last.
+        """Answers the n-th completion with the n-th answer.
 
-        An answer is a Reply, NO_ANSWER, None (behave well), or a function that is
-        called with the request and returns one of them.
+        All later completions get the last one. An answer is a Reply, NO_ANSWER,
+        None to behave well, or a function that gets the request and returns one
+        of these.
         """
         count = 0
 
@@ -52,9 +61,11 @@ class MultipartTest(CliTest):
             answer = answers[min(count, len(answers) - 1)]
             count += 1
             return answer(request) if callable(answer) else answer
+
         self.store.hook = hook
 
     def commit_and_lose_answer(self, request):
+        """Completes the upload without an answer. This is a hook."""
         self.store.perform(request)
         return NO_ANSWER
 
@@ -68,100 +79,153 @@ class MultipartTest(CliTest):
         self.assertNotRegex(result.out, SAID_SUCCESS)
         self.assertEqual(self.file.read_bytes(), DATA)
 
+    def assert_unknown(self, result):
+        self.assert_upload_failed(result,
+                                  "unknown whether.*s3://bucket/key.*id-")
+        self.assertEqual(self.store.sent("DELETE"), [],
+                         "nothing may be deleted or aborted")
+
     def assert_aborted(self):
-        self.assertEqual(self.store.uploads, {}, "the unfinished upload is still there")
+        self.assertEqual(self.store.uploads, {},
+                         "the unfinished upload is still there")
+
+    def completed_parts(self):
+        """Returns what the first completion lists: (part number, ETag)."""
+        document = ElementTree.fromstring(self.store.commits()[0].body)
+        return [(part.findtext("{*}PartNumber"), part.findtext("{*}ETag"))
+                for part in document.findall(f"{{{XMLNS}}}Part")]
 
 
 class Completion(MultipartTest):
-    """W04: only the right document confirms a completed upload."""
+    """Only the right document confirms a completed upload."""
 
     def test_parts_are_listed_in_order(self):
         last_done = threading.Event()
 
-        def hook(request):  # part 2 is stored before part 1
+        # Part 2 is stored before part 1.
+        def hook(request):
             if request.query.get("partNumber") == "2":
                 last_done.set()
             elif request.query.get("partNumber") == "1":
                 self.assertTrue(last_done.wait(10))
             return None
+
         self.store.hook = hook
         self.assert_uploaded(self.upload())
         self.assertEqual(len(self.store.commits()), 1)
-        parts = ElementTree.fromstring(self.store.commits()[0].body).findall(f"{{{XMLNS}}}Part")
-        self.assertEqual([(p.findtext("{*}PartNumber"), p.findtext("{*}ETag")) for p in parts],
-                         [("1", etag_of(DATA[:PART])), ("2", etag_of(b"Z"))])
+        self.assertEqual(self.completed_parts(), [("1", etag_of(DATA[:PART])),
+                                                  ("2", etag_of(b"Z"))])
 
     def test_forms_of_a_success(self):
-        name = "CompleteMultipartUploadResult"
-        for body in (f"<{name}/>", f"<{name}></{name}>", f'<{name} xmlns="{XMLNS}"><ETag>"x"</ETag></{name}>',
-                     f"<s3:{name} xmlns:s3='{XMLNS}'><s3:ETag>x</s3:ETag></s3:{name}>",
-                     f'<?xml version="1.0" encoding="UTF-8"?>\n\n<{name}>\n  <Key>k&#101;y</Key>\n</{name}>\n',
-                     f"<s3:{name} xmlns:s3='{XMLNS}'><s3:Bucket>bucket</s3:Bucket><s3:Key>key</s3:Key></s3:{name}>",
-                     f'   \n<?xml version="1.0"?><!-- slow --><{name}><Key><![CDATA[key]]></Key></{name}>'):
+        name = COMPLETED
+        bodies = (
+            f"<{name}/>",
+            f"<{name}></{name}>",
+            f'<{name} xmlns="{XMLNS}"><ETag>"x"</ETag></{name}>',
+            f"<s3:{name} xmlns:s3='{XMLNS}'><s3:ETag>x</s3:ETag></s3:{name}>",
+            '<?xml version="1.0" encoding="UTF-8"?>\n\n'
+            f"<{name}>\n  <Key>k&#101;y</Key>\n</{name}>\n",
+            f"<s3:{name} xmlns:s3='{XMLNS}'>"
+            f"<s3:Bucket>bucket</s3:Bucket><s3:Key>key</s3:Key></s3:{name}>",
+            '   \n<?xml version="1.0"?><!-- slow -->'
+            f"<{name}><Key><![CDATA[key]]></Key></{name}>",
+        )
+        for body in bodies:
             with self.subTest(body=body):
                 self.reset()
 
                 def commit(request, body=body):
                     self.store.perform(request)
                     return Reply(body=body.encode())
+
                 self.answer_commits(commit)
                 self.assert_uploaded(self.upload())
                 self.assertEqual(len(self.store.commits()), 1)
 
     def test_answers_that_confirm_nothing(self):
-        name = "CompleteMultipartUploadResult"
-        for body in ("", "  \n", "OK", f"<{name}>", f"<{name}><ETag>x</{name}>", f"<{name}></{name}", f"{name}",
-                     "<html><body>welcome</body></html>", f"<Other><{name}/></Other>", f"<Not{name}/>",
-                     f"<{name}Not/>", f"<{name}/><{name}/>", "<ListPartsResult/>"):
+        name = COMPLETED
+        bodies = (
+            "",
+            "  \n",
+            "OK",
+            f"<{name}>",
+            f"<{name}><ETag>x</{name}>",
+            f"<{name}></{name}",
+            name,
+            "<html><body>welcome</body></html>",
+            f"<Other><{name}/></Other>",
+            f"<Not{name}/>",
+            f"<{name}Not/>",
+            f"<{name}/><{name}/>",
+            "<ListPartsResult/>",
+        )
+        for body in bodies:
             with self.subTest(body=body):
                 self.reset()
-                self.answer_commits(Reply(body=body.encode()), error(404, "NoSuchUpload"))
-                self.assert_upload_failed(self.upload(), "unknown whether.*key.*id-")
+                self.answer_commits(Reply(body=body.encode()),
+                                    error(404, "NoSuchUpload"))
+                self.assert_upload_failed(self.upload(),
+                                          "unknown whether.*key.*id-")
                 self.assertEqual(self.store.objects["key"].data, OLD)
                 self.assertEqual(len(self.store.commits()), 2)
 
     def test_empty_answer_every_time(self):
         self.answer_commits(Reply())
-        self.assert_upload_failed(self.upload(), "unknown whether.*not a CompleteMultipartUploadResult")
+        self.assert_upload_failed(self.upload(),
+                                  f"unknown whether.*not a {COMPLETED}")
         self.assertEqual(len(self.store.commits()), 4)
 
     def test_permanent_error_inside_a_success(self):
-        for start, end in (("<Error>", "</Error>"), ('  <Error xmlns="urn:s3">', "</Error>\n"),
-                           ('<?xml version="1.0"?>\n<a:Error xmlns:a="urn:s3">', "</a:Error>")):
+        cases = (
+            ("<Error>", "</Error>", ""),
+            ('  <Error xmlns="urn:s3">', "</Error>\n", ""),
+            ('<?xml version="1.0"?>\n<a:Error xmlns:a="urn:s3">', "</a:Error>",
+             "a:"),
+        )
+        for start, end, prefix in cases:
             with self.subTest(start=start):
                 self.reset()
-                body = error_xml("InvalidPart", "wrong &lt;part&gt; &amp; order", start, end)
-                if "a:" in start:
-                    body = body.replace(b"<Code", b"<a:Code").replace(b"</Code", b"</a:Code")
-                    body = body.replace(b"<Message", b"<a:Message").replace(b"</Message", b"</a:Message")
+                body = error_xml("InvalidPart",
+                                 "wrong &lt;part&gt; &amp; order", start, end,
+                                 prefix)
                 self.answer_commits(Reply(body=body))
-                self.assert_upload_failed(self.upload(), "InvalidPart: wrong <part> & order")
-                self.assertEqual(len(self.store.commits()), 1, "asking again can't help")
+                self.assert_upload_failed(self.upload(),
+                                          "InvalidPart: wrong <part> & order")
+                self.assertEqual(len(self.store.commits()), 1,
+                                 "asking again can't help")
                 self.assert_aborted()
 
     def test_permanent_error_with_an_error_status(self):
         self.answer_commits(error(400, "EntityTooSmall", "too small"))
-        self.assert_upload_failed(self.upload(), "HTTP 400, EntityTooSmall: too small")
+        self.assert_upload_failed(self.upload(),
+                                  "HTTP 400, EntityTooSmall: too small")
         self.assertEqual(len(self.store.commits()), 1)
         self.assert_aborted()
 
     def test_transient_errors_are_retried_with_their_reason(self):
-        self.store.keep_alive = False  # for NO_ANSWER, see LostAnswers
-        for answer, reason in (
-                (Reply(body=error_xml("InternalError", "try again")), "InternalError: try again"),
-                (Reply(body=b'<?xml version="1.0"?>\n' + error_xml("SlowDown")), "SlowDown"),
-                (error(503, "SlowDown", "later"), "HTTP 503, SlowDown: later"),
-                (Reply(500), "HTTP 500"), (Reply(429), "HTTP 429"),
-                (error(400, "RequestTimeout"), "RequestTimeout"),
-                (NO_ANSWER, "server 127.0.0.1: "),
-                (Reply(), "CompleteMultipartUploadResult")):
+        # NO_ANSWER needs this, see LostAnswers.
+        self.store.keep_alive = False
+        internal_error = error_xml("InternalError", "try again")
+        slow_down = b'<?xml version="1.0"?>\n' + error_xml("SlowDown")
+        cases = (
+            (Reply(body=internal_error), "InternalError: try again"),
+            (Reply(body=slow_down), "SlowDown"),
+            (error(503, "SlowDown", "later"), "HTTP 503, SlowDown: later"),
+            (Reply(500), "HTTP 500"),
+            (Reply(429), "HTTP 429"),
+            (error(400, "RequestTimeout"), "RequestTimeout"),
+            (NO_ANSWER, "server 127.0.0.1: "),
+            (Reply(), COMPLETED),
+        )
+        for answer, reason in cases:
             with self.subTest(reason=reason):
                 self.reset()
                 self.answer_commits(answer, None)
                 result = self.upload("-v")
                 self.assert_uploaded(result)
                 self.assertEqual(len(self.store.commits()), 2)
-                self.assertRegex(result.err, f"retrying POST s3://bucket/key.*{reason}")
+                self.assertRegex(result.err,
+                                 f"retrying POST s3://bucket/key.*{reason}")
 
     def test_transient_error_that_stays(self):
         self.answer_commits(Reply(body=error_xml("InternalError", "sorry")))
@@ -171,10 +235,7 @@ class Completion(MultipartTest):
 
 
 class CompletionIdentity(MultipartTest):
-    """R4: an answer that names another object confirms nothing about this one."""
-
-    def result(self, *names):
-        return Reply(body=xml("CompleteMultipartUploadResult", *names, ("ETag", '"x"')))
+    """An answer that names another object confirms nothing about this one."""
 
     CONTRADICTIONS = (
         [("Bucket", "bucket"), ("Key", "different")],
@@ -188,9 +249,8 @@ class CompletionIdentity(MultipartTest):
         [("Key", "key"), ("Key", "different")],
     )
 
-    def assert_unknown(self, result):
-        self.assert_upload_failed(result, "unknown whether.*s3://bucket/key.*id-")
-        self.assertEqual(self.store.sent("DELETE"), [], "nothing may be deleted or aborted")
+    def result(self, *names):
+        return Reply(body=xml(COMPLETED, *names, ("ETag", '"x"')))
 
     def test_answer_for_another_object(self):
         for names in self.CONTRADICTIONS:
@@ -210,35 +270,43 @@ class CompletionIdentity(MultipartTest):
                 self.assertEqual(len(self.store.commits()), 2)
 
     def test_names_are_compared_as_they_are(self):
-        for key in ("a&b<c>'d\".txt", " space around ", "%41+%2B", "ü/ß/日本", "a//b/"[:-1], "]]>"):
+        for key in ("a&b<c>'d\".txt", " space around ", "%41+%2B", "ü/ß/日本",
+                    "a//b", "]]>"):
             with self.subTest(key=key):
                 self.reset()
-                self.assert_succeeded(self.tcp("cp", self.file, "s3://bucket/" + key, "--part-size", "5M"))
+                self.assert_succeeded(
+                    self.tcp("cp", self.file, f"s3://bucket/{key}",
+                             "--part-size", "5M"))
                 self.assertEqual(self.store.objects[key].data, DATA)
 
     def test_access_points_have_another_name_than_their_bucket(self):
-        """S3 states the bucket, not the alias of the access point."""
+        """Lets the answer name the bucket and not the alias, like S3 does."""
         for alias in ("mine-0123456789abcdef-s3alias", "mine--op-s3"):
             with self.subTest(alias=alias):
                 self.reset()
                 self.store.aliases = {alias}
-                target = f"s3://{alias}/key"
-                self.assert_uploaded(self.tcp("cp", self.file, target, "--part-size", "5M"))
+                command = ("cp", self.file, f"s3://{alias}/key", "--part-size",
+                           "5M")
+                self.assert_uploaded(self.tcp(*command))
                 self.store.requests.clear()
-                self.answer_commits(self.result(("Bucket", "bucket"), ("Key", "different")))
-                self.assert_upload_failed(self.tcp("cp", self.file, target, "--part-size", "5M"), "unknown whether")
+                self.answer_commits(
+                    self.result(("Bucket", "bucket"), ("Key", "different")))
+                self.assert_upload_failed(self.tcp(*command), "unknown whether")
 
 
 class PartTags(MultipartTest):
-    """W04: the completion lists what the store answered for each part."""
+    """The completion lists what the store answered for each part."""
 
     def change_etag(self, number, etag):
+        """Changes the ETag in the answer for this part, or removes it."""
+
         def hook(request):
             if request.query.get("partNumber") != str(number):
                 return None
             reply = self.store.perform(request)
             headers = {} if etag is None else {"ETag": etag}
             return dataclasses.replace(reply, headers=headers)
+
         self.store.hook = hook
 
     def test_part_without_an_etag(self):
@@ -253,54 +321,64 @@ class PartTags(MultipartTest):
     def test_special_characters(self):
         etag = '"a<b>&\'c</ETag>"'
         self.change_etag(1, etag)
-        self.assert_upload_failed(self.upload(), "InvalidPart")  # the fake store knows only its own tags
-        parts = ElementTree.fromstring(self.store.commits()[0].body).findall(f"{{{XMLNS}}}Part")
-        self.assertEqual(parts[0].findtext("{*}ETag"), etag)
+        # The fake store knows only its own ETags.
+        self.assert_upload_failed(self.upload(), "InvalidPart")
+        self.assertEqual(self.completed_parts()[0], ("1", etag))
 
 
 class Start(MultipartTest):
-    """W04: the same rules hold for the request that starts an upload."""
+    """The same rules hold for the request that starts an upload."""
+
+    def answer_start(self, body):
+        """Answers the request that starts an upload with this document."""
+
+        def hook(request):
+            return Reply(body=body) if "uploads" in request.query else None
+
+        self.store.hook = hook
 
     def test_answers_without_an_upload_id(self):
-        for body in (b"", b"<Other><UploadId>x</UploadId></Other>", b"<InitiateMultipartUploadResult/>",
+        for body in (b"", b"<Other><UploadId>x</UploadId></Other>",
+                     b"<InitiateMultipartUploadResult/>",
                      b"<InitiateMultipartUploadResult><UploadId>x</UploadId>"):
             with self.subTest(body=body):
                 self.reset()
-                self.store.hook = lambda r, b=body: Reply(body=b) if "uploads" in r.query else None
-                self.assert_upload_failed(self.upload(), "cannot start a multipart upload")
+                self.answer_start(body)
+                self.assert_upload_failed(self.upload(),
+                                          "cannot start a multipart upload")
                 self.assertEqual(self.store.sent("PUT"), [])
 
     def test_permanent_error_inside_a_success(self):
-        self.store.hook = lambda r: Reply(
-            body=error_xml("AccessDenied", "no")) if "uploads" in r.query else None
-        self.assert_upload_failed(self.upload("--concurrency", 1), "AccessDenied: no")
+        self.answer_start(error_xml("AccessDenied", "no"))
+        self.assert_upload_failed(self.upload("--concurrency", 1),
+                                  "AccessDenied: no")
         self.assertEqual(len(self.store.sent("POST", "uploads")), 1)
 
     def test_special_characters_in_the_upload_id(self):
+
         def hook(request):
             if "uploads" not in request.query:
                 return None
             reply = self.store.perform(request)
             upload_id, upload = self.store.uploads.popitem()
             self.store.uploads["<&>+/ é"] = upload
-            return dataclasses.replace(reply, body=reply.body.replace(
-                upload_id.encode(), "&lt;&amp;&#62;+/&#x20;é".encode()))
+            text = reply.body.decode()
+            text = text.replace(upload_id, "&lt;&amp;&#62;+/&#x20;é")
+            return dataclasses.replace(reply, body=text.encode())
+
         self.store.hook = hook
         self.assert_uploaded(self.upload())
 
 
 class LostAnswers(MultipartTest):
-    """W05: an upload whose answer got lost is neither a success nor a failure."""
+    """An upload whose answer got lost is neither a success nor a failure."""
 
     def setUp(self):
         super().setUp()
-        # Old versions of libcurl send a request again by themselves if an old connection was closed, and that would
-        # use up one of the answers. s3_test covers old connections.
+        # If an old connection was closed, old versions of libcurl send the
+        # request again by themselves. That would use up one of the answers.
+        # tests/s3_test.cc covers old connections.
         self.store.keep_alive = False
-
-    def assert_unknown(self, result):
-        self.assert_upload_failed(result, "unknown whether.*s3://bucket/key.*id-")
-        self.assertEqual(self.store.sent("DELETE"), [], "nothing may be deleted or aborted")
 
     def test_answer_lost_after_the_commit(self):
         self.answer_commits(self.commit_and_lose_answer, None)
@@ -309,13 +387,14 @@ class LostAnswers(MultipartTest):
         self.assertEqual(len(self.store.commits()), 2)
 
     def test_answer_lost_and_upload_gone_without_a_commit(self):
+
+        def lose_upload(unused_request):
+            self.store.uploads.clear()
+            return NO_ANSWER
+
         for old in (OLD, None):
             with self.subTest(old=old is not None):
                 self.reset(old)
-
-                def lose_upload(request):
-                    self.store.uploads.clear()
-                    return NO_ANSWER
                 self.answer_commits(lose_upload, None)
                 self.assert_unknown(self.upload())
                 self.assertEqual("key" in self.store.objects, old is not None)
@@ -328,6 +407,7 @@ class LostAnswers(MultipartTest):
                 def gateway(request, status=status):
                     self.store.perform(request)
                     return Reply(status, b"<html>Bad Gateway</html>")
+
                 self.answer_commits(gateway, None)
                 self.assert_unknown(self.upload())
 
@@ -343,7 +423,7 @@ class LostAnswers(MultipartTest):
 
     def test_store_that_repeats_its_answer(self):
         # AWS answers a repeated completion with success for a while.
-        success = Reply(body=b"<CompleteMultipartUploadResult/>")
+        success = Reply(body=f"<{COMPLETED}/>".encode())
         self.answer_commits(self.commit_and_lose_answer, success)
         self.assert_uploaded(self.upload())
 
@@ -358,19 +438,24 @@ class LostAnswers(MultipartTest):
 
     def test_upload_that_never_existed_is_a_failure(self):
         self.answer_commits(error(404, "NoSuchUpload", "aborted by someone"))
-        self.assert_upload_failed(self.upload(), "NoSuchUpload: aborted by someone")
+        self.assert_upload_failed(self.upload(),
+                                  "NoSuchUpload: aborted by someone")
 
     def test_failed_abort_does_not_hide_the_first_error(self):
+
         def hook(request):
             if request.method == "DELETE":
                 return error(403, "AccessDenied")
             if request.method == "POST" and "uploadId" in request.query:
                 return error(400, "InvalidPart", "the first error")
             return None
+
         self.store.hook = hook
         result = self.upload()
         self.assert_upload_failed(result, "InvalidPart: the first error")
-        self.assertRegex(result.err, "could NOT abort the upload of s3://bucket/key, upload ID id-")
+        self.assertRegex(
+            result.err,
+            "could NOT abort the upload of s3://bucket/key, upload ID id-")
 
     def test_only_the_unknown_upload_is_left_alone(self):
         tree = self.directory / "tree"
@@ -379,18 +464,29 @@ class LostAnswers(MultipartTest):
             (tree / name).write_bytes(DATA)
         aborted = threading.Event()
 
+        def commit_without_an_answer(request):
+            keys = [commit.key for commit in self.store.commits()]
+            self.store.perform(request)
+            if keys.count("p/a") == 1:
+                return NO_ANSWER
+            return error(404, "NoSuchUpload")
+
         def hook(request):
-            if request.method == "POST" and "uploadId" in request.query and request.key == "p/a":
-                first = sum(r.key == "p/a" for r in self.store.commits()) == 1
-                self.store.perform(request)
-                return NO_ANSWER if first else error(404, "NoSuchUpload")
-            if request.method == "PUT" and request.key == "p/b" and request.query["partNumber"] == "2":
-                aborted.wait(10)  # so that this upload can't be complete before the other one fails
+            is_commit = (request.method == "POST" and
+                         "uploadId" in request.query)
+            if is_commit and request.key == "p/a":
+                return commit_without_an_answer(request)
+            if request.key == "p/b" and request.query.get("partNumber") == "2":
+                # This upload can't be complete before the other one fails.
+                aborted.wait(10)
             if request.method == "DELETE":
                 aborted.set()
             return None
+
         self.store.hook = hook
-        result = self.tcp("sync", tree, "s3://bucket/p/", "--part-size", "5M", "--concurrency", 4)
+        result = self.tcp("sync", tree, "s3://bucket/p/", "--part-size", "5M",
+                          "--concurrency", 4)
         self.assertEqual(result.code, 1, self.describe(result))
         self.assertRegex(result.err, "unknown whether.*s3://bucket/p/a")
-        self.assertEqual({r.key for r in self.store.sent("DELETE")}, {"p/b"})
+        deleted = {request.key for request in self.store.sent("DELETE")}
+        self.assertEqual(deleted, {"p/b"})

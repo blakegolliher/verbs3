@@ -46,6 +46,7 @@ def wrong_modules():
 
 
 def tests_in(suite):
+    """Yields every single test of a suite of suites."""
     for item in suite:
         if isinstance(item, unittest.TestSuite):
             yield from tests_in(item)
@@ -83,7 +84,6 @@ def groups_of(tests):
 
 def run(name, tests):
     """Runs these tests in order, prints one line, and returns the problems."""
-    count = len(tests)
     result = unittest.TestResult()
     start = time.monotonic()
     # The suite takes care of the fixtures. Calling the tests wouldn't.
@@ -98,14 +98,15 @@ def run(name, tests):
         f"{test.id()}\nsucceeded, but is expected to fail"
         for test in result.unexpectedSuccesses
     ]
-    if result.testsRun != count:
-        problems.append(f"{name}\n{result.testsRun} of {count} tests ran")
+    if result.testsRun != len(tests):
+        problems.append(f"{name}\n{result.testsRun} of {len(tests)} tests ran")
     outcome = "FAIL" if problems else "ok  "
     print(f"{outcome}  {name} ({time.monotonic() - start:.1f} s)", flush=True)
     return problems
 
 
 def main(names):
+    """Runs the tests with these names, or all, and returns the exit code."""
     problems = wrong_modules()
     loader = unittest.defaultTestLoader
     tests = list(tests_in(loader.loadTestsFromNames(names or MODULES)))

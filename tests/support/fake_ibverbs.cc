@@ -34,10 +34,11 @@ T* Create(const std::string& create, const std::string& release) {
 // Releases the newest object of its kind. Returns 0 or an error.
 template <typename T>
 int Release(T* object, const std::string& release) {
+  FakeVerbs& verbs = TheFakeVerbs();
   if (HasToFail(release)) {
+    verbs.unreleased.push_back(static_cast<const void*>(object));
     return errno;
   }
-  FakeVerbs& verbs = TheFakeVerbs();
   const auto newest =
       std::find(verbs.existing.rbegin(), verbs.existing.rend(), release);
   if (newest == verbs.existing.rend()) {

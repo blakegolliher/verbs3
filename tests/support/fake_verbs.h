@@ -35,6 +35,8 @@ struct FakeVerbs {
   std::vector<std::string> existing;
   // The functions that released something, in order.
   std::vector<std::string> released;
+  // What couldn't be released. Tools that look for leaks find it here.
+  std::vector<const void*> unreleased;
   uint32_t dc_key = 0;
   // How the target was set up last.
   ibv_qp_attr target = {};

@@ -28,7 +28,8 @@ void DropLockPrivilege() {
   if (syscall(SYS_capget, &header, sets) != 0) {
     ThrowSystemError(errno, "capget");
   }
-  sets[CAP_TO_INDEX(CAP_IPC_LOCK)].effective &= ~CAP_TO_MASK(CAP_IPC_LOCK);
+  const auto mask = static_cast<uint32_t>(CAP_TO_MASK(CAP_IPC_LOCK));
+  sets[CAP_TO_INDEX(CAP_IPC_LOCK)].effective &= ~mask;
   if (syscall(SYS_capset, &header, sets) != 0) {
     ThrowSystemError(errno, "capset");
   }

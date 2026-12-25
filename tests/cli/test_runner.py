@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-"""What run.py takes for a success, and that it leaves out no fixture. W21"""
+"""What run.py takes for a success, and that it leaves out no fixture."""
 
 import os
 import shutil
@@ -24,6 +24,7 @@ def log(text):
 
 
 class RunnerTest(unittest.TestCase):
+    """Lets run.py run small modules in a directory of their own."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -31,7 +32,7 @@ class RunnerTest(unittest.TestCase):
         self.directory = Path(directory.name)
 
     def run_module(self, code, *names, runner=RUNNER):
-        """Lets run.py run a module with this code."""
+        """Lets run.py run a module with this code, and returns the result."""
         text = PRELUDE + textwrap.dedent(code)
         (self.directory / "example.py").write_text(text)
         environment = {
@@ -39,7 +40,8 @@ class RunnerTest(unittest.TestCase):
             "PYTHONPATH": str(self.directory),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        return subprocess.run([sys.executable, runner, *(names or ["example"])],
+        command = [sys.executable, runner, *(names or ["example"])]
+        return subprocess.run(command,
                               cwd=self.directory,
                               env=environment,
                               timeout=30,
@@ -49,6 +51,7 @@ class RunnerTest(unittest.TestCase):
                               check=False)
 
     def log(self):
+        """Returns what the module logged, in order."""
         return (self.directory / "log").read_text().split()
 
     def assert_failed(self, result, *reasons):
@@ -58,6 +61,8 @@ class RunnerTest(unittest.TestCase):
 
 
 class Fixtures(RunnerTest):
+    """Modules and classes that set something up and tear it down."""
+
     MODULE_FIXTURE = """
         def setUpModule():
             log("module")
@@ -103,8 +108,9 @@ class Fixtures(RunnerTest):
         result = self.run_module(self.CLASSES)
         self.assertEqual(result.returncode, 0, result.stdout)
         log = self.log()
+        # This one runs at the same time as the others.
         self.assertEqual(log.count("3"), 1)
-        log.remove("3")  # It runs at the same time as the others.
+        log.remove("3")
         self.assertEqual(log, ["class", "1", "2", "class-end", "class-cleanup"])
 
     def test_a_broken_fixture_is_a_failure(self):
@@ -117,15 +123,17 @@ class Fixtures(RunnerTest):
                 self.assert_failed(self.run_module(broken), "it is broken")
 
     def test_a_fixture_that_skips_is_a_failure(self):
-        skipping = self.CLASSES.replace('log("class")',
-                                        'raise unittest.SkipTest("no network")')
+        skipping = self.CLASSES.replace(
+            'log("class")', 'raise unittest.SkipTest("no network")')
         self.assert_failed(self.run_module(skipping), "skipped: no network",
                            "0 of 2 tests ran")
 
 
 class Outcomes(RunnerTest):
+    """What a test can do, and what run.py says then."""
 
     def run_test(self, body, decorator="unittest.skipIf(False, '')"):
+        """Lets run.py run a single test with this body."""
         return self.run_module(f"""
             class Example(unittest.TestCase):
 
@@ -166,6 +174,8 @@ class Outcomes(RunnerTest):
 
 
 class MissingModules(RunnerTest):
+    """A copy of the real run.py, with modules that it doesn't expect."""
+
     CODE = """
         class Example(unittest.TestCase):
 

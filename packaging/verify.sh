@@ -97,7 +97,8 @@ matches_checksum() {
   local directory line
   directory="$(dirname "${ARCHIVE}")"
   line="$(cd "${directory}" && sha256sum "$(basename "${ARCHIVE}")")"
-  [[ "${line}" == "$(< "${directory}/SHA256SUMS")" ]]
+  [[ -f "${directory}/SHA256SUMS"
+    && "${line}" == "$(< "${directory}/SHA256SUMS")" ]]
 }
 
 # Sets ARCHIVE, and FILES, a new directory with what is in it.

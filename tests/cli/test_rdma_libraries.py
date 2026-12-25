@@ -21,12 +21,14 @@ FUNCTIONS = {
     ],
     "libmlx5.so.1": ["mlx5dv_is_supported", "mlx5dv_create_qp"],
 }
-NOT_INSTALLED = r"the RDMA libraries are not installed \(.*{}.*\)\.\n.*dnf install"
+NOT_INSTALLED = (r"the RDMA libraries are not installed \(.*{}.*\)\.\n"
+                 r".*dnf install")
 # How far a healthy library gets, because this address belongs to no NIC.
 NO_NIC = "is not an RDMA NIC with a RoCE v2 address"
 
 
 class RdmaLibrariesTest(CliTest):
+    """Runs commands with libraries of its own."""
 
     def setUp(self):
         super().setUp()
@@ -36,23 +38,20 @@ class RdmaLibrariesTest(CliTest):
 
     def environment(self):
         # The loader looks here first.
-        return {
-            **super().environment(), "LD_LIBRARY_PATH": str(self.libraries)
-        }
+        return {**super().environment(), "LD_LIBRARY_PATH": str(self.libraries)}
 
     def install(self, without=None):
-        """Builds libraries whose functions do nothing."""
+        """Builds libraries whose functions do nothing.
+
+        They have all functions but the one in `without`.
+        """
+        compiler = ["cc", "-shared", "-fPIC", "-x", "c", "-"]
         for library, functions in FUNCTIONS.items():
-            code = "".join(f"void {function}(void) {{}}\n"
-                           for function in functions
-                           if function != without)
-            subprocess.run([
-                "cc", "-shared", "-fPIC", "-x", "c", "-", "-o",
-                self.libraries / library
-            ],
-                           input=code,
-                           text=True,
-                           check=True)
+            code = "".join(
+                f"void {function}(void) {{}}\n" for function in functions
+                if function != without)
+            command = [*compiler, "-o", self.libraries / library]
+            subprocess.run(command, input=code, text=True, check=True)
 
     def damage(self, library):
         """Makes the loader fail as if there were no such library."""
@@ -72,12 +71,11 @@ class RdmaLibrariesTest(CliTest):
         for library in FUNCTIONS:
             with self.subTest(library):
                 self.damage(library)
-                self.assert_refused(self.check(),
-                                    NOT_INSTALLED.format(library))
+                self.assert_refused(self.check(), NOT_INSTALLED.format(library))
                 self.install()
 
     def test_missing_function(self):
-        """One is enough, also if it is only needed at the end."""
+        """Leaves out each one, also those that are only needed at the end."""
         for library, functions in FUNCTIONS.items():
             for function in functions:
                 with self.subTest(function):
@@ -90,11 +88,14 @@ class RdmaLibrariesTest(CliTest):
         self.damage("libibverbs.so.1")
         path = self.directory / "file"
         path.write_bytes(b"data")
-        for command in (("cp", path, "s3://bucket/key"),
-                        ("cp", "s3://bucket/key", self.directory / "copy"),
-                        ("sync", self.directory, "s3://bucket/x/"),
-                        ("bench", "s3://bucket/x/"),
-                        ("bench", "s3://bucket/x/", "--compare")):
+        commands = (
+            ("cp", path, "s3://bucket/key"),
+            ("cp", "s3://bucket/key", self.directory / "copy"),
+            ("sync", self.directory, "s3://bucket/x/"),
+            ("bench", "s3://bucket/x/"),
+            ("bench", "s3://bucket/x/", "--compare"),
+        )
+        for command in commands:
             with self.subTest(command=command):
                 self.assert_refused(self.verbs3(*command),
                                     NOT_INSTALLED.format("libibverbs"))
