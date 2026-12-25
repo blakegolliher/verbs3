@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 cmake_minimum_required(VERSION 3.20)
-project(verbs3 VERSION 0.2.1 LANGUAGES CXX)
+project(verbs3 VERSION 0.3.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
