@@ -6,6 +6,7 @@ Stand-ins replace the program, the aws command and docker. Nothing here says
 anything about a real store or a real archive.
 """
 
+import hashlib
 import io
 import os
 import shutil
@@ -276,7 +277,12 @@ class VerifyScript(ScriptTest):
                 data = binary.encode() if name == "verbs3" else b"text"
                 entry.size, entry.mode = len(data), 0o755
                 archive.addfile(entry, io.BytesIO(data))
+        self.write_checksum(path.read_bytes())
         return path
+
+    def write_checksum(self, data, name="verbs3-0.0.0.tar.gz"):
+        line = f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+        (self.directory / "SHA256SUMS").write_text(line)
 
     def verify_sh(self, *args):
         return self.run_script("packaging/verify.sh", *(args or [self.archive()]))
@@ -291,9 +297,33 @@ class VerifyScript(ScriptTest):
         self.assert_failed(self.verify_sh(self.directory / "missing.tar.gz"), 2, "no such file")
         broken = self.directory / "broken.tar.gz"
         broken.write_bytes(b"no archive")
+        self.write_checksum(b"no archive", broken.name)
         self.assert_failed(self.verify_sh(broken), 2, "can't unpack")
         self.env["DOCKER"] = "no-such-docker"
         self.assert_failed(self.verify_sh(), 2, "'no-such-docker' is missing")
+
+    def test_damaged_archive(self):
+        """One changed byte is enough, wherever it is."""
+        path = self.archive()
+        good = path.read_bytes()
+        for position in (0, 9, len(good) // 2, len(good) - 1):
+            with self.subTest(position=position):
+                damaged = bytearray(good)
+                damaged[position] ^= 1
+                path.write_bytes(damaged)
+                self.assert_failed(self.verify_sh(path), 2,
+                                   "doesn't match SHA256SUMS")
+        path.write_bytes(good)
+        self.assertEqual(self.verify_sh(path), 0, self.output)
+
+    def test_checksum_of_nothing_or_of_something_else(self):
+        path = self.archive()
+        self.write_checksum(path.read_bytes(), "verbs3-0.0.1.tar.gz")
+        self.assert_failed(self.verify_sh(path), 2, "doesn't match SHA256SUMS")
+        (self.directory / "SHA256SUMS").write_text("")
+        self.assert_failed(self.verify_sh(path), 2, "doesn't match SHA256SUMS")
+        (self.directory / "SHA256SUMS").unlink()
+        self.assert_failed(self.verify_sh(path), 2, "doesn't match SHA256SUMS")
 
     def test_archive_without_a_file(self):
         self.assert_failed(self.verify_sh(self.archive(leave_out="LICENSE")), 1, "FAIL  contains LICENSE")

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #
-# Check a release archive in clean containers: what it depends on, that it starts, and what it says when
-# the RDMA packages are missing. Needs no NIC.   packaging/verify.sh dist/verbs3-*.tar.gz
+# Check a release archive: that it matches the SHA256SUMS next to it, what it depends on, and in clean containers,
+# that it starts, and what it says when the RDMA packages are missing. Needs no NIC.
+#   packaging/verify.sh dist/verbs3-*.tar.gz
 #
 # Exit code: 0 only if every check ran and passed. VERBOSE=1 shows the output of the containers.
 set -uo pipefail
@@ -11,8 +12,11 @@ DOCKER=${DOCKER:-docker}
 
 die() { echo "verify.sh: $*" >&2; exit 2; }
 [ $# = 1 ] || die "usage: packaging/verify.sh <archive>"
-for tool in "$DOCKER" tar readelf strings realpath; do command -v "$tool" > /dev/null || die "the command '$tool' is missing"; done
+for tool in "$DOCKER" tar readelf strings realpath sha256sum; do command -v "$tool" > /dev/null || die "the command '$tool' is missing"; done
 ARCHIVE=$(realpath "$1") && [ -f "$ARCHIVE" ] || die "no such file: $1"
+# Before anything looks into it. build.sh writes one line, and it has to be the one for this file.
+[[ "$(cd "$(dirname "$ARCHIVE")" && sha256sum "$(basename "$ARCHIVE")")" == "$(< "$(dirname "$ARCHIVE")/SHA256SUMS")" ]] ||
+    die "$ARCHIVE doesn't match SHA256SUMS in the same directory"
 TMP=$(mktemp -d) || die "can't create a temporary directory"
 trap 'rm -rf "$TMP"' EXIT
 tar -xzf "$ARCHIVE" -C "$TMP" --strip-components=1 || die "can't unpack $ARCHIVE"
