@@ -22,6 +22,11 @@ void RequireUnversionedBucket(S3Conn& c, const std::string& bucket);
 // versioning.
 std::string CreatedVersion(const S3Response& r);
 
+// A server can finish an upload after its connection is gone, and store the
+// object again that was just deleted. So whoever deletes the object of an
+// upload without an answer does it again after so many seconds.
+inline constexpr double kLateUpload = 2;
+
 }  // namespace verbs3
 
 #endif  // VERBS3_SCRATCH_H_

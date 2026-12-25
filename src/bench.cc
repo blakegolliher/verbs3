@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <optional>
 
@@ -15,6 +16,7 @@
 #include "bench_source.h"
 #include "commands.h"
 #include "engine.h"
+#include "ops.h"
 #include "s3_url.h"
 #include "scratch.h"
 #include "session.h"
@@ -89,14 +91,13 @@ void SleepUntil(Time time) {
   }
 }
 
-// Deletes all objects, or exactly the known versions if there are any
+// Deletes objects of the benchmark
 class DeleteSource : public Source {
  public:
-  DeleteSource(const BenchSource& bench, const std::string& bucket)
-      : bench_(bench),
-        bucket_(bucket),
-        count_(bench.versions().empty() ? bench.attempted()
-                                        : bench.versions().size()) {}
+  // of the object with this number, from 0 to count - 1
+  using Name = std::function<BenchSource::Version(size_t number)>;
+  DeleteSource(const std::string& bucket, size_t count, Name name)
+      : bucket_(bucket), count_(count), name_(std::move(name)) {}
 
   bool UsesBuffers() const override { return false; }
 
@@ -107,22 +108,26 @@ class DeleteSource : public Source {
     }
     t.req.method = "DELETE";
     t.req.bucket = bucket_;
-    if (bench_.versions().empty()) {
-      t.req.key = bench_.KeyOf(n);
-    } else {
-      t.req.key = bench_.versions()[n].key;
-      t.req.query = {{"versionId", bench_.versions()[n].id}};
+    const BenchSource::Version object = name_(n);
+    t.req.key = object.key;
+    if (!object.id.empty()) {
+      t.req.query = {{"versionId", object.id}};
     }
     return true;
+  }
+
+  FinishAction Finish(Task& t, const S3Response& r, char*) override {
+    if (const std::string problem = KeptVersionProblem(r);
+        t.req.query.empty() && !problem.empty()) {
+      Failed(problem);
+    }
+    return FinishAction::kComplete;
   }
 
   // the others still have to go
   bool Tolerate(const Task&, const S3Response&,
                 const std::string& problem) override {
-    const std::lock_guard lock(mutex_);
-    if (failures_++ == 0) {
-      first_problem_ = problem;
-    }
+    Failed(problem);
     return true;
   }
 
@@ -132,22 +137,26 @@ class DeleteSource : public Source {
   const std::string& first_problem() const { return first_problem_; }
 
  private:
-  const BenchSource& bench_;
+  void Failed(const std::string& problem) {
+    const std::lock_guard lock(mutex_);
+    if (failures_++ == 0) {
+      first_problem_ = problem;
+    }
+  }
+
   const std::string bucket_;
   const size_t count_;
+  const Name name_;
   std::atomic<size_t> next_{0};
   std::mutex mutex_;
   size_t failures_ = 0;  // guarded by mutex_, like the next one
   std::string first_problem_;
 };
 
-// Deletes every object that the benchmark may have written, even after Ctrl-C.
-// Returns what went wrong.
-std::string DeleteObjects(Engine& engine, const BenchSource& bench,
-                          const S3Url& url) {
-  DeleteSource source(bench, url.bucket);
-  const std::string names = " objects whose names start with s3://" +
-                            url.bucket + "/" + bench.prefix() + ": ";
+// Runs also after Ctrl-C. Returns what went wrong. `names` tells the user where
+// the objects are.
+std::string RunDeletes(Engine& engine, DeleteSource& source,
+                       const std::string& names) {
   try {
     engine.CleanUp(source, kCleanupSeconds);
   } catch (const std::exception& e) {
@@ -159,13 +168,41 @@ std::string DeleteObjects(Engine& engine, const BenchSource& bench,
                      source.count()) +
            names + source.first_problem();
   }
-  // uploads whose answer never came, and with it the version
-  if (bench.attempted() > source.count()) {
-    return StrFormat("there may be old versions of up to %zu",
-                     bench.attempted() - source.count()) +
-           names + "their uploads were interrupted";
-  }
   return "";
+}
+
+// Deletes every object that the benchmark may have written. Returns what went
+// wrong.
+std::string DeleteObjects(Engine& engine, const BenchSource& bench,
+                          const S3Url& url) {
+  const std::string names = " objects whose names start with s3://" +
+                            url.bucket + "/" + bench.prefix() + ": ";
+  if (const auto& versions = bench.versions(); !versions.empty()) {
+    DeleteSource source(url.bucket, versions.size(),
+                        [&](size_t n) { return versions[n]; });
+    std::string problem = RunDeletes(engine, source, names);
+    // uploads whose answer never came, and with it the version
+    if (problem.empty() && bench.attempted() > versions.size()) {
+      problem = StrFormat("there may be old versions of up to %zu",
+                          bench.attempted() - versions.size()) +
+                names + "their uploads were interrupted";
+    }
+    return problem;
+  }
+
+  DeleteSource all(url.bucket, bench.attempted(), [&](size_t n) {
+    return BenchSource::Version{bench.KeyOf(n), ""};
+  });
+  const std::string problem = RunDeletes(engine, all, names);
+  const std::vector<size_t> unanswered = bench.Unanswered();
+  if (unanswered.empty()) {
+    return problem;
+  }
+  usleep(static_cast<useconds_t>(kLateUpload * 1e6));
+  DeleteSource late(url.bucket, unanswered.size(), [&](size_t n) {
+    return BenchSource::Version{bench.KeyOf(unanswered[n]), ""};
+  });
+  return FirstNonEmpty({problem, RunDeletes(engine, late, names)});
 }
 
 PhaseResult RunPhase(const Options& opt, const Session& s, Engine& engine,

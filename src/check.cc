@@ -81,7 +81,7 @@ class PathCheck {
       DeleteTestObject();
       throw;
     }
-    DeleteTestObject();
+    steps_.object_left = !DeleteTestObject();
     return steps_;
   }
 
@@ -90,7 +90,7 @@ class PathCheck {
     auto buffer = std::make_unique<TransferBuffer>(kHugePage, &target_.rdma);
     memcpy(buffer->data(), data_.data(), kSize);
     const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
-    maybe_stored_ = true;  // also if there is never an answer
+    maybe_stored_ = unanswered_ = true;  // for now
     const bool ok = MoveByRdma("PUT", buffer);
     if (ok) {
       CheckCounters("NIC counters for the PUT", true, before);
@@ -148,6 +148,7 @@ class PathCheck {
       const S3Response r = Send(method, payload);
       problem = PayloadProblem(MakeRequest(method, payload), r);
       if (method == "PUT") {
+        unanswered_ = Classify(r) == Answer::kUnclear;
         stored_ = r.HttpSucceeded();
         version_ = CreatedVersion(r);
       }
@@ -192,15 +193,20 @@ class PathCheck {
     return r;
   }
 
-  void DeleteTestObject() noexcept {
+  // False if the object is still there
+  bool DeleteTestObject() noexcept {
     if (!maybe_stored_) {
-      return;
+      return true;
     }
     std::string problem;
     try {
       S3Conn c(target_.s3, 0);  // another one, which goes on after Ctrl-C
       c.CancelAt(Now() + kDeleteSeconds);
       problem = DeleteObject(c, target_.parent.bucket, key_, version_);
+      if (unanswered_) {
+        c.Pause(kLateUpload);
+        problem = DeleteObject(c, target_.parent.bucket, key_, version_);
+      }
     } catch (const std::exception& e) {
       problem = e.what();
     }
@@ -208,6 +214,7 @@ class PathCheck {
       printf("  note  could not delete the test object s3://%s/%s: %s\n",
              target_.parent.bucket.c_str(), key_.c_str(), problem.c_str());
     }
+    return problem.empty();
   }
 
   void Result(bool ok, const std::string& what, const std::string& detail) {
@@ -293,6 +300,7 @@ class PathCheck {
   std::string key_;
   std::vector<unsigned char> data_ = std::vector<unsigned char>(kSize);
   bool maybe_stored_ = false;  // an upload was sent
+  bool unanswered_ = false;    // and there was never an answer to it
   bool stored_ = false;        // the server says so
   std::string version_;
   CheckResult steps_;
@@ -312,7 +320,7 @@ int RunCheck(const Options& opt) {
 
   const CheckTarget target{session.s3, session.nics, *session.rdma,
                            url,        opt.verbose,  "/sys"};
-  size_t bad = 0, unconfirmed = 0;
+  size_t bad = 0, unconfirmed = 0, left = 0;
   const size_t n = session.s3.paths.size();
   for (size_t i = 0; i < n; i++) {
     ThrowIfInterrupted();
@@ -328,6 +336,9 @@ int RunCheck(const Options& opt) {
     if (steps.unknown > 0) {
       unconfirmed++;
     }
+    if (steps.object_left) {
+      left++;
+    }
   }
   if (bad) {
     printf("\nRDMA is NOT working%s.\n",
@@ -339,7 +350,11 @@ int RunCheck(const Options& opt) {
                          "that confirm how."
                        : "");
   }
-  return bad ? 1 : 0;
+  if (left) {
+    printf("%zu test object%s could not be deleted, see above.\n", left,
+           left == 1 ? "" : "s");
+  }
+  return bad || left ? 1 : 0;
 }
 
 }  // namespace verbs3

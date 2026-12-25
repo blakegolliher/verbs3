@@ -5,6 +5,7 @@
 // unless a test makes some.
 #include "check.h"
 
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -56,7 +57,56 @@ TEST(ObjectIsDeletedAfterAnUploadWithoutAnAnswer) {
       [&](const StoreRequest& r) { return FaultFor(r, "PUT", lost); });
   EXPECT_EQ(f.Check().failed, 1);
   EXPECT(f.store.objects().empty());
-  EXPECT_EQ(f.store.Count("DELETE"), 1u);
+}
+
+// The server can finish an upload after its connection is gone, and also after
+// the object was deleted.
+TEST(ObjectThatAppearsLateIsDeletedToo) {
+  Fixture f;
+  std::atomic<bool> late = false;
+  f.store.set_faults([&](const StoreRequest& request) {
+    Fault fault;
+    if (request.method == "PUT") {
+      fault.apply = false;
+      fault.answer = false;
+    } else if (request.method == "DELETE" && !late.exchange(true)) {
+      fault.apply = false;
+      f.store.Put(request.key, "stored after it was deleted");
+    }
+    return fault;
+  });
+  EXPECT_EQ(f.Check().failed, 1);
+  EXPECT(late);
+  EXPECT(f.store.objects().empty());
+}
+
+// W07.03: "RDMA works" isn't all that this command promises.
+TEST(ObjectThatStaysIsReported) {
+  struct Case {
+    StoreReply reply;
+    const char* reason;
+  };
+  const Case cases[] = {
+      {{403, {}, "<Error><Code>AccessDenied</Code></Error>", {}},
+       "AccessDenied"},
+      {{204, {{"x-amz-delete-marker", "true"}}, "", {}}, "old versions"},
+      {{204, {{"x-amz-version-id", "v8"}}, "", {}}, "old versions"}};
+  for (const Case& c : cases) {
+    Fixture f;
+    Fault kept;
+    kept.apply = false;
+    kept.reply = c.reply;
+    f.store.set_faults(
+        [&](const StoreRequest& r) { return FaultFor(r, "DELETE", kept); });
+    CheckResult steps;
+    const std::string output = testing::OutputOf([&] { steps = f.Check(); });
+    EXPECT_EQ(steps.failed, 0);
+    EXPECT(steps.object_left);
+    EXPECT(output.find("could not delete") != std::string::npos);
+    EXPECT(output.find(c.reason) != std::string::npos);
+  }
+  Fixture f;
+  EXPECT(!f.Check().object_left);
 }
 
 TEST(MissingDataIsNoticed) {

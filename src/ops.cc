@@ -299,6 +299,14 @@ VersioningStatus GetVersioningStatus(S3Conn& c, const std::string& bucket) {
   return {known, known ? status : "the server says '" + status + "'"};
 }
 
+std::string KeptVersionProblem(const S3Response& deletion) {
+  const bool kept = deletion.Header("x-amz-delete-marker") == "true" ||
+                    !deletion.Header("x-amz-version-id").empty();
+  return kept ? "the bucket keeps old versions of its objects, so the data can "
+                "still be there"
+              : "";
+}
+
 std::string DeleteObject(S3Conn& c, const std::string& bucket,
                          const std::string& key, const std::string& version) {
   S3Request req = MakeRequest("DELETE", bucket, key);
@@ -306,8 +314,10 @@ std::string DeleteObject(S3Conn& c, const std::string& bucket,
     req.query = {{"versionId", version}};
   }
   const Operation op = Perform(c, req);
-  return op.answer == Answer::kSuccess || op.response.status == 404 ? ""
-                                                                    : op.error;
+  if (op.answer != Answer::kSuccess && op.response.status != 404) {
+    return op.error;
+  }
+  return version.empty() ? KeptVersionProblem(op.response) : "";
 }
 
 std::string CreateUpload(S3Conn& c, const std::string& bucket,

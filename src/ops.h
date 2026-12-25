@@ -65,9 +65,13 @@ struct VersioningStatus {
   std::string text;  // "", "Enabled" or "Suspended", or why it isn't known
 };
 VersioningStatus GetVersioningStatus(S3Conn& c, const std::string& bucket);
+// Why the data of an object may still be there after this answer to a DELETE
+// without a version, or an empty string
+std::string KeptVersionProblem(const S3Response& deletion);
 
-// Without a version, deletes the current object. Returns what went wrong, or an
-// empty string.
+// Without a version, deletes the current object. If the bucket turns out to
+// keep the data as an old version, that is an error too. Returns what went
+// wrong, or an empty string.
 std::string DeleteObject(S3Conn& c, const std::string& bucket,
                          const std::string& key,
                          const std::string& version = "");

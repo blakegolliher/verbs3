@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,9 @@ class BenchSource : public Source {
   // bucket are the first attempted() ones, no matter in which phase. That
   // includes uploads that failed or got no answer.
   size_t attempted() const { return attempted_; }
+  // Those of them whose last upload never got an answer that counts. Not while
+  // a phase runs.
+  std::vector<size_t> Unanswered() const;
   std::string prefix() const;
   std::string KeyOf(size_t object) const;
 
@@ -83,8 +87,9 @@ class BenchSource : public Source {
  private:
   // of one slot, so that threads don't wait for each other
   struct alignas(64) SlotCounts {
-    uint64_t ended = 0;     // successfully, in all of the phase
-    uint64_t measured = 0;  // the same, in the measured time
+    std::optional<size_t> uploading;  // this object, right now
+    uint64_t ended = 0;               // successfully, in all of the phase
+    uint64_t measured = 0;            // the same, in the measured time
     LatencyHistogram latencies;
   };
 

@@ -27,6 +27,7 @@ struct CheckResult {
   // steps that could not be done. So far, only a NIC without counters is a
   // reason for that.
   int unknown = 0;
+  bool object_left = false;  // it could not be deleted
 };
 // Uploads, checks and downloads one object over one path, and deletes it again.
 // Prints every step. Throws Error if there is no way to go on, and Interrupted.

@@ -312,6 +312,28 @@ class Bench(InterruptTest):
         self.assertGreater(len(self.store.sent("PUT")), 20)
         self.assertEqual(self.store.objects, {})
 
+    def test_upload_that_ends_after_its_deletion(self):
+        """The server can still store an object after its connection is gone."""
+        late, deleted = [], threading.Event()
+
+        def hook(request):
+            if request.method == "PUT" and len(self.store.sent("PUT")) > 20 and not late:
+                late.append(request.key)
+                self.reached.set()
+                deleted.wait(20)
+                self.store.perform(request)
+            elif request.method == "DELETE" and request.key in late and not deleted.is_set():
+                self.store.perform(request)
+                deleted.set()
+                wait_until(lambda: late[0] in self.store.objects)
+                return Reply(204)
+            return None
+        self.store.hook = hook
+        result = self.bench(while_running=self.interrupt)
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertTrue(deleted.is_set())
+        self.assertEqual(self.store.objects, {})
+
     def test_failed_delete_does_not_hide_the_first_error(self):
         def hook(request):
             if request.method == "PUT" and len(self.store.sent("PUT")) > 20:

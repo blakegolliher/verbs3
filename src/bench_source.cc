@@ -69,6 +69,16 @@ PhaseCounts BenchSource::Counts() const {
   return sum;
 }
 
+std::vector<size_t> BenchSource::Unanswered() const {
+  std::vector<size_t> objects;
+  for (const SlotCounts& s : slots_) {
+    if (s.uploading) {
+      objects.push_back(*s.uploading);
+    }
+  }
+  return objects;
+}
+
 void BenchSource::Mark(char* data, size_t size, uint64_t value) {
   memcpy(data, &value, sizeof value);
   memcpy(data + size - sizeof value, &value, sizeof value);
@@ -83,6 +93,7 @@ bool BenchSource::Next(Task& t, char* buf) {
   // same marks.
   const size_t object = issued_++ % in_use_;
   if (put_) {
+    slots_[t.slot].uploading = object;
     for (size_t most = attempted_;
          most <= object &&
          !attempted_.compare_exchange_weak(most, object + 1);) {
@@ -101,6 +112,7 @@ bool BenchSource::Next(Task& t, char* buf) {
 FinishAction BenchSource::Finish(Task& t, const S3Response& r, char* buf) {
   const double time = clock_();
   if (put_) {
+    slots_[t.slot].uploading.reset();
     Remember(t.req.key, CreatedVersion(r));
   }
   uint64_t first, last;
