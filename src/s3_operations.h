@@ -60,10 +60,11 @@ void ListObjects(S3Connection& connection, const std::string& bucket,
 
 // Whether a bucket keeps the old versions of its objects.
 struct VersioningStatus {
-  bool known = false;
-  // If it is known, "Enabled", "Suspended", or empty if versioning was never
-  // enabled. Otherwise the reason, for the user.
-  std::string text;
+  // "Enabled", "Suspended", or empty if versioning was never enabled. Nothing
+  // if that is unknown.
+  std::optional<std::string> status;
+  // Why it is unknown, for the user.
+  std::string problem;
 };
 
 // Returns what the server says about the bucket. That it doesn't say it is no

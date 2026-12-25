@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "cancel.h"
+#include "exit_code.h"
 #include "hardware/faults.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
@@ -49,11 +50,11 @@ constexpr char kParent[] = "tests/";
 constexpr SoakSettings kSmallSoak = {.seconds = 0.5,
                                      .threads = 2,
                                      .requests_per_thread = 4,
-                                     .largest_object = 64 << 10};
+                                     .largest_object = 64 * kKib};
 constexpr FaultsSettings kSmallFaults = {.threads = 2,
                                          .requests_per_thread = 4,
                                          .objects = 40,
-                                         .object_size = 64 << 10};
+                                         .object_size = 64 * kKib};
 
 // Returns objects that no test may touch. One that deletes everything below a
 // prefix, and not only its own objects, would delete them.

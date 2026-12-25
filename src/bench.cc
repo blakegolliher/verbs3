@@ -69,7 +69,7 @@ class CpuSampler {
   CpuSampler& operator=(const CpuSampler&) = delete;
 
   // Waits for the end of the phase. Call this only once.
-  std::optional<CpuUsage> Wait() {
+  std::optional<CpuCores> Wait() {
     thread_.join();
     return CoresBetween(before_, after_);
   }

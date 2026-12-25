@@ -12,6 +12,7 @@
 
 #include "cancel.h"
 #include "engine.h"
+#include "exit_code.h"
 #include "hardware/owned_objects.h"
 #include "memory_limits.h"
 #include "plan.h"

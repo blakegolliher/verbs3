@@ -12,7 +12,6 @@
 #include "protocol.h"
 #include "s3_message.h"
 #include "s3_operations.h"
-#include "signing.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -34,7 +33,7 @@ bool IsEtagCharacter(char character) {
 
 }  // namespace
 
-StringPairs RangeHeaders(const ObjectRange& range) {
+NamedTexts RangeHeaders(const ObjectRange& range) {
   return {{"Range", "bytes=" + Interval(range)}, {"If-Match", range.etag}};
 }
 
@@ -73,7 +72,7 @@ std::string RangeProblem(const ObjectRange& range, const S3Response& response,
   }
   // With RDMA, the status describes the empty HTTP body. The published
   // descriptions of the protocol don't say which one a range gets.
-  if (transport == Transport::kTcp && response.status != 206) {
+  if (transport == Transport::kTcp && response.status != kHttpPartialContent) {
     return "the server ignored the range, it answered HTTP " +
            std::to_string(response.status) + " instead of 206";
   }
@@ -106,7 +105,7 @@ std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
   }
   const std::string sent = response.Header("content-range");
   if (transport == Transport::kTcp) {
-    if (response.status != 200) {
+    if (response.status != kHttpOk) {
       return "the server should have sent the whole object, but it answered "
              "HTTP " +
              std::to_string(response.status) + " instead of 200";

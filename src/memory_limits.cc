@@ -86,7 +86,6 @@ MemoryLimits CurrentMemoryLimits() {
 }
 
 std::optional<uint64_t> ParseAvailableMemory(std::istream& meminfo) {
-  constexpr uint64_t kKib = 1024;
   std::string line;
   while (std::getline(meminfo, line)) {
     std::istringstream fields(line);

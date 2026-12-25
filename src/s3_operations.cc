@@ -188,7 +188,7 @@ std::optional<std::string> CompletionDoubt(const Operation& operation,
     // object with this name proves nothing: it can be older, even if it has the
     // same size.
     const bool gone_after_retry =
-        operation.response.status == 404 && operation.attempts > 1;
+        operation.response.status == kHttpNotFound && operation.attempts > 1;
     if (!gone_after_retry &&
         (!operation.unclear || ProvesIncomplete(operation))) {
       throw Error("cannot complete the multipart upload of " +
@@ -220,7 +220,7 @@ ListingPage GetListingPage(S3Connection& connection, const std::string& bucket,
   request.query = {
       {"list-type", "2"}, {"prefix", prefix}, {"encoding-type", "url"}};
   if (!continuation_token.empty()) {
-    request.query.emplace_back("continuation-token", continuation_token);
+    request.query.push_back({"continuation-token", continuation_token});
   }
   const Operation operation = Perform(connection, request, "ListBucketResult");
   ThrowIfCancelled(connection, operation);
@@ -249,11 +249,12 @@ Answer Classify(const S3Response& response) {
   const int status = response.status;
   // 502 and 504 come from a gateway that got no answer from the server behind
   // it.
-  if (response.curl != CURLE_OK || status == 0 || status == 502 ||
-      status == 504) {
+  if (response.curl != CURLE_OK || status == 0 || status == kHttpBadGateway ||
+      status == kHttpGatewayTimeout) {
     return Answer::kUnclear;
   }
-  if (status == 408 || status == 429 || status == 500 || status == 503) {
+  if (status == kHttpRequestTimeout || status == kHttpTooManyRequests ||
+      status == kHttpInternalServerError || status == kHttpServiceUnavailable) {
     return Answer::kTransientError;
   }
   const std::optional<ServerError> stated = ParseServerError(response.body);
@@ -270,9 +271,9 @@ bool Retryable(const S3Response& response, bool used_rdma) {
     default:
       break;
   }
-  const RdmaReply reply = ClassifyReply(response.Header("x-amz-rdma-reply"));
+  const RdmaReply reply = ClassifyReply(response.Header(kRdmaReplyHeader));
   const bool knows_no_rdma =
-      reply == RdmaReply::kAbsent && response.status / 100 == 2;
+      reply == RdmaReply::kAbsent && IsSuccessStatus(response.status);
   if (used_rdma && (reply == RdmaReply::kDeclined || knows_no_rdma)) {
     return false;
   }
@@ -285,7 +286,7 @@ std::optional<ObjectInfo> HeadObject(S3Connection& connection,
                                      const std::string& key) {
   const Operation operation =
       Perform(connection, MakeRequest("HEAD", bucket, key));
-  if (operation.response.status == 404) {
+  if (operation.response.status == kHttpNotFound) {
     return std::nullopt;
   }
   ThrowIfCancelled(connection, operation);
@@ -338,14 +339,15 @@ VersioningStatus GetVersioningStatus(S3Connection& connection,
       Perform(connection, request, "VersioningConfiguration");
   ThrowIfCancelled(connection, operation);
   if (operation.answer != Answer::kSuccess) {
-    return {false, operation.error};
+    return {.status = std::nullopt, .problem = operation.error};
   }
   // There is none if it was never enabled.
   const std::string status = operation.document.Value("Status");
   if (status.empty() || status == "Enabled" || status == "Suspended") {
-    return {true, status};
+    return {.status = status, .problem = ""};
   }
-  return {false, "the server says '" + status + "'"};
+  return {.status = std::nullopt,
+          .problem = "the server says '" + status + "'"};
 }
 
 std::string KeptVersionProblem(const S3Response& deletion) {
@@ -364,7 +366,7 @@ std::string DeleteObject(S3Connection& connection, const std::string& bucket,
   }
   const Operation operation = Perform(connection, request);
   if (operation.answer != Answer::kSuccess &&
-      operation.response.status != 404) {
+      operation.response.status != kHttpNotFound) {
     return operation.error;
   }
   return version.empty() ? KeptVersionProblem(operation.response) : "";
@@ -430,14 +432,15 @@ void AbortUpload(S3Connection& connection, const std::string& bucket,
   for (int round = 1; round <= kMaxRounds && !connection.Cancelled(); ++round) {
     request.method = "DELETE";
     const Operation abort = Perform(connection, request);
-    const bool was_accepted =
-        abort.answer == Answer::kSuccess || abort.response.status == 404;
+    const bool was_accepted = abort.answer == Answer::kSuccess ||
+                              abort.response.status == kHttpNotFound;
     request.method = "GET";  // This is ListParts.
     const Operation listing = Perform(connection, request);
     const int found = listing.response.status;
     // Looking needs a permission of its own. Without it, a second abort has to
     // be enough.
-    if (found == 404 || (found == 403 && was_accepted && round > 1)) {
+    if (found == kHttpNotFound ||
+        (found == kHttpForbidden && was_accepted && round > 1)) {
       return;
     }
     if (!was_accepted) {

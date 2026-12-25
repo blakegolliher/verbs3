@@ -49,7 +49,7 @@ constexpr CounterFile kFiles[] = {
 };
 
 // Returns the directory of the port, with a slash at the end.
-std::string DirectoryOf(const Nic& nic, const std::string& sysfs) {
+std::string PortDirectoryOf(const std::string& sysfs, const Nic& nic) {
   return sysfs + "/class/infiniband/" + nic.ibdev + "/ports/" +
          std::to_string(nic.port) + "/";
 }
@@ -138,7 +138,7 @@ std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics,
   std::vector<PortCounters> ports;
   std::vector<std::string> directories;  // With the same indexes.
   for (const Nic& nic : nics) {
-    const std::string directory = DirectoryOf(nic, sysfs);
+    const std::string directory = PortDirectoryOf(sysfs, nic);
     if (std::find(directories.begin(), directories.end(), directory) !=
         directories.end()) {
       continue;

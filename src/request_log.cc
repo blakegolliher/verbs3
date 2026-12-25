@@ -35,8 +35,8 @@ void LogRequest(const Task& task, const S3Response& response,
                 response.status, response.server_ip.c_str(),
                 HumanBytes(task.size).c_str(), response.seconds * 1000);
   if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
-    text += ", x-amz-rdma-reply=" + response.Header("x-amz-rdma-reply");
-    const std::string moved = response.Header("x-amz-rdma-bytes-transferred");
+    text += ", x-amz-rdma-reply=" + response.Header(kRdmaReplyHeader);
+    const std::string moved = response.Header(kRdmaBytesHeader);
     if (!moved.empty()) {
       text += ", x-amz-rdma-bytes-transferred=" + moved;
     }

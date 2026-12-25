@@ -49,7 +49,7 @@ Value BytesPerSecond(const PhaseResult& result) {
 }
 
 // Returns the CPU use of everything that runs on this machine.
-double WholeMachine(const CpuUsage& cores) {
+double WholeMachine(const CpuCores& cores) {
   return cores.user + cores.kernel + cores.interrupts;
 }
 
@@ -71,7 +71,7 @@ Row LatencyRow(const std::string& label, double share) {
 }
 
 // Returns a row with something about the CPU use.
-Row CoresRow(const std::string& label, double (*select)(const CpuUsage&)) {
+Row CoresRow(const std::string& label, double (*select)(const CpuCores&)) {
   return {label, 2, [select](const PhaseResult& result) {
             return result.cores ? Value(select(*result.cores)) : std::nullopt;
           }};
@@ -95,13 +95,13 @@ std::vector<Row> Rows() {
       LatencyRow("Latency p50 (ms)", 0.5),
       LatencyRow("Latency p99 (ms)", 0.99),
       CoresRow("CPU cores, whole machine", WholeMachine),
-      CoresRow("  user", [](const CpuUsage& cores) { return cores.user; }),
-      CoresRow("  kernel", [](const CpuUsage& cores) { return cores.kernel; }),
+      CoresRow("  user", [](const CpuCores& cores) { return cores.user; }),
+      CoresRow("  kernel", [](const CpuCores& cores) { return cores.kernel; }),
       CoresRow("  interrupts",
-               [](const CpuUsage& cores) { return cores.interrupts; }),
+               [](const CpuCores& cores) { return cores.interrupts; }),
       {"CPU cores per 10 GB/s", 2, CoresPer10GigabytesPerSecond},
       CoresRow("CPU cores, verbs3 only",
-               [](const CpuUsage& cores) { return cores.process; }),
+               [](const CpuCores& cores) { return cores.process; }),
       {"Different objects", 0,
        [](const PhaseResult& result) {
          return static_cast<double>(result.counts.objects);

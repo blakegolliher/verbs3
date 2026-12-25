@@ -17,7 +17,7 @@ namespace {
 
 // The queues of a NIC are locked memory, too: a few pages. This is an estimate
 // with some room.
-constexpr uint64_t kNicQueueBytes = uint64_t{64} * 1024;
+constexpr uint64_t kNicQueueBytes = 64 * kKib;
 
 // Measured: about 4 GiB in flight fill a 200 Gb/s link, and fewer than 64
 // requests don't.
@@ -123,7 +123,8 @@ Error NoRoomError(const BufferPlan& plan, const Job& job, const Room& room,
 
 uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file) {
   if (wanted > kMaxTokenBytes) {
-    throw Error("--part-size can be at most 4 GiB - 64 KiB");
+    throw Error(std::string("--part-size can be at most ") +
+                kMaxTokenBytesText);
   }
   const uint64_t part = RoundUp(std::max<uint64_t>(wanted, 1), kDiskBlock);
   const uint64_t least = DivideRoundingUp(largest_file, kMaxParts);
@@ -132,7 +133,7 @@ uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file) {
   }
   if (least > kMaxTokenBytes) {
     throw Error("a file is too large: with " + std::to_string(kMaxParts) +
-                " parts, each would be larger than 4 GiB - 64 KiB");
+                " parts, each would be larger than " + kMaxTokenBytesText);
   }
   return std::min<uint64_t>(RoundUp(least, kMib), kMaxTokenBytes);
 }
@@ -146,7 +147,8 @@ size_t BufferPlan::BufferSize() const { return BufferSizeFor(request_size); }
 
 BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits) {
   if (job.request_size > kMaxTokenBytes) {
-    throw Error("a request can carry at most 4 GiB - 64 KiB");
+    throw Error(std::string("a request can carry at most ") +
+                kMaxTokenBytesText);
   }
   const Room room = RoomFor(job, limits);
   const uint64_t most_threads = std::min(

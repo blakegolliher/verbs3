@@ -35,8 +35,6 @@
 namespace verbs3 {
 namespace {
 
-constexpr uint64_t kKib = 1024;
-constexpr uint64_t kGib = 1024 * kMib;
 constexpr uint64_t kPart = 128 * kMib;
 constexpr uint64_t kPage = 4 * kKib;
 constexpr MemoryLimits kPlenty = {1024 * kGib, UINT64_MAX};

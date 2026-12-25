@@ -66,12 +66,10 @@ class ConnectionSource : public Source {
   // Accepts that the user may not ask for the bucket: the connection is open.
   bool Tolerate(const Task& /*task*/, const S3Response& response,
                 const std::string& /*problem*/) override {
-    return response.status == kForbidden;
+    return response.status == kHttpForbidden;
   }
 
  private:
-  static constexpr int kForbidden = 403;
-
   const std::string bucket_;
   // Whether a slot had its request, by its index. Each belongs to one thread,
   // but the flags of a std::vector<bool> would share bytes.

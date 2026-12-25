@@ -6,6 +6,8 @@
 
 #include <csignal>
 
+#include "exit_code.h"
+
 namespace verbs3 {
 namespace {
 

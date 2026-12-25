@@ -6,9 +6,11 @@
 #define VERBS3_UTIL_H_
 
 #include <chrono>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -44,6 +46,20 @@ std::optional<int> ParseInt(std::string_view text, int min, int max);
 // Returns what is between the separators, without the spaces around it. That is
 // at least one part, which can be empty.
 std::vector<std::string> Split(const std::string& text, char separator);
+// A header or a parameter of a query.
+struct NamedText {
+  std::string name;
+  std::string value;
+
+  // By name, then by value.
+  friend std::strong_ordering operator<=>(const NamedText& left,
+                                          const NamedText& right) = default;
+};
+// In a certain order, and with any number of values for a name.
+using NamedTexts = std::vector<NamedText>;
+// By name, with one value for each.
+using StringMap = std::map<std::string, std::string>;
+
 // Returns the text in lower case. Changes only the letters of ASCII.
 std::string ToLower(std::string text);
 // Returns the text without spaces and line ends around it.
@@ -60,8 +76,10 @@ std::string ReadLine(const std::string& path);
 // for secrets.
 void FillRandom(void* data, size_t size);
 
-// The bytes of 1 MiB.
-inline constexpr uint64_t kMib = 1 << 20;
+// How many bytes these units have.
+inline constexpr uint64_t kKib = 1024;
+inline constexpr uint64_t kMib = 1024 * kKib;
+inline constexpr uint64_t kGib = 1024 * kMib;
 
 // Returns another number for every number. Those of neighbors have nothing
 // visible in common. The factor is 2^64 divided by the golden ratio.

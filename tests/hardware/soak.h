@@ -10,6 +10,7 @@
 #include <cstddef>
 
 #include "hardware/hardware_tests.h"
+#include "util.h"
 
 namespace verbs3 {
 
@@ -18,7 +19,7 @@ struct SoakSettings {
   double seconds = 0;
   int threads = 8;
   int requests_per_thread = 16;
-  size_t largest_object = size_t{16} << 20;
+  size_t largest_object = 16 * kMib;
 };
 
 // Runs the test and prints what it does. Returns true if everything passed.

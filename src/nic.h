@@ -54,6 +54,9 @@ std::vector<Nic> RoceNics(const std::string& sysfs = "/sys");
 // Returns a NIC that RoceNics() returned, with its details filled in.
 Nic WithDetails(const Nic& nic, const std::string& sysfs = "/sys");
 
+// Returns true if both are the same address of the same port and interface.
+bool IsSameNic(const Nic& left, const Nic& right);
+
 // Returns the RoCE GID of an IPv4 address. Throws Error if it isn't one.
 std::array<uint8_t, 16> GidOf(const std::string& ipv4);
 

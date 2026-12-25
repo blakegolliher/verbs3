@@ -7,27 +7,20 @@
 #define VERBS3_SIGNING_H_
 
 #include <cstddef>
-#include <map>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <vector>
 
 #include "s3_config.h"
+#include "util.h"
 
 namespace verbs3 {
-
-// Texts by name, such as headers.
-using StringMap = std::map<std::string, std::string>;
-// The same in a certain order, and with any number of texts for a name.
-using StringPairs = std::vector<std::pair<std::string, std::string>>;
 
 // Returns the text as a part of a URL.
 std::string UriEncode(std::string_view text);
 // Does the same, but leaves every '/' as it is.
 std::string UriEncodePath(std::string_view path);
 // Returns the query of a URL in the form that is signed: encoded and in order.
-std::string CanonicalQuery(const StringPairs& query);
+std::string CanonicalQuery(const NamedTexts& query);
 
 // Returns the SHA-256 hash of the data, in hexadecimal digits. Throws Error.
 std::string Sha256Hex(const void* data, size_t size);

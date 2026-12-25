@@ -22,8 +22,8 @@
 
 #include "file.h"
 #include "s3_config.h"
-#include "signing.h"
 #include "support/fake_nic.h"
+#include "util.h"
 
 namespace verbs3 {
 

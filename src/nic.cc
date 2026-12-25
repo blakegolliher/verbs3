@@ -66,11 +66,9 @@ std::optional<Nic> NicAt(const std::string& sysfs, const std::string& ibdev,
   return nic;
 }
 
-// Returns true if the list has a NIC with the same name, port and address.
 bool Contains(const std::vector<Nic>& nics, const Nic& wanted) {
   return std::any_of(nics.begin(), nics.end(), [&wanted](const Nic& nic) {
-    return nic.ibdev == wanted.ibdev && nic.port == wanted.port &&
-           nic.ipv4 == wanted.ipv4 && nic.netdev == wanted.netdev;
+    return IsSameNic(nic, wanted);
   });
 }
 
@@ -151,6 +149,11 @@ Nic WithDetails(const Nic& nic, const std::string& sysfs) {
       ParseInt(ReadLine(device + "/device/numa_node"), 0, INT_MAX);
   ReadTrafficClass(device + "/tc/" + port + "/traffic_class", detailed);
   return detailed;
+}
+
+bool IsSameNic(const Nic& left, const Nic& right) {
+  return left.ibdev == right.ibdev && left.port == right.port &&
+         left.ipv4 == right.ipv4 && left.netdev == right.netdev;
 }
 
 std::array<uint8_t, 16> GidOf(const std::string& ipv4) {

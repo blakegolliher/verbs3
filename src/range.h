@@ -15,7 +15,7 @@
 #include "protocol.h"
 #include "s3_message.h"
 #include "s3_operations.h"
-#include "signing.h"
+#include "util.h"
 
 namespace verbs3 {
 
@@ -30,7 +30,7 @@ struct ObjectRange {
 
 // Returns the headers that ask for the range, and for an error if the object
 // has another version by now.
-StringPairs RangeHeaders(const ObjectRange& range);
+NamedTexts RangeHeaders(const ObjectRange& range);
 
 // Looks at the response to a request with RangeHeaders(), whose payload moved
 // with this transport. Returns an empty string if the server says that it sent

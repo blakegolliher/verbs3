@@ -31,9 +31,6 @@ static_assert(CancelFlag::is_always_lock_free, "The signal handler sets one.");
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 extern CancelFlag interrupted;
 
-// The exit code after Ctrl-C: 128 plus the number of SIGINT, as shells do it.
-inline constexpr int kInterruptedExitCode = 130;
-
 // Makes Ctrl-C and SIGTERM set `interrupted`, and SIGHUP unless the program was
 // started so that it ignores that. Also makes it ignore SIGPIPE, so that
 // writing to a closed connection is an ordinary error.

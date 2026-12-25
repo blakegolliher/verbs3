@@ -52,7 +52,7 @@ std::string S3Response::ErrorText() const {
     return "";
   }
   std::string text;
-  if (status == 0 || status / 100 == 2) {
+  if (status == 0 || IsSuccessStatus(status)) {
     text = "server " + server_ip + ": " +
            FirstNonEmpty({curl_error, curl == CURLE_OK
                                           ? "no response"
@@ -61,14 +61,14 @@ std::string S3Response::ErrorText() const {
     text = "HTTP " + std::to_string(status);
     if (const std::optional<ServerError> stated = ParseServerError(body)) {
       text += ", " + stated->Text();
-    } else if (status == 403) {
+    } else if (status == kHttpForbidden) {
       // The response to a HEAD has no body that explains it.
       text += ": wrong credentials or no permission";
-    } else if (status == 404) {
+    } else if (status == kHttpNotFound) {
       text += ": not found";
     }
     // Only downloads in several parts ask for a certain version.
-    if (status == 412) {
+    if (status == kHttpPreconditionFailed) {
       text += std::string(" (") + kObjectChanged + ")";
     }
   }
@@ -79,8 +79,8 @@ std::string S3Response::ErrorText() const {
 std::string RdmaProblem(const S3Response& response, Transfer transfer,
                         uint64_t size) {
   const bool is_upload = transfer == Transfer::kUpload;
-  const bool is_2xx = response.status / 100 == 2;
-  const std::string reply = response.Header("x-amz-rdma-reply");
+  const bool is_2xx = IsSuccessStatus(response.status);
+  const std::string reply = response.Header(kRdmaReplyHeader);
   const RdmaReply meaning = ClassifyReply(reply);
   if (meaning == RdmaReply::kDeclined) {
     return "the server declined RDMA" +
@@ -102,7 +102,7 @@ std::string RdmaProblem(const S3Response& response, Transfer transfer,
     return "the RDMA transfer failed, the server's reply is '" + reply + "'";
   }
 
-  const auto moved = response.headers.find("x-amz-rdma-bytes-transferred");
+  const auto moved = response.headers.find(kRdmaBytesHeader);
   if (moved == response.headers.end()) {
     return is_upload ? ""
                      : "the server didn't say how many bytes it moved by RDMA";

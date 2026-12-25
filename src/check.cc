@@ -7,6 +7,7 @@
 #include <string>
 
 #include "cancel.h"
+#include "exit_code.h"
 #include "options.h"
 #include "path_check.h"
 #include "s3_config.h"
@@ -94,7 +95,7 @@ int RunCheck(const Options& options) {
   PrintSummary(summary);
   // The last path may just have been complete.
   ThrowIfInterrupted();
-  return summary.failed > 0 || summary.objects_left > 0 ? 1 : 0;
+  return summary.failed > 0 || summary.objects_left > 0 ? kFailureExitCode : 0;
 }
 
 }  // namespace verbs3

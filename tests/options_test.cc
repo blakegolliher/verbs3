@@ -15,9 +15,6 @@
 namespace verbs3 {
 namespace {
 
-constexpr uint64_t kKib = 1024;
-constexpr uint64_t kGib = 1024 * kMib;
-
 // ---- Sizes ----
 
 constexpr const char* kNoSizes[] = {"",

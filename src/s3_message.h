@@ -13,7 +13,7 @@
 #include <string>
 #include <variant>
 
-#include "signing.h"
+#include "util.h"
 
 namespace verbs3 {
 
@@ -56,15 +56,30 @@ struct S3Request {
   std::string bucket;
   // Raw bytes, as in the query. Empty for a request about the bucket itself.
   std::string key;
-  StringPairs query;
-  StringPairs headers;
+  NamedTexts query;
+  NamedTexts headers;
   Payload payload;
   // The request fails if no data moves on its connection for so long, however
   // long it takes as a whole. Data that moves by RDMA isn't seen here.
   int patience_seconds = 60;
   // How much is kept of a body that isn't the payload.
-  size_t max_body = 64 << 10;
+  size_t max_body = 64 * kKib;
 };
+
+// The statuses of HTTP that mean something special here.
+inline constexpr int kHttpOk = 200;
+inline constexpr int kHttpPartialContent = 206;
+inline constexpr int kHttpForbidden = 403;
+inline constexpr int kHttpNotFound = 404;
+inline constexpr int kHttpRequestTimeout = 408;
+inline constexpr int kHttpPreconditionFailed = 412;
+inline constexpr int kHttpTooManyRequests = 429;
+inline constexpr int kHttpInternalServerError = 500;
+inline constexpr int kHttpBadGateway = 502;
+inline constexpr int kHttpServiceUnavailable = 503;
+inline constexpr int kHttpGatewayTimeout = 504;
+// Returns true for any 2xx.
+constexpr bool IsSuccessStatus(int status) { return status / 100 == 2; }
 
 // Returns true if the payload moves by RDMA.
 bool UsesRdma(const S3Request& request);
@@ -108,7 +123,9 @@ struct S3Response {
 
   // Returns true for any 2xx. That says nothing about the operation: S3 can
   // report an error in the body of a success.
-  bool HttpSucceeded() const { return curl == CURLE_OK && status / 100 == 2; }
+  bool HttpSucceeded() const {
+    return curl == CURLE_OK && IsSuccessStatus(status);
+  }
   // Returns the value of a header, or an empty string. The name can have any
   // case.
   std::string Header(const std::string& name) const;

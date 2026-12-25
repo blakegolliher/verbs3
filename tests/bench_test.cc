@@ -385,7 +385,7 @@ PhaseResult MakeResult(const std::string& name, uint64_t requests) {
   }
   result.retries = 3;
   result.cores =
-      CpuUsage{.user = 1, .kernel = 2, .interrupts = 0.5, .process = 2.5};
+      CpuCores{.user = 1, .kernel = 2, .interrupts = 0.5, .process = 2.5};
   return result;
 }
 

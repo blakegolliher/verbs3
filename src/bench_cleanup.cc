@@ -78,7 +78,7 @@ class DeleteSource : public Source {
 
   bool Tolerate(const Task& /*task*/, const S3Response& response,
                 const std::string& problem) override {
-    if (response.status != kNotFound) {  // Otherwise it is gone already.
+    if (response.status != kHttpNotFound) {  // Otherwise it is gone already.
       AddFailure(problem);
     }
     return true;
@@ -89,8 +89,6 @@ class DeleteSource : public Source {
   const std::string& first_problem() const { return first_problem_; }
 
  private:
-  static constexpr int kNotFound = 404;
-
   // Notes that something can be left. Any thread can call this.
   void AddFailure(const std::string& problem) {
     const std::lock_guard lock(mutex_);

@@ -11,6 +11,7 @@
 #include <cstddef>
 
 #include "hardware/hardware_tests.h"
+#include "util.h"
 
 namespace verbs3 {
 
@@ -19,7 +20,7 @@ struct FaultsSettings {
   int threads = 4;
   int requests_per_thread = 8;
   size_t objects = 400;
-  size_t object_size = size_t{3} << 20;
+  size_t object_size = 3 * kMib;
 };
 
 // Runs the test and prints what it finds. Returns true if everything passed.

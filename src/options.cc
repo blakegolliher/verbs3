@@ -401,7 +401,8 @@ void CheckPartSize(const Options& options) {
     throw Error("--part-size: S3 needs parts of at least 5 MiB");
   }
   if (options.part_size > kMaxTokenBytes) {
-    throw Error("--part-size can be at most 4 GiB - 64 KiB");
+    throw Error(std::string("--part-size can be at most ") +
+                kMaxTokenBytesText);
   }
 }
 

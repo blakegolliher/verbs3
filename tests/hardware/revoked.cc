@@ -28,7 +28,7 @@
 namespace verbs3 {
 namespace {
 
-constexpr size_t kSize = size_t{4} << 20;
+constexpr size_t kSize = 4 * kMib;
 constexpr size_t kAlignment = 4096;
 constexpr char kUntouched = 0x5a;
 constexpr int kRounds = 5;
@@ -109,7 +109,7 @@ std::string Changes(const char* buffer) {
 // and it says so, or it claims success, see src/arrival.h. Any other answer
 // would be the same with a good token, so it proves nothing.
 bool TriedRdma(const S3Response& response) {
-  const RdmaReply reply = ClassifyReply(response.Header("x-amz-rdma-reply"));
+  const RdmaReply reply = ClassifyReply(response.Header(kRdmaReplyHeader));
   return response.status == 500 ||
          (response.HttpSucceeded() &&
           (reply == RdmaReply::kMoved || reply == RdmaReply::kFailed));
@@ -118,7 +118,7 @@ bool TriedRdma(const S3Response& response) {
 std::string Describe(const S3Response& response, double seconds) {
   std::string text =
       StrFormat("HTTP %d, x-amz-rdma-reply '%s' (%.3f s)", response.status,
-                response.Header("x-amz-rdma-reply").c_str(), seconds);
+                response.Header(kRdmaReplyHeader).c_str(), seconds);
   if (!response.HttpSucceeded()) {
     text += " - " + response.ErrorText();
   }

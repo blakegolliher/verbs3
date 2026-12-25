@@ -56,15 +56,15 @@ std::optional<CpuSample> SampleCpu() noexcept {
   }
 }
 
-std::optional<CpuUsage> CoresBetween(const std::optional<CpuSample>& before,
+std::optional<CpuCores> CoresBetween(const std::optional<CpuSample>& before,
                                      const std::optional<CpuSample>& after) {
   if (!before || !after || after->time <= before->time) {
     return std::nullopt;
   }
   const double seconds = after->time - before->time;
-  const CpuUsage& start = before->used;
-  const CpuUsage& end = after->used;
-  CpuUsage cores;
+  const CpuSeconds& start = before->used;
+  const CpuSeconds& end = after->used;
+  CpuCores cores;
   cores.user = (end.user - start.user) / seconds;
   cores.kernel = (end.kernel - start.kernel) / seconds;
   cores.interrupts = (end.interrupts - start.interrupts) / seconds;

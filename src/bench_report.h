@@ -23,7 +23,7 @@ struct PhaseResult {
   double seconds = 0;
   PhaseCounts counts;
   // The CPU use in the measured time, or nothing if the system didn't tell.
-  std::optional<CpuUsage> cores;
+  std::optional<CpuCores> cores;
   // How often requests were repeated in all of the phase.
   uint64_t retries = 0;
 };

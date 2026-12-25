@@ -88,10 +88,10 @@ std::string UriEncodePath(std::string_view path) {
   return encoded;
 }
 
-std::string CanonicalQuery(const StringPairs& query) {
-  StringPairs encoded;
+std::string CanonicalQuery(const NamedTexts& query) {
+  NamedTexts encoded;
   for (const auto& [name, value] : query) {
-    encoded.emplace_back(UriEncode(name), UriEncode(value));
+    encoded.push_back({UriEncode(name), UriEncode(value)});
   }
   // By name. That isn't the order of "name=value": the name "a" comes before
   // "a-b", but "a=" after "a-b=".

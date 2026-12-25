@@ -24,7 +24,7 @@ inline constexpr uint64_t kMaxParts = 10000;
 // Returns the size of the parts for files of up to `largest_file` bytes:
 // `wanted` in whole disk blocks, or more if S3 would not allow that many parts.
 // Throws Error if there is none, because an RDMA token can't describe more than
-// 4 GiB - 64 KiB.
+// kMaxTokenBytes.
 uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file);
 
 // Returns how many parts a file has. An empty one has 1, because that takes a

@@ -15,6 +15,7 @@
 #include <utility>
 #include <variant>
 
+#include "protocol.h"
 #include "s3_config.h"
 #include "s3_message.h"
 #include "signing.h"
@@ -259,7 +260,7 @@ StringMap S3Connection::SignedHeaders(const S3Request& request,
     headers["x-amz-security-token"] = config_->session_token;
   }
   if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
-    headers["x-amz-rdma-token"] = rdma->token;
+    headers[kRdmaTokenHeader] = rdma->token;
   }
   headers["authorization"] =
       signer_.Authorization(request.method, target.path, target.query, headers);
@@ -310,10 +311,10 @@ void S3Connection::ConfigureSizes(const Payload& payload) {
   const auto sent = static_cast<CurlLong>(upload != nullptr ? upload->size : 0);
   const auto received =
       static_cast<CurlLong>(download != nullptr ? download->size : 0);
-  constexpr CurlLong kKib = 1024;
-  Set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(sent, 64 * kKib, 2048 * kKib));
+  Set(CURLOPT_UPLOAD_BUFFERSIZE,
+      std::clamp(sent, CurlLong{64 * kKib}, CurlLong{2 * kMib}));
   Set(CURLOPT_BUFFERSIZE,
-      std::clamp(received, 16 * kKib, CurlLong{CURL_MAX_READ_SIZE}));
+      std::clamp(received, CurlLong{16 * kKib}, CurlLong{CURL_MAX_READ_SIZE}));
 }
 
 // ---- Finishing a request ----------------------------------------------------
@@ -328,7 +329,7 @@ S3Response S3Connection::Finish(CURLcode result) {
   response_.sent = send_count_ > 0;
   response_.curl = result;
   ExplainFailure(result);
-  if (response_.status < 200) {
+  if (response_.status < kHttpOk) {
     // The connection broke after a 100 Continue.
     response_.status = 0;
     response_.headers.clear();
@@ -445,7 +446,7 @@ size_t S3Connection::OnBody(char* data, size_t size, size_t count, void* self) {
 bool S3Connection::AddBody(const char* data, size_t size) {
   std::string& body = response_.body;
   const size_t space = request_->max_body - body.size();
-  const bool is_success = response_.status / 100 == 2;
+  const bool is_success = IsSuccessStatus(response_.status);
   if (is_success && UsesRdma(*request_) && size > space) {
     response_.curl_error =
         "the server sent the object over HTTP instead of RDMA";

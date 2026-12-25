@@ -7,16 +7,12 @@
 #include "cancel.h"
 #include "check.h"
 #include "cp.h"
+#include "exit_code.h"
 #include "options.h"
 #include "sync.h"
 
 namespace verbs3 {
 namespace {
-
-// The exit codes of failures, except kInterruptedExitCode. The commands return
-// them, too.
-constexpr int kFailure = 1;
-constexpr int kUsageError = 2;
 
 // Runs the command. Returns the exit code of the program.
 int Run(const Options& options) {
@@ -43,7 +39,7 @@ int Run(const Options& options) {
                  options.arguments.front().c_str());
   }
   std::fputs(Usage().c_str(), stderr);
-  return kUsageError;
+  return kUsageExitCode;
 }
 
 }  // namespace
@@ -57,6 +53,6 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
     std::fprintf(stderr, "verbs3: %s\n", e.what());
     return verbs3::interrupted ? verbs3::kInterruptedExitCode
-                               : verbs3::kFailure;
+                               : verbs3::kFailureExitCode;
   }
 }

@@ -11,6 +11,8 @@
 #include <optional>
 #include <string>
 
+#include "util.h"
+
 namespace verbs3 {
 
 // How payloads move. The requests themselves always use TCP.
@@ -21,9 +23,17 @@ const char* NameOf(Transport transport);
 // The most bytes that a token can describe. Its size field has 32 bits, so 4
 // GiB don't fit. This is less than what does, because parts consist of whole
 // blocks of the disk. All that are common have at most 64 KiB.
-inline constexpr uint64_t kMaxTokenBytes = (4ULL << 30) - (64ULL << 10);
+inline constexpr uint64_t kMaxTokenBytes = 4 * kGib - 64 * kKib;
+// The same for the user.
+inline constexpr char kMaxTokenBytesText[] = "4 GiB - 64 KiB";
 // The key that servers use for DC targets if nobody chose another one.
 inline constexpr uint32_t kDefaultDcKey = 0xffeeddcc;
+
+// What stands in the header of a request that wants RDMA, and in those of the
+// response: the token, what became of it, and how many bytes moved.
+inline constexpr char kRdmaTokenHeader[] = "x-amz-rdma-token";
+inline constexpr char kRdmaReplyHeader[] = "x-amz-rdma-reply";
+inline constexpr char kRdmaBytesHeader[] = "x-amz-rdma-bytes-transferred";
 
 // Describes a piece of the client's memory, and how a server reaches it.
 struct TokenInfo {

@@ -82,10 +82,8 @@ std::vector<Nic> NicsNamed(const std::string& list,
   for (const std::string& name : Split(list, ',')) {
     const Nic& nic = NicNamed(name, available);
     const bool is_known =
-        std::any_of(nics.begin(), nics.end(), [&](const Nic& known) {
-          return known.ibdev == nic.ibdev && known.port == nic.port &&
-                 known.ipv4 == nic.ipv4;
-        });
+        std::any_of(nics.begin(), nics.end(),
+                    [&nic](const Nic& known) { return IsSameNic(known, nic); });
     if (is_known) {
       throw Error("--nics: " + nic.ibdev + " (" + nic.ipv4 +
                   ") is there twice");

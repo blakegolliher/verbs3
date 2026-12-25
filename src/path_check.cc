@@ -37,7 +37,8 @@ constexpr char kPattern = '\xa5';
 
 // Returns true if the server refused a request only because it has too many.
 bool IsBusy(const S3Response& response) {
-  return response.status == 429 || response.status == 503;
+  return response.status == kHttpTooManyRequests ||
+         response.status == kHttpServiceUnavailable;
 }
 
 // How long deleting the test object may take.
@@ -422,8 +423,8 @@ void PathCheck::LogResponse(const S3Request& request,
         "x-amz-rdma-bytes-transferred='%s'\n",
         request.method.c_str(), request.key.c_str(), response.status,
         response.server_ip.c_str(), response.seconds * 1000,
-        response.Header("x-amz-rdma-reply").c_str(),
-        response.Header("x-amz-rdma-bytes-transferred").c_str());
+        response.Header(kRdmaReplyHeader).c_str(),
+        response.Header(kRdmaBytesHeader).c_str());
   }
 }
 
