@@ -100,7 +100,7 @@ empty object, because it has no data that RDMA could move.
 A download in several parts must not mix two versions of an object. So every part asks for the ETag that the object
 had at the start (`If-Match`), and the server has to answer with that ETag and with a `Content-Range` that states
 exactly the requested bytes. If it can't, the download fails and the old file stays. An object that fits in one
-`--part-size` needs none of this. For that, the server has to answer the only request with the whole object (HTTP 200).
+`--part-size` needs none of this, because there is only one request.
 
 ### The protocol
 
@@ -150,7 +150,10 @@ verbs3 --version
 | `-h`, `--help` | Print all options. |
 
 The files with the profiles are those of the AWS command line: `~/.aws/credentials` and `~/.aws/config`, unless
-`AWS_SHARED_CREDENTIALS_FILE` or `AWS_CONFIG_FILE` name others.
+`AWS_SHARED_CREDENTIALS_FILE` or `AWS_CONFIG_FILE` name others. verbs3 needs access keys that are written there or in
+the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary ones, `AWS_SESSION_TOKEN`). It can't
+get them by SSO, from a role, from a `credential_process` or from the machine that it runs on. It also ignores the
+variables for proxies, such as `http_proxy`.
 
 Values follow after a space or `=`. An option that the command doesn't have, or that contradicts another one, is an
 error, and then verbs3 sends nothing. `check` has only the options for the connection and for RDMA, and `-v`.
@@ -165,22 +168,24 @@ a moment, because its next attempt gets a new one before the old one ends.
   take 8 × 2 buffers, which are 2 GiB, and 7 of them stay unused.
 - **If memory is short**, verbs3 takes less of what you didn't set, and prints a note. If what you did set doesn't fit,
   it refuses to start.
+- **In a container with a memory limit** of its own, verbs3 doesn't see that limit, only the memory of the host. Set
+  `--threads`, `--concurrency` or `--part-size` there, so that the buffers fit.
 
 **`cp`** uses a single PUT for files up to one part and a multipart upload above that. It raises the part
 size if a file would need more than 10,000 parts. Downloads go to a temporary name and are renamed when
 they are complete.
 
-**`sync`** uploads every regular file and keeps relative paths. It never deletes anything in the bucket.
-It doesn't follow symlinks below the directory, also not one that takes the place of a file or a directory while it
-runs, and it lists everything it skipped. At the end it lists the prefix and
-checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
-example because both dates are the same second, it uploads the file.
 - If the target ends in `/` or is only a bucket, the name of the file is added. So is the name of the object, if the
   target of a download is a directory.
 - A download that replaces a file makes a new one, with the permissions of any new file.
 - The temporary name is the final one with `.verbs3-` and 16 hexadecimal digits behind it. If you end verbs3 with a
   second Ctrl-C, or the system does, such a file can be left. Nothing uses it any more, so you can delete it.
 
+**`sync`** uploads every regular file and keeps relative paths. It never deletes anything in the bucket.
+It doesn't follow symlinks below the directory, also not one that takes the place of a file or a directory while it
+runs, and it lists everything it skipped. At the end it lists the prefix and
+checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
+example because both dates are the same second, it uploads the file.
 
 **A file that changes while it is being uploaded** ends `cp` and `sync` with an error, also if only its permissions
 change or it gets another name. If verbs3 notices it before the object is stored, there is no new object, because that
@@ -191,6 +196,8 @@ as those in `/proc`, is an error, too.
 **`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
 requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt
 of a request; p50 and p99 are nearest ranks, exact to half a percent. `n/a` means that there was nothing to measure.
+The objects together have up to 16 GiB, or more if two for each request in flight need more. With small requests these
+are many: up to 4.2 million of 4 KiB. All of them get deleted at the end, which also takes its time.
 With `--compare`, RDMA and TCP get the same number of request slots, the same request size and the same time, one after
 the other. How many requests each completes in that time is the result. It doesn't show the best that each could do with
 settings of its own.
@@ -275,7 +282,7 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
   but the counters below show it.
 - **Request slots**: every slot has one request at a time, with a buffer of its own. verbs3 prints on average how many
   of them moved data, read or wrote files, waited for one of the I/O threads (16 at most), made other S3 requests, or
-  waited before another attempt. That says where the time went, but not what would make it faster.
+  waited before another attempt, or had nothing to do. That says where the time went, but not what would make it faster.
 - **NIC counters** cover the whole port for the duration of the run, so other traffic counts too:
 
 | Counter | Meaning |
@@ -327,7 +334,9 @@ and tested.
 
 ## Limits
 
-- Only x86_64, RoCE v2 and IPv4 are tested. InfiniBand and arm64 are not.
+- InfiniBand and IPv6 don't work, only RoCE v2 with IPv4. Only x86_64 is tested, arm64 is not.
+- `--skip-unchanged` compares the clock of this host with that of the server. If they differ by more than the time
+  between a change and the next `sync`, it can miss the change.
 - On a bonded NIC verbs3 opens a single DC target, so uploads may use only one of the ports. Not tested.
 - No GPU memory. No download of whole prefixes, and no deleting.
 
