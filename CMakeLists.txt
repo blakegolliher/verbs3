@@ -10,6 +10,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -g1")
 
+# For all code of this project. -Wnull-dereference is not here, because GCC 13 finds something in its own library.
+set(WARNINGS -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wcast-qual -Wshadow -Wformat=2
+  -Wimplicit-fallthrough)
+
 find_package(Threads REQUIRED)
 if(STATIC_DEPS) # directory with static builds of libcurl and OpenSSL, see packaging/
   add_library(deps INTERFACE)
@@ -26,34 +30,85 @@ endif()
 # Only the headers. The libraries are loaded at run time, see src/verbs_loader.cpp.
 find_path(VERBS_INCLUDE infiniband/mlx5dv.h REQUIRED)
 
-file(GLOB SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
-list(REMOVE_ITEM SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
-add_library(core STATIC ${SOURCES})
-target_compile_options(core PRIVATE -Wall -Wextra)
-target_include_directories(core PUBLIC ${CMAKE_SOURCE_DIR}/src SYSTEM PUBLIC ${VERBS_INCLUDE})
+add_library(core STATIC
+  src/arrival.cpp
+  src/bench.cpp
+  src/bench_report.cpp
+  src/bench_source.cpp
+  src/buffer.cpp
+  src/cancel.cpp
+  src/check.cpp
+  src/counters.cpp
+  src/download.cpp
+  src/engine.cpp
+  src/io_pool.cpp
+  src/latency_histogram.cpp
+  src/local_files.cpp
+  src/nic.cpp
+  src/ops.cpp
+  src/options.cpp
+  src/plan.cpp
+  src/protocol.cpp
+  src/range.cpp
+  src/rdma.cpp
+  src/route.cpp
+  src/s3.cpp
+  src/s3_config.cpp
+  src/s3_url.cpp
+  src/scratch.cpp
+  src/session.cpp
+  src/signing.cpp
+  src/transfer.cpp
+  src/upload.cpp
+  src/util.cpp
+  src/verbs_loader.cpp
+  src/xml.cpp)
+target_compile_options(core PRIVATE ${WARNINGS})
+target_include_directories(core PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(core SYSTEM PUBLIC ${VERBS_INCLUDE})
 target_link_libraries(core PUBLIC deps Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(verbs3 src/main.cpp)
-target_compile_options(verbs3 PRIVATE -Wall -Wextra)
+target_compile_options(verbs3 PRIVATE ${WARNINGS})
 target_compile_definitions(verbs3 PRIVATE VERBS3_VERSION="${PROJECT_VERSION}")
 target_link_libraries(verbs3 PRIVATE core)
 install(TARGETS verbs3 RUNTIME DESTINATION bin)
 
 enable_testing()
 
+# Every header must compile alone. The second list is what the command line and the planning are made of. It has to do
+# without libcurl, so that those can be tested, and read, without the network.
+file(GLOB HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
+set(HEADERS_WITHOUT_CURL buffer commands counters local_files nic options plan protocol rdma route s3_config s3_url
+  signing util xml)
+set(HEADER_CHECKS)
+foreach(header ${HEADERS})
+  get_filename_component(name ${header} NAME_WE)
+  set(check "#include \"${name}.h\"\n#include \"${name}.h\"  // must not matter\n")
+  if(name IN_LIST HEADERS_WITHOUT_CURL)
+    string(APPEND check "#ifdef LIBCURL_VERSION_NUM\n#error \"${name}.h includes libcurl\"\n#endif\n")
+  endif()
+  file(CONFIGURE OUTPUT header_checks/${name}.cc CONTENT "${check}" @ONLY)
+  list(APPEND HEADER_CHECKS ${CMAKE_BINARY_DIR}/header_checks/${name}.cc)
+endforeach()
+add_library(header_checks OBJECT ${HEADER_CHECKS})
+target_compile_options(header_checks PRIVATE ${WARNINGS})
+target_link_libraries(header_checks PRIVATE core)
+
 add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cpp tests/hardware/hardware_main.cpp
   tests/hardware/owned_objects.cpp tests/hardware/revoked.cpp tests/hardware/soak.cpp)
-target_compile_options(hardware_tests PRIVATE -Wall -Wextra)
+target_compile_options(hardware_tests PRIVATE ${WARNINGS})
 target_include_directories(hardware_tests PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(hardware_tests PUBLIC core)
 foreach(t revoked faults soak) # these need an object store and an RDMA NIC
   add_executable(${t}_test EXCLUDE_FROM_ALL tests/hardware/${t}_main.cpp)
+  target_compile_options(${t}_test PRIVATE ${WARNINGS})
   target_link_libraries(${t}_test PRIVATE hardware_tests)
 endforeach()
 
 # Offline tests with a fake store and a fake NIC
 add_library(test_support STATIC tests/support/fake_nic.cpp tests/support/fake_store.cpp tests/support/testing_main.cpp)
-target_compile_options(test_support PRIVATE -Wall -Wextra)
+target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
 file(GLOB TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cpp) # so that no test can be forgotten here
@@ -65,7 +120,7 @@ endif()
 foreach(source ${TESTS})
   get_filename_component(t ${source} NAME_WE)
   add_executable(${t} ${source})
-  target_compile_options(${t} PRIVATE -Wall -Wextra)
+  target_compile_options(${t} PRIVATE ${WARNINGS})
   target_link_libraries(${t} PRIVATE hardware_tests test_support)
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
