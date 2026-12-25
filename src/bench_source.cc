@@ -79,8 +79,8 @@ bool BenchSource::Next(Task& t, char* buf) {
     return false;
   }
   // If there are fewer objects than requests in flight, two uploads can be for
-  // the same one. That does no harm, because every upload of an object has the
-  // same data.
+  // the same one. That does no harm, because all uploads of an object have the
+  // same marks.
   const size_t object = issued_++ % in_use_;
   if (put_) {
     for (size_t most = attempted_;

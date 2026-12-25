@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // The transfer engine: threads x concurrency slots, each with a registered
-// buffer and a connection of its own. Every worker thread drives its slots with
-// one curl_multi loop. Disk I/O runs on separate threads, so that the disk and
+// buffer and one request at a time. Every worker thread drives its slots with
+// one curl_multi loop, and they share its open connections: a request takes one
+// that fits its path. Disk I/O runs on separate threads, so that the disk and
 // the network never wait for each other.
 #ifndef VERBS3_ENGINE_H_
 #define VERBS3_ENGINE_H_
