@@ -124,6 +124,21 @@ TEST(WorksWithoutDirectIo) {
   EXPECT(fixture.ReadFile() == newer);
 }
 
+// Not every filesystem can reserve space for a file. NFS before version 4.2
+// can't.
+TEST(DownloadsWorkWithoutReservedSpace) {
+  for (const int error : {EOPNOTSUPP, ENOSYS}) {
+    Fixture fixture;
+    const std::string newer(kSize, 'n');
+    fixture.store().Put("object", newer);
+    FailFileCalls(FileCall::kFallocate, error);
+    fixture.Download();
+    EXPECT(FailedFileCalls() > 0);
+    EXPECT(fixture.ReadFile() == newer);
+    EXPECT(fixture.HasNoOtherFiles());
+  }
+}
+
 TEST(DirectoriesThatCannotBeReadAreNamed) {
   const TemporaryDirectory directory;
   FailFileCalls(FileCall::kOpenAt, EACCES);
@@ -245,7 +260,7 @@ TEST(InterruptedCallsAreRepeated) {
 
   const std::string newer(kSize, 'n');
   fixture.store().Put("object", newer);
-  for (const FileCall call : {FileCall::kPwrite}) {
+  for (const FileCall call : {FileCall::kFallocate, FileCall::kPwrite}) {
     fixture.directory().Write("file", "older");
     FailFileCalls(call, EINTR);
     fixture.Download();

@@ -213,7 +213,7 @@ if(NOT STATIC_DEPS)
   endforeach()
   set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
   target_sources(file_failure_test PRIVATE tests/support/file_failures.cc)
-  foreach(f openat fcntl fstat posix_fallocate pread pwrite ftruncate fsync rename)
+  foreach(f openat fcntl fstat fallocate pread pwrite ftruncate fsync rename)
     target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
   endforeach()
 

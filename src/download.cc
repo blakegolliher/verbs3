@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 
+#include "cancel.h"
 #include "engine.h"
 #include "file.h"
 #include "options.h"
@@ -94,12 +95,19 @@ void TemporaryFile::Reserve() {
   if (size_ == 0) {
     return;
   }
-  // This returns the error, and doesn't set errno.
-  const int error = posix_fallocate(descriptor_.get(), /*offset=*/0,
-                                    static_cast<off_t>(size_));
-  if (error != 0) {
-    ThrowSystemError(
-        error, "cannot reserve " + HumanBytes(size_) + " for " + final_path_);
+  // Not posix_fallocate(): on a filesystem that can't reserve space, that
+  // writes single bytes instead, which direct I/O refuses.
+  while (fallocate(descriptor_.get(), /*mode=*/0, /*offset=*/0,
+                   static_cast<off_t>(size_)) != 0) {
+    const int error = errno;
+    if (error == EOPNOTSUPP || error == ENOSYS) {
+      return;  // Then Write() finds out whether there is enough space.
+    }
+    if (error != EINTR) {
+      ThrowSystemError(
+          error, "cannot reserve " + HumanBytes(size_) + " for " + final_path_);
+    }
+    ThrowIfInterrupted();
   }
 }
 

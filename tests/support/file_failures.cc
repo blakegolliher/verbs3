@@ -73,7 +73,7 @@ extern "C" {
 int __real_openat(int, const char*, int, mode_t);
 int __real_fcntl(int, int, int);
 int __real_fstat(int, struct stat*);
-int __real_posix_fallocate(int, off_t, off_t);
+int __real_fallocate(int, int, off_t, off_t);
 ssize_t __real_pread(int, void*, size_t, off_t);
 ssize_t __real_pwrite(int, const void*, size_t, off_t);
 int __real_ftruncate(int, off_t);
@@ -103,11 +103,10 @@ int __wrap_fstat(int file, struct stat* result) {
   return MustFail(FileCall::kFstat) ? -1 : __real_fstat(file, result);
 }
 
-int __wrap_posix_fallocate(int file, off_t offset, off_t size) {
-  // This returns the error, and doesn't set errno.
+int __wrap_fallocate(int file, int mode, off_t offset, off_t size) {
   return MustFail(FileCall::kFallocate)
-             ? errno
-             : __real_posix_fallocate(file, offset, size);
+             ? -1
+             : __real_fallocate(file, mode, offset, size);
 }
 
 ssize_t __wrap_pread(int file, void* buffer, size_t size, off_t offset) {
