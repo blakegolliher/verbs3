@@ -47,6 +47,8 @@ struct Task {
   // where the engine runs it, and only it. Known in Next() already.
   size_t slot = 0;
   int attempts = 4;
+  // set by the engine: an attempt got no answer, so the server may have done it
+  bool unclear = false;
 };
 
 // What has to happen after a request that succeeded

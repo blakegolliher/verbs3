@@ -446,6 +446,9 @@ void Engine::RequestFailed(Worker& w, Slot& s, const S3Response& r,
                            const std::string& problem) {
   const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
   s.failures++;
+  if (Classify(r) == Answer::kUnclear) {
+    s.task.unclear = true;
+  }
   if (s.failures < s.task.attempts && Retryable(r, rdma)) {
     return Retry(w, s, problem);
   }

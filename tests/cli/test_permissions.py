@@ -53,6 +53,10 @@ class Copy(PermissionTest):
         self.assert_failed(result, "everything was uploaded.*not verified: HEAD s3://bucket/a: HTTP 403")
         self.assertEqual(self.store.objects["a"].data, b"data")
 
+    def test_object_that_is_gone_after_the_upload(self):
+        self.store.hook = lambda r: Reply(404, length=0) if r.method == "HEAD" else None
+        self.assert_failed(self.tcp("cp", self.file, "s3://bucket/a"), "s3://bucket/a does not exist, although")
+
     def test_permission_to_list_parts_is_not_needed(self):
         """The cleanup looks whether an upload is gone. If it may not look, it aborts it a second time."""
         self.file.write_bytes(bytes(6 * MIB))

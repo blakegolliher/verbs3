@@ -216,6 +216,59 @@ class AroundPublication(InterruptTest):
         self.assertEqual(len(self.store.objects), 3)
 
 
+class UploadWithoutAnAnswer(InterruptTest):
+    """Nobody knows whether the object is stored, and the program says so."""
+    UNKNOWN = "no answer came for the upload of s3://bucket/{}. The object may be stored or not"
+
+    def source(self):
+        path = self.directory / "file"
+        path.write_bytes(b"data")
+        return path
+
+    def test_interrupted(self):
+        self.hold(lambda r: r.method == "PUT")
+        result = self.run_interrupted("cp", self.source(), "s3://bucket/a")
+        self.assert_failed(result, self.UNKNOWN.format("a") + ".*\n.*interrupted", code=130)
+
+    def test_connection_closed(self):
+        def hook(request):
+            if request.method == "PUT":
+                self.store.perform(request)
+                return NO_ANSWER
+            return None
+        self.store.hook = hook
+        result = self.tcp("cp", self.source(), "s3://bucket/a")
+        self.assert_failed(result, self.UNKNOWN.format("a") + ".*\n.*PUT s3://bucket/a")
+        self.assertEqual(self.store.objects["a"].data, b"data")
+
+    def test_later_refusal_proves_nothing(self):
+        answers = [NO_ANSWER, error(403, "AccessDenied")]
+        self.store.hook = lambda r: answers.pop(0) if r.method == "PUT" else None
+        result = self.tcp("cp", self.source(), "s3://bucket/a")
+        self.assert_failed(result, self.UNKNOWN.format("a") + ".*\n.*AccessDenied")
+
+    def test_refusal_is_clear(self):
+        self.store.hook = lambda r: error(403, "AccessDenied") if r.method == "PUT" else None
+        result = self.tcp("cp", self.source(), "s3://bucket/a")
+        self.assert_failed(result, "AccessDenied")
+        self.assertNotIn("no answer", result.err)
+
+    def test_long_lists_are_cut(self):
+        self.hold(lambda r: len(self.store.sent("PUT")) == 20)
+        first = self.store.hook
+
+        def hook(request):
+            if request.method == "PUT" and not self.reached.is_set():
+                first(request)
+            if request.method == "PUT":
+                self.release.wait(30)
+        self.store.hook = hook
+        result = self.run_interrupted("sync", self.tree(files=30), "s3://bucket/x/", "--concurrency", 20)
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertEqual(result.err.count("no answer came"), 10, result.err)
+        self.assertRegex(result.err, "nor for 10 more uploads")
+
+
 class SecondInterrupt(InterruptTest):
 
     def test_it_ends_the_program_at_once(self):

@@ -72,6 +72,8 @@ struct FileUpload {
   std::atomic<uint32_t> to_read, to_finish;  // parts
   // of completing the multipart upload
   std::atomic<bool> outcome_unknown{false};
+  // the server certainly didn't store the only part
+  std::atomic<bool> refused{false};
 };
 
 // Hands out the files part by part, in order.
@@ -160,8 +162,34 @@ class UploadSource : public Source {
     FileDone(t.item);
   }
 
+  bool Tolerate(const Task& t, const S3Response&, const std::string&) override {
+    uploads_[t.item]->refused = !t.unclear;
+    return false;
+  }
+
   size_t files_done() const override { return files_done_; }
   bool IsComplete() const override { return files_done_ == set_.files.size(); }
+
+  // After an error or Ctrl-C: names the objects that nobody knows about,
+  // because their only request got no answer
+  void ReportUnanswered() const noexcept {
+    constexpr size_t kMost = 10;
+    size_t count = 0;
+    for (const auto& f : uploads_) {
+      if (!f || f->parts > 1 || f->to_read > 0 || f->refused) {
+        continue;
+      }
+      if (++count <= kMost) {
+        fprintf(stderr,
+                "verbs3: no answer came for the upload of s3://%s/%s. The "
+                "object may be stored or not.\n",
+                to_.bucket.c_str(), f->key.c_str());
+      }
+    }
+    if (count > kMost) {
+      fprintf(stderr, "verbs3: nor for %zu more uploads\n", count - kMost);
+    }
+  }
 
   // After an error or Ctrl-C. Doesn't throw, so that this error stays the one
   // that the user sees at the end.
@@ -279,6 +307,7 @@ RunStats Upload(const Options& opt, const Session& s, const FileSet& set,
     return RunTransfer(opt, s, engine, source, &progress);
   } catch (...) {
     printf("\n");
+    source.ReportUnanswered();
     source.AbortUnfinished(s.s3);
     throw;
   }
@@ -377,7 +406,11 @@ int UploadOne(const Options& opt, const std::string& path, S3Url to) {
   const RunStats st = Upload(opt, s, set, to);
   const auto o = VerifyUpload(
       [&] { return HeadObject(*ControlConnection(s), to.bucket, to.key); });
-  if (!o || o->size != set.files[0].state.size) {
+  if (!o) {
+    throw Error("s3://" + to.bucket + "/" + to.key +
+                " does not exist, although the server confirmed the upload");
+  }
+  if (o->size != set.files[0].state.size) {
     throw Error("the stored object has the wrong size");
   }
   PrintResult("Uploaded", st, opt.transport, 1);
