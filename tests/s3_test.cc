@@ -126,6 +126,18 @@ TEST(CompletionWithoutAnAnswerIsUnknown) {
   EXPECT(store.objects().at("object") == "data");  // it was completed
 }
 
+// The connection can break after the request was sent, and then the address of
+// the NIC can be gone.
+TEST(SentRequestIsUnclearAlsoIfItsAddressIsGone) {
+  S3Response response;
+  response.curl = CURLE_INTERFACE_FAILED;
+  response.sent = false;
+  EXPECT(Classify(response) == Answer::kPermanentError);
+  response.sent = true;
+  EXPECT(Classify(response) == Answer::kUnclear);
+  EXPECT(!Retryable(response, true));
+}
+
 // W05.02: what never left can't have had an effect.
 TEST(RequestWithoutAConnectionIsNotUnclear) {
   S3Config config;

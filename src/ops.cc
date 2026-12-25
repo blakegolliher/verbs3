@@ -25,12 +25,10 @@ Answer Classify(const S3Response& r) {
   if (r.HttpSucceeded()) {
     return Answer::kSuccess;
   }
-  if (r.curl == CURLE_INTERFACE_FAILED && r.status == 0) {
-    // no connection from this address, and that won't change
-    return Answer::kPermanentError;
-  }
   if (!r.sent) {
-    return Answer::kTransientError;
+    // If there is no connection from this address, that won't change.
+    return r.curl == CURLE_INTERFACE_FAILED ? Answer::kPermanentError
+                                            : Answer::kTransientError;
   }
   // 502 and 504 come from a gateway that got no answer from the server behind
   // it
