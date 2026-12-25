@@ -35,6 +35,9 @@ void ExpectEqual(const Got& got, const Want& want, const char* file, int line,
 // The message of the Error that `function` throws, or empty if it throws none.
 std::string ErrorOf(const std::function<void()>& function);
 
+// What `function` prints on stdout
+std::string OutputOf(const std::function<void()>& function);
+
 }  // namespace verbs3::testing
 
 #define TEST(name)                                                        \

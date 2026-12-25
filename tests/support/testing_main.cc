@@ -130,6 +130,33 @@ std::string ErrorOf(const std::function<void()>& function) {
   return "";
 }
 
+std::string OutputOf(const std::function<void()>& function) {
+  std::fflush(stdout);
+  std::FILE* const file = std::tmpfile();
+  const int before = dup(STDOUT_FILENO);
+  dup2(fileno(file), STDOUT_FILENO);
+  const auto restore = [&] {
+    std::fflush(stdout);
+    dup2(before, STDOUT_FILENO);
+    close(before);
+  };
+  try {
+    function();
+  } catch (...) {
+    restore();
+    std::fclose(file);
+    throw;
+  }
+  restore();
+  std::string text;
+  std::rewind(file);
+  for (int c = std::fgetc(file); c != EOF; c = std::fgetc(file)) {
+    text += static_cast<char>(c);
+  }
+  std::fclose(file);
+  return text;
+}
+
 }  // namespace verbs3::testing
 
 int main(int argc, char** argv) {

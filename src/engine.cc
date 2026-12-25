@@ -189,7 +189,7 @@ void Engine::Submit(Worker& w, Slot& s, IoOperation operation) {
   pool_->Submit([this, &w, &s, operation, queued = Now()](S3Conn& control) {
     const double start = Now();
     const double control_before = control.busy_seconds();
-    RunIo(s, operation, control);
+    RunIo(w, s, operation, control);
     const double end = Now();
     const double control_seconds = control.busy_seconds() - control_before;
     {
@@ -210,7 +210,8 @@ void Engine::Submit(Worker& w, Slot& s, IoOperation operation) {
                                         : SlotState::kDraining);
 }
 
-void Engine::RunIo(Slot& s, IoOperation operation, S3Conn& control) noexcept {
+void Engine::RunIo(Worker& w, Slot& s, IoOperation operation,
+                   S3Conn& control) noexcept {
   try {
     if (stop_) {
       return;
@@ -219,6 +220,7 @@ void Engine::RunIo(Slot& s, IoOperation operation, S3Conn& control) noexcept {
       source_->Fill(s.task, s.data(), control);
     } else {
       source_->Drain(s.task, s.data(), control);
+      w.bytes += s.task.len;
     }
   } catch (...) {
     Fail(std::current_exception());
@@ -265,7 +267,7 @@ void Engine::HandleReturnedSlots(Worker& w) {
     if (filled) {
       StartRequest(w, *s);
     } else {
-      TaskDone(w, *s);
+      Begin(w, *s);
     }
   }
 }
@@ -435,7 +437,8 @@ void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
     case FinishAction::kDrain:
       return Submit(w, s, IoOperation::kDrain);
     case FinishAction::kComplete:
-      return TaskDone(w, s);
+      w.bytes += s.task.len;
+      return Begin(w, s);
   }
 }
 
@@ -493,11 +496,6 @@ void Engine::ReplaceBuffer(Slot& s) {
   }
   RetireBuffer(s);
   s.buffer = std::move(fresh);
-}
-
-void Engine::TaskDone(Worker& w, Slot& s) {
-  w.bytes += s.task.len;
-  Begin(w, s);
 }
 
 void Engine::LogRequest(const Slot& s, const S3Response& r) {

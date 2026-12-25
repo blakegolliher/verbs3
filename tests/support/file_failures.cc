@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
+#include <utility>
 
 namespace verbs3 {
 namespace {
@@ -18,9 +19,14 @@ namespace {
 std::string failing_function;
 std::atomic<int> error_to_report{0};
 std::atomic<int> failed_calls{0};
+std::string awaited_function;  // the same
+std::function<void()> action_before;
 
 // Returns the error for this call, or 0 if it has to work.
 int ErrorFor(const char* function) {
+  if (awaited_function == function && action_before) {
+    std::exchange(action_before, nullptr)();
+  }
   if (failing_function != function) {
     return 0;
   }
@@ -49,6 +55,11 @@ void FailFileCalls(const std::string& function, int error) {
 void StopFileFailures() { failing_function.clear(); }
 
 int FailedFileCalls() { return failed_calls; }
+
+void BeforeFileCall(const std::string& function, std::function<void()> action) {
+  awaited_function = function;
+  action_before = std::move(action);
+}
 
 }  // namespace verbs3
 

@@ -207,7 +207,7 @@ class Engine {
     std::unordered_map<CURL*, Slot*> slot_of;
     std::array<size_t, kSlotStates> slots_in{};
     double data_seconds = 0, backoff_seconds = 0;  // see SlotSeconds
-    // only the worker changes it, others may read it
+    // of the tasks that are complete, even if a stop came before the next step
     std::atomic<uint64_t> bytes{0};
 
     // The slots whose fill or drain ended. An I/O thread that puts one here is
@@ -253,7 +253,8 @@ class Engine {
   void Begin(Worker& w, Slot& s);
   void CheckTask(const Slot& s) const;
   void Submit(Worker& w, Slot& s, IoOperation operation);
-  void RunIo(Slot& s, IoOperation operation, S3Conn& control) noexcept;
+  void RunIo(Worker& w, Slot& s, IoOperation operation,
+             S3Conn& control) noexcept;
   Payload PayloadFor(const Slot& s) const;
   void StartRequest(Worker& w, Slot& s);
   void RequestDone(Worker& w, Slot& s, CURLcode result);
@@ -262,7 +263,6 @@ class Engine {
   void Retry(Worker& w, Slot& s, const std::string& problem);
   void RetireBuffer(Slot& s);
   void ReplaceBuffer(Slot& s);
-  void TaskDone(Worker& w, Slot& s);
   void LogRequest(const Slot& s, const S3Response& r);
 
   // Ends the run. Only the first failure is kept.

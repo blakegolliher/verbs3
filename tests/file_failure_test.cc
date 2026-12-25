@@ -3,12 +3,16 @@
 //
 // What cp does when the disk fails: it names the file and the cause, and leaves
 // what was at the destination as it was.  W11.05
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 
+#include "cancel.h"
 #include "commands.h"
 #include "support/fake_store.h"
 #include "support/file_failures.h"
@@ -111,6 +115,51 @@ TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
     EXPECT(ReadFile(fixture.file()) == fixture.data());
     EXPECT_EQ(fixture.FilesInDirectory(), 1u);
   }
+}
+
+// W10.03: Ctrl-C while the last data goes to the disk still keeps the file from
+// getting its final name. Once it has that name, the download is a success.
+TEST(InterruptCountsUntilTheFileIsPublished) {
+  const auto interrupt = [] {
+    interrupted = true;
+    usleep(100000);  // the engine needs some time to notice it
+  };
+  Fixture fixture;
+  const std::string object(kPart, 'n');
+  fixture.store().Put("object", object);
+
+  BeforeFileCall("fsync", interrupt);
+  EXPECT_ERROR(fixture.Download(), "interrupted");
+  EXPECT(ReadFile(fixture.file()) == fixture.data());
+  EXPECT_EQ(fixture.FilesInDirectory(), 1u);
+  interrupted = false;
+
+  BeforeFileCall("rename", interrupt);
+  const std::string output =
+      testing::OutputOf([&fixture] { fixture.Download(); });
+  EXPECT(ReadFile(fixture.file()) == object);
+  EXPECT(output.find("Downloaded " + HumanBytes(kPart)) != std::string::npos);
+  interrupted = false;
+}
+
+// W11: a download replaces its destination. A device or a pipe would be gone.
+TEST(OnlyFilesAreReplaced) {
+  Fixture fixture;
+  fixture.store().Put("object", "data");
+  const fs::path pipe = fixture.file().parent_path() / "pipe";
+  EXPECT_EQ(mkfifo(pipe.c_str(), 0600), 0);
+  EXPECT_ERROR(fixture.Copy("s3://bucket/object", pipe), "not a regular file");
+  EXPECT(fs::is_fifo(pipe));
+  EXPECT(fixture.store().log().empty());
+}
+
+// W02: there is nothing in an empty file that RDMA could move
+TEST(EmptyFilesClaimNoTransport) {
+  Fixture fixture;
+  fixture.store().Put("object", "");
+  const std::string output =
+      testing::OutputOf([&fixture] { fixture.Download(); });
+  EXPECT(output.find("Downloaded an empty file") != std::string::npos);
 }
 
 TEST(InterruptedCallsAreRepeated) {

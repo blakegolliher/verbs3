@@ -94,6 +94,13 @@ void PrintSetup(const Options& opt, const Session& s, const Engine& e,
 
 void PrintResult(const char* verb, const RunStats& st, Transport transport,
                  size_t files) {
+  if (st.bytes == 0) {  // there was nothing that RDMA could move
+    printf("%s %s in %.2f s\n", verb,
+           files == 1 ? "an empty file"
+                      : StrFormat("%zu empty files", files).c_str(),
+           st.seconds);
+    return PrintRetries(st.retries);
+  }
   const double rate = static_cast<double>(st.bytes) / st.seconds;
   printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb,
          HumanBytes(st.bytes).c_str(), files, files == 1 ? "" : "s", st.seconds,

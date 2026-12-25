@@ -10,6 +10,7 @@
 
 #include "engine.h"
 #include "ops.h"
+#include "protocol.h"
 #include "range.h"
 #include "transfer.h"
 #include "util.h"
@@ -111,8 +112,13 @@ class DownloadSource : public Source {
     if (--to_write_) {
       return;
     }
-    if (ftruncate(fd_, static_cast<off_t>(object_.size)) || fsync(fd_) ||
-        rename(tmp_.c_str(), path_.c_str())) {
+    if (ftruncate(fd_, static_cast<off_t>(object_.size)) || fsync(fd_)) {
+      ThrowSystemError(errno, "cannot finish " + path_.string());
+    }
+    if (control.Cancelled()) {  // the last chance, and that took a while
+      return;
+    }
+    if (rename(tmp_.c_str(), path_.c_str())) {
       ThrowSystemError(errno, "cannot finish " + path_.string());
     }
     published_ = true;
@@ -148,6 +154,10 @@ int DownloadOne(const Options& opt, const S3Url& from,
   const fs::path to = fs::is_directory(path)
                           ? path / fs::path(from.key).filename()
                           : fs::path(path);
+  // It gets replaced, which would be the end of a pipe or of /dev/null
+  if (fs::exists(to) && !fs::is_regular_file(to)) {
+    throw Error(to.string() + " is not a regular file");
+  }
   const Session s(opt);
   const double t0 = Now();
   const auto object = HeadObject(*ControlConnection(s), from.bucket, from.key);
@@ -159,9 +169,11 @@ int DownloadOne(const Options& opt, const S3Url& from,
     throw Error(
         "the server gives no strong ETag for s3://" + from.bucket + "/" +
         from.key +
-        ", so several requests could return parts of different versions of it. "
-        "Download it in one request, with --part-size " +
-        std::to_string(object->size));
+        ", so several requests could return parts of different versions of it" +
+        (object->size <= kMaxTokenBytes
+             ? ". Download it in one request, with --part-size " +
+                   std::to_string(object->size)
+             : ", and it is too large for one request"));
   }
   Totals t;
   Add(t, object->size, part);

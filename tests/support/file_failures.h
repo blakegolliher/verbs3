@@ -6,6 +6,7 @@
 #ifndef VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
 #define VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
 
+#include <functional>
 #include <string>
 
 namespace verbs3 {
@@ -16,6 +17,9 @@ namespace verbs3 {
 void FailFileCalls(const std::string& function, int error);
 void StopFileFailures();
 int FailedFileCalls();
+
+// The next call of this function does its work after `action`.
+void BeforeFileCall(const std::string& function, std::function<void()> action);
 
 }  // namespace verbs3
 
