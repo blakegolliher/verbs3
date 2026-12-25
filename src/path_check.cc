@@ -316,10 +316,11 @@ std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(
     TransferBuffer::Retire(std::move(buffer));
     throw;
   }
+  // This comes first, because Retire() can fail, too.
+  AddStep(problem.empty(), request.method + " 1 MiB over RDMA", problem);
   if (!problem.empty()) {
     TransferBuffer::Retire(std::move(buffer));
   }
-  AddStep(problem.empty(), request.method + " 1 MiB over RDMA", problem);
   return buffer;
 }
 

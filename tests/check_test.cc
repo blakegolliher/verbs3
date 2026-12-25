@@ -164,6 +164,24 @@ TEST(MissingDataIsNoticed) {
   EXPECT_EQ(fixture.nic().live_registrations(), 0U);
 }
 
+// A second problem must not hide the first one.
+TEST(TheReasonIsShownAlsoIfTheBufferCannotBeRetired) {
+  for (const char* method : {"PUT", "GET"}) {
+    Fault broken;
+    broken.reply = EmptyReply(500);
+    broken.reply->body = "<Error><Code>InternalError</Code></Error>";
+    Fixture fixture;
+    SetFaultFor(method, broken, fixture.store());
+    // The buffer of the upload before a download can still be released.
+    fixture.nic().set_revocations_until_failure(0);
+    const std::string output = testing::OutputOf([&fixture] {
+      EXPECT_ERROR(fixture.Check(), "injected revocation failure");
+    });
+    EXPECT_CONTAINS(output, "InternalError");
+    EXPECT(fixture.store().objects().empty());
+  }
+}
+
 // A counter that doesn't move is a failure, unlike one that isn't there.
 TEST(CountersHaveToMove) {
   for (const bool has_moved : {true, false}) {
