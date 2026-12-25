@@ -9,14 +9,14 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -g1")
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # for scripts/lint.sh
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # For scripts/lint.sh.
 
 # For all code of this project. -Wnull-dereference is not here, because GCC 13 finds something in its own library.
 set(WARNINGS -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wcast-qual -Wshadow -Wformat=2
   -Wimplicit-fallthrough)
 
 find_package(Threads REQUIRED)
-if(STATIC_DEPS) # directory with static builds of libcurl and OpenSSL, see packaging/
+if(STATIC_DEPS) # A directory with static builds of libcurl and OpenSSL, see packaging/.
   add_library(deps INTERFACE)
   target_include_directories(deps INTERFACE ${STATIC_DEPS}/include)
   target_compile_definitions(deps INTERFACE CURL_STATICLIB)
@@ -95,8 +95,13 @@ enable_testing()
 # Every header must compile alone. The second list is what the command line and the planning are made of. It has to do
 # without libcurl, so that those can be tested, and read, without the network.
 file(GLOB HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
-set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage file listing local_files memory_limits nic options path_check
-  plan protocol rdma route run_stats s3_config s3_url session signing sync util xml)
+set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage file listing local_files memory_limits nic options
+  path_check plan protocol rdma route run_stats s3_config s3_url session signing sync util xml)
+foreach(name ${HEADERS_WITHOUT_CURL})
+  if(NOT EXISTS ${CMAKE_SOURCE_DIR}/src/${name}.h)
+    message(FATAL_ERROR "HEADERS_WITHOUT_CURL names ${name}, but there is no src/${name}.h.")
+  endif()
+endforeach()
 set(HEADER_CHECKS)
 foreach(header ${HEADERS})
   get_filename_component(name ${header} NAME_WE)
@@ -116,16 +121,16 @@ add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cc test
 target_compile_options(hardware_tests PRIVATE ${WARNINGS})
 target_include_directories(hardware_tests PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(hardware_tests PUBLIC core)
-foreach(t revoked faults soak) # these need an object store and an RDMA NIC
+foreach(t revoked faults soak) # These need an object store and an RDMA NIC.
   add_executable(${t}_test EXCLUDE_FROM_ALL tests/hardware/${t}_main.cc)
   target_compile_options(${t}_test PRIVATE ${WARNINGS})
   target_link_libraries(${t}_test PRIVATE hardware_tests)
 endforeach()
 
-# Offline tests with a fake store and a fake NIC
+# Offline tests with a fake store and a fake NIC.
 add_library(test_support STATIC tests/support/fake_home.cc tests/support/fake_nic.cc tests/support/fake_store.cc
-  tests/support/fake_system.cc tests/support/locked_memory.cc tests/support/temporary_directory.cc
-  tests/support/testing.cc tests/support/testing_main.cc)
+  tests/support/fake_system.cc tests/support/locked_memory.cc tests/support/privileges.cc
+  tests/support/temporary_directory.cc tests/support/testing.cc tests/support/testing_main.cc)
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
@@ -171,6 +176,8 @@ foreach(t ${TESTS})
   target_compile_options(${t} PRIVATE ${WARNINGS})
   target_link_libraries(${t} PRIVATE hardware_tests test_support)
   add_test(NAME ${t} COMMAND ${t})
+  # 77 is kSkippedExitCode of tests/support/testing.h.
+  set_tests_properties(${t} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endforeach()
 
 # Stand-ins for the two RDMA libraries. They have the same file names, and rdma_test finds them first.
@@ -187,17 +194,21 @@ endforeach()
 target_link_libraries(fake_mlx5 PRIVATE fake_ibverbs)
 target_link_libraries(rdma_test PRIVATE fake_mlx5 fake_ibverbs)
 
-set_tests_properties(cancel_test route_test slot_time_test PROPERTIES RUN_SERIAL ON) # they measure short times
+# They measure short times.
+set_tests_properties(cancel_test engine_lifecycle_test rdma_commands_test route_test slot_time_test
+                     PROPERTIES RUN_SERIAL ON)
 
-# Its own versions of two functions, which open fake NICs, come first and win
+# It has its own versions of some functions of the program, for example to open fake NICs. They come first and win.
 target_link_options(rdma_commands_test PRIVATE LINKER:--allow-multiple-definition)
 
 if(NOT STATIC_DEPS)
-  # Lets calls to the system and to libcurl fail, see tests/support/failures.h
+  # Lets calls to the system and to libcurl fail, see tests/support/failures.h.
   target_sources(engine_failure_test PRIVATE tests/support/failures.cc)
   foreach(f mmap munmap curl_multi_init curl_multi_cleanup curl_easy_init curl_easy_cleanup curl_easy_setopt
-    curl_slist_append curl_multi_add_handle curl_multi_remove_handle curl_multi_perform curl_multi_poll curl_multi_wakeup
-    _ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE) # starts a std::thread
+    curl_slist_append curl_multi_add_handle curl_multi_remove_handle curl_multi_perform curl_multi_poll
+    curl_multi_wakeup
+    # Starts a std::thread.
+    _ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE)
     target_link_options(engine_failure_test PRIVATE LINKER:--wrap=${f})
   endforeach()
   set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
@@ -208,7 +219,7 @@ if(NOT STATIC_DEPS)
 
   # The real program against a fake store. One test for each file, so that they can run at the same time. The container
   # that builds the release has no Python.
-  set(Python3_FIND_UNVERSIONED_NAMES FIRST) # the python3 for which the system installs botocore
+  set(Python3_FIND_UNVERSIONED_NAMES FIRST) # The python3 for which the system installs botocore.
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   # run.py has the list of what has to be there, and checks it.
   file(GLOB CLI_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/cli/test_*.py)

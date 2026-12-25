@@ -73,7 +73,7 @@ TEST(RangesOverHttpNeedStatus206) {
             "");
   const std::string problem = RangeProblem(
       WantedRange(), Response(200, "bytes 5-9/20", "\"a\""), Transport::kTcp);
-  EXPECT(problem.find("HTTP 200") != std::string::npos);
+  EXPECT_CONTAINS(problem, "HTTP 200");
 }
 
 // Everything but the status must be the same as over HTTP.

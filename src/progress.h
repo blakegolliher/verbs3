@@ -26,8 +26,10 @@ class ProgressLine {
  public:
   // Without a `job`, it never prints anything. `start` is a time of Now().
   ProgressLine(const std::optional<Progress>& job, double start);
+  ProgressLine(const ProgressLine&) = delete;
+  ProgressLine& operator=(const ProgressLine&) = delete;
 
-  // Says how much is done by now. Prints that if it is time to.
+  // Takes how much is done by now, and prints it if it is time to.
   void Update(uint64_t bytes, size_t files);
   // Prints the last state on a terminal, where the line would otherwise stay as
   // it was a moment before the end.

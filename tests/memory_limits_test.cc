@@ -5,17 +5,21 @@
 // says, and nothing is made up if the kernel doesn't say it.
 #include "memory_limits.h"
 
+#include <linux/capability.h>
 #include <sched.h>
 
+#include <cerrno>
 #include <cstdint>
-#include <cstdio>
+#include <cstring>
 #include <optional>
 #include <sstream>
 #include <string>
 
 #include "buffer.h"
 #include "support/locked_memory.h"
+#include "support/privileges.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
@@ -48,9 +52,8 @@ TEST(NoOtherNumberIsTakenForTheAvailableMemory) {
         "MemAvailable: 18014398509481984 kB\n",
         "MemAvailable: 99999999999999999999 kB\n", "MemAvailableX: 77 kB\n",
         "XMemAvailable: 77 kB\n"}) {
-    if (const std::string found = Available(meminfo); found != "unknown") {
-      EXPECT_EQ(meminfo + (" gives " + found), "unknown");
-    }
+    const std::string found = Available(meminfo);
+    EXPECT_OR_SAY(found == "unknown", found + " comes from: " + meminfo);
   }
   EXPECT_EQ(Available("MemFree: 77 kB\n"), "unknown");
 }
@@ -61,13 +64,13 @@ TEST(ThisMachineHasMemory) {
 }
 
 // Checks that CurrentMemoryLimits() finds a limit exactly if the kernel
-// enforces one, and returns whether it does.
+// enforces one. Returns true if it does.
 bool ExpectWhatTheKernelDoes() {
-  constexpr uint64_t kLimit = kHugePage;
+  constexpr uint64_t kLimit = kHugePageSize;
   SetLockLimit(kLimit);
   const uint64_t lockable = CurrentMemoryLimits().lockable;
-  const Mapping buffer(2 * kHugePage);
-  const bool limited = !TryToLock(buffer.data(), 2 * kHugePage);
+  const Mapping buffer(2 * kHugePageSize);
+  const bool limited = !TryToLock(buffer.data(), 2 * kHugePageSize);
   EXPECT_EQ(lockable, limited ? kLimit : UINT64_MAX);
   return limited;
 }
@@ -77,15 +80,18 @@ bool ExpectWhatTheKernelDoes() {
 TEST(TheLockLimitIsTheOneThatTheKernelEnforces) { ExpectWhatTheKernelDoes(); }
 
 TEST(WithoutTheCapabilityEvenRootHasALimit) {
-  DropLockPrivilege();
+  DropPrivilege(CAP_IPC_LOCK);
   EXPECT(ExpectWhatTheKernelDoes());
 }
 
 // There a process has every capability, but not for this limit.
 TEST(AUserNamespaceDoesNotLiftTheLimit) {
-  DropLockPrivilege();
+  DropPrivilege(CAP_IPC_LOCK);
   if (unshare(CLONE_NEWUSER) != 0) {
-    std::puts("    This system doesn't allow a user namespace.");
+    // Some containers forbid it, and a process with several threads, like that
+    // of ThreadSanitizer, never can.
+    testing::Skip(
+        StrFormat("can't enter a user namespace: %s", std::strerror(errno)));
   }
   EXPECT(ExpectWhatTheKernelDoes());
 }

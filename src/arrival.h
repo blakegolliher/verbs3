@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Did a download arrive? The server's word is not enough: when its RDMA WRITE
-// fails, it may still answer with success and the full byte count.
+// Shows whether a download arrived. The server's word is not enough: when its
+// RDMA WRITE fails, it may still answer with success and the full byte count.
 // tests/hardware/faults.cc provokes that, with writes that fail completely and
-// with writes that stop halfway. So the buffer gets samples before the request:
-// random stamps of 8 bytes at fixed places. A stamp that is still there
+// with writes that stop halfway. So the buffer gets stamps before the request:
+// 8 random bytes at each of many fixed places. A stamp that is still there
 // afterwards is a strong sign that nothing was written to that place. It is no
 // proof, because the object can contain the same 8 bytes, with a probability of
-// 1 to 2^64.
+// 1 in 2^64.
 //
 // What this finds: every gap of 1 KiB or more, wherever it starts. RDMA loses
 // whole packets, and they carry 1 KiB or more with every Ethernet MTU from 1500
@@ -25,8 +25,11 @@
 
 namespace verbs3 {
 
+// The size of a stamp in bytes.
 inline constexpr size_t kStampSize = 8;
 
+// How far the starts of two stamps are apart, in bytes.
+//
 // The CPU touches one cache line in 16 for this, twice. A gap that starts just
 // behind the first byte of a stamp must reach over the whole next one, and the
 // last stamp can be 7 bytes farther away than the others. So 1 KiB gaps need a

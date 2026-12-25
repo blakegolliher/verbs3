@@ -17,6 +17,10 @@
 
 namespace verbs3 {
 
+// Why a download stopped, for the user.
+inline constexpr char kObjectChanged[] =
+    "the object changed while it was being downloaded";
+
 // Which way a payload goes.
 enum class Transfer { kNone, kUpload, kDownload };
 
@@ -44,11 +48,12 @@ struct RdmaTransfer {
 };
 using Payload = std::variant<NoPayload, HttpUpload, HttpDownload, RdmaTransfer>;
 
+// A request to an S3 server.
 struct S3Request {
   // GET, PUT, POST, HEAD or DELETE.
   std::string method;
   std::string bucket;
-  // Raw bytes, as in the query. May be empty.
+  // Raw bytes, as in the query. Empty for a request about the bucket itself.
   std::string key;
   StringPairs query;
   StringPairs headers;
@@ -60,38 +65,40 @@ struct S3Request {
 // Returns true if the payload moves by RDMA.
 bool UsesRdma(const S3Request& request);
 
+// What one of S3's error documents says. Either can be empty.
 struct ServerError {
   std::string code;
   std::string message;
 
-  std::string Text() const {
-    return message.empty() ? code : code + ": " + message;
-  }
+  // Returns both for the user.
+  std::string Text() const;
 };
 
 // Returns the error that the body of a response states, or nothing if it isn't
 // one of S3's error documents.
 std::optional<ServerError> ParseServerError(const std::string& body);
 
+// What came back for a request, or why nothing did.
 struct S3Response {
   // False if there was no connection. Then the server knows nothing of the
   // request.
   bool sent = true;
   CURLcode curl = CURLE_OK;
   std::string curl_error;
-  // 0 without a response.
+  // The HTTP status, or 0 without a response.
   int status = 0;
   // By lower-case name. Several headers with the same name become one, with a
   // comma between their values.
   StringMap headers;
   // Empty if it was the payload.
   std::string body;
-  // Bytes of the payload that came over HTTP.
+  // How many bytes of the payload came over HTTP.
   size_t downloaded = 0;
-  // From S3Connection::Start() to Finish().
+  // The time from S3Connection::Start() to Finish().
   double seconds = 0;
   std::string server_ip;
-  // Only with -v, and without secrets.
+  // What went over the connection before the bodies. Only with -v, and without
+  // secrets.
   std::string request_head;
   std::string response_head;
 

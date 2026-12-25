@@ -17,21 +17,27 @@
 namespace verbs3 {
 namespace {
 
+// One of the counters that a port can have.
 struct CounterFile {
+  // Below the directory of the port.
   const char* directory;
   const char* name;
+  // How many the counter has. It starts again at 0 after its last number.
   int bits;
-  // Of the number, in bytes. 1 if it counts something else.
+  // How many bytes the counter means with 1, or 1 if it counts something else.
   uint64_t unit;
-  // What it means if there was an increase.
+  // What an increase means, or empty if it is normal.
   const char* meaning;
 };
+
+// The two counters for data count in words of 4 bytes.
+constexpr uint64_t kWord = 4;
 
 constexpr char kLoss[] = "  (packet loss or retries)";
 constexpr char kCongestion[] = "  (congestion signals)";
 constexpr CounterFile kFiles[] = {
-    {"counters", "port_xmit_data", 64, 4, ""},
-    {"counters", "port_rcv_data", 64, 4, ""},
+    {"counters", "port_xmit_data", 64, kWord, ""},
+    {"counters", "port_rcv_data", 64, kWord, ""},
     {"hw_counters", "rx_read_requests", 32, 1, ""},
     {"hw_counters", "rx_write_requests", 32, 1, ""},
     {"hw_counters", "out_of_sequence", 32, 1, kLoss},
@@ -42,31 +48,37 @@ constexpr CounterFile kFiles[] = {
     {"hw_counters", "rp_cnp_handled", 64, 1, kCongestion},
 };
 
+// Returns the directory of the port, with a slash at the end.
 std::string DirectoryOf(const Nic& nic, const std::string& sysfs) {
   return sysfs + "/class/infiniband/" + nic.ibdev + "/ports/" +
          std::to_string(nic.port) + "/";
 }
 
+// Returns the number in the file, or nothing if there is none.
 std::optional<uint64_t> ReadNumber(const std::string& path) {
   return ParseByteCount(ReadLine(path));
 }
 
-// Waits until the driver doesn't answer from its cache any more. It does that
-// after each read for a number of milliseconds, which is longer than a small
-// transfer takes.
+// Waits until the driver reads the counters from the NIC again. After each time
+// that it did so, it returns the same numbers for the "lifespan" that it states
+// in milliseconds. That is longer than a small transfer takes.
 void OutwaitCaches(const std::vector<std::string>& directories) {
-  constexpr uint64_t kMaxLifespan = 1000;
-  constexpr uint64_t kMargin = 5;
-  uint64_t lifespan = 0;
+  using std::chrono::milliseconds;
+  constexpr uint64_t kMaxLifespanMs = 1000;
+  constexpr uint64_t kMarginMs = 5;
+  uint64_t lifespan_ms = 0;
   for (const std::string& directory : directories) {
-    lifespan = std::max(
-        lifespan, ReadNumber(directory + "hw_counters/lifespan").value_or(0));
+    lifespan_ms =
+        std::max(lifespan_ms,
+                 ReadNumber(directory + "hw_counters/lifespan").value_or(0));
   }
   // Twice, because the cache can have been filled at the end of the last time.
-  std::this_thread::sleep_for(std::chrono::milliseconds(
-      2 * (std::min(lifespan, kMaxLifespan) + kMargin)));
+  std::this_thread::sleep_for(
+      milliseconds(2 * (std::min(lifespan_ms, kMaxLifespanMs) + kMarginMs)));
 }
 
+// Returns the value of a counter, or nothing if there is no such port or
+// counter.
 std::optional<uint64_t> ValueOf(const PortCounters* port,
                                 const std::string& name) {
   if (port == nullptr) {
@@ -79,6 +91,8 @@ std::optional<uint64_t> ValueOf(const PortCounters* port,
   return found->second;
 }
 
+// Returns how much a counter with this many bits increased, or nothing if
+// nobody can tell.
 std::optional<uint64_t> Increase(const std::optional<uint64_t>& before,
                                  const std::optional<uint64_t>& after,
                                  int bits) {
@@ -89,23 +103,24 @@ std::optional<uint64_t> Increase(const std::optional<uint64_t>& before,
   if (*after >= *before) {
     return *after - *before;
   }
-  // It either passed its last number, or it was reset. If it wasn't even half
-  // way, it was reset.
+  // Either the counter started again at 0 after its last number, or somebody
+  // reset it. The first is likely only if it was at least half way there.
   if (bits == 32 && *before >= kNumbersOf32Bits / 2) {
     return *after + kNumbersOf32Bits - *before;
   }
   return std::nullopt;
 }
 
-// Returns null if there is no such port.
+// Returns the port with this name, or null if there is none.
 const PortCounters* FindPort(const std::vector<PortCounters>& ports,
                              const std::string& name) {
-  const auto found =
-      std::find_if(ports.begin(), ports.end(),
-                   [&](const PortCounters& port) { return port.port == name; });
+  const auto found = std::find_if(
+      ports.begin(), ports.end(),
+      [&name](const PortCounters& port) { return port.port == name; });
   return found == ports.end() ? nullptr : &*found;
 }
 
+// Returns what the user gets to see of an increase.
 std::string IncreaseText(const std::optional<uint64_t>& increase,
                          const CounterFile& file) {
   if (!increase) {

@@ -36,11 +36,12 @@
 #include "support/temporary_directory.h"
 #include "support/testing.h"
 #include "sync.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
 
-constexpr size_t kPart = 5 << 20;
+constexpr size_t kPart = 5 * kMib;
 constexpr size_t kSize = 2 * kPart + 1000;
 constexpr char kObject[] = "s3://bucket/key";
 
@@ -72,7 +73,8 @@ MemoryLimits CurrentMemoryLimits() { return memory_limits; }
 namespace {
 
 // Returns data in which no two blocks are the same, so that mixed up parts
-// can't go unnoticed.
+// can't go unnoticed. The numbers are those of the example for rand() in the C
+// standard.
 std::string MakeData(size_t size, uint32_t seed) {
   std::string data(size, '\0');
   for (char& byte : data) {
@@ -82,13 +84,15 @@ std::string MakeData(size_t size, uint32_t seed) {
   return data;
 }
 
+// A user with two NICs, and a store that both reach.
 class Fixture {
  public:
   // `best_transport` is the best one that the store knows.
   explicit Fixture(Transport best_transport = Transport::kRdma)
       : store_(best_transport == Transport::kRdma ? &nic_ : nullptr) {
+    home_.SetKeys();
     fake_nic = &nic_;
-    memory_limits = {uint64_t{8} << 30, UINT64_MAX};
+    memory_limits = {.available = 8192 * kMib, .lockable = UINT64_MAX};
     system_.AddGid("mlx5_0", 1, 3, "127.0.0.1", "ens0");
     system_.AddGid("mlx5_1", 1, 3, "127.0.0.2", "ens1");
   }
@@ -98,6 +102,7 @@ class Fixture {
   const FakeSystem& system() const { return system_; }
   const TemporaryDirectory& directory() const { return home_.directory(); }
 
+  // Returns the options for a command with these arguments.
   Options MakeOptions(const std::vector<std::string>& arguments) const {
     Options options;
     options.arguments = arguments;
@@ -120,7 +125,7 @@ bool HasToken(const StoreRequest& request) {
   return request.headers.contains("x-amz-rdma-token");
 }
 
-// Returns whether this request moves the data of an object.
+// Returns true if this request moves the data of an object.
 bool MovesData(const StoreRequest& request) {
   return request.method == "PUT" ||
          (request.method == "GET" && !request.key.empty() &&
@@ -153,7 +158,7 @@ std::map<std::string, size_t> ExpectOnlyRdma(const FakeStore& store) {
 // Runs the command, and checks that it claims to have used RDMA.
 void CopyOverRdma(const Options& options) {
   const std::string output = testing::OutputOf([&options] { RunCp(options); });
-  EXPECT(output.find(" over RDMA\n") != std::string::npos);
+  EXPECT_CONTAINS(output, " over RDMA\n");
 }
 
 // Uploads a file and downloads it again. `nics` is the option of the user.
@@ -278,7 +283,7 @@ void ExpectSecondAttempt(Transfer transfer, const Fault& fault) {
   const SecondPartFails faults(fault);
   fixture.store().set_faults(faults);
   const std::string output = testing::OutputOf([&options] { RunCp(options); });
-  EXPECT(output.find("1 request had to be retried") != std::string::npos);
+  EXPECT_CONTAINS(output, "1 request had to be retried");
   EXPECT(fixture.store().objects().at("key") == data);
   EXPECT(fixture.directory().Read("file") == data);
   // Old versions of libcurl can send the lost request again, with the old
@@ -352,59 +357,60 @@ TEST(CheckSaysWhatItFound) {
     const std::string output =
         testing::OutputOf([&] { exit_code = RunCheck(options); });
     EXPECT_EQ(exit_code, test_case.exit_code);
-    EXPECT(output.find(test_case.verdict) != std::string::npos);
+    EXPECT_CONTAINS(output, test_case.verdict);
     EXPECT_EQ(fixture.store().objects().size(), test_case.objects_left);
   }
 }
 
 // ---- bench ----
 
-// Compares RDMA and TCP with little locked memory. Everything takes long enough
-// that both phases have requests.
-class ComparisonFixture : public Fixture {
- public:
-  ComparisonFixture() {
-    constexpr uint64_t kLimit = 16 << 20;
-    memory_limits.lockable = kLimit;
-    nic().set_lock_limit(kLimit);
-    store().set_faults([](const StoreRequest& /*request*/) {
-      Fault slow;
-      slow.delay = std::chrono::milliseconds(2);
-      return slow;
-    });
-  }
+// Leaves little memory that can be locked. Every request takes a while, so that
+// a phase doesn't have too many of them.
+void PrepareComparison(Fixture& fixture) {
+  constexpr uint64_t kLimit = 16 * kMib;
+  memory_limits.lockable = kLimit;
+  fixture.nic().set_lock_limit(kLimit);
+  fixture.store().set_faults([](const StoreRequest& /*request*/) {
+    Fault slow;
+    slow.delay = std::chrono::milliseconds(2);
+    return slow;
+  });
+}
 
-  // Returns the options. 0 leaves the choice to verbs3.
-  Options MakeComparison(int threads, int concurrency) const {
-    Options options = MakeOptions({"s3://bucket/x/"});
-    options.compare = true;
-    options.part_size = 4096;
-    options.warmup = 0.1;
-    options.duration = 0.2;
-    options.threads = threads;
-    options.concurrency = concurrency;
-    return options;
-  }
-};
+// Returns the options for a comparison of RDMA and TCP. 0 leaves the choice to
+// verbs3.
+Options MakeComparison(const Fixture& fixture, int threads, int concurrency) {
+  Options options = fixture.MakeOptions({"s3://bucket/x/"});
+  options.compare = true;
+  options.part_size = 4096;
+  options.warmup = 0.1;
+  options.duration = 0.2;
+  options.threads = threads;
+  options.concurrency = concurrency;
+  return options;
+}
 
 TEST(ComparisonThatNeedsTooMuchLockedMemoryIsRefused) {
-  ComparisonFixture fixture;
-  EXPECT_ERROR(RunBench(fixture.MakeComparison(4, 4)),
-               "for queues, but `ulimit -l` allows");
+  Fixture fixture;
+  PrepareComparison(fixture);
+  EXPECT_ERROR(
+      RunBench(MakeComparison(fixture, /*threads=*/4, /*concurrency=*/4)),
+      "for queues, but `ulimit -l` allows");
   EXPECT_EQ(fixture.store().Count("PUT"), 0U);
 }
 
 // The plan has to suit both transports, and the memory that is there.
 TEST(ComparisonFitsIntoTheLockedMemory) {
-  ComparisonFixture fixture;
+  Fixture fixture;
+  PrepareComparison(fixture);
+  const Options options =
+      MakeComparison(fixture, /*threads=*/0, /*concurrency=*/0);
   int exit_code = -1;
-  const std::string output = testing::OutputOf(
-      [&] { exit_code = RunBench(fixture.MakeComparison(0, 0)); });
+  const std::string output =
+      testing::OutputOf([&] { exit_code = RunBench(options); });
   EXPECT_EQ(exit_code, 0);
-  EXPECT(output.find("because `ulimit -l` allows only 16.0 MiB") !=
-         std::string::npos);
-  EXPECT(output.find("RDMA PUT    RDMA GET     TCP PUT     TCP GET") !=
-         std::string::npos);
+  EXPECT_CONTAINS(output, "because `ulimit -l` allows only 16.0 MiB");
+  EXPECT_CONTAINS(output, "RDMA PUT    RDMA GET     TCP PUT     TCP GET");
   EXPECT(fixture.store().objects().empty());
 
   // First everything has a token, then nothing.
@@ -418,7 +424,7 @@ TEST(ComparisonFitsIntoTheLockedMemory) {
   EXPECT(!has_token.empty() && has_token.front() && !has_token.back());
 }
 
-// Returns whether `function` opens a file in the directory.
+// Returns true if `function` opens a file in the directory.
 bool OpensFilesIn(const std::string& directory,
                   const std::function<void()>& function) {
   const FileDescriptor watch(inotify_init1(IN_NONBLOCK));

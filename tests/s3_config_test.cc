@@ -5,10 +5,9 @@
 #include "s3_config.h"
 
 #include <cstddef>
-#include <cstdlib>
 #include <string>
 
-#include "support/temporary_directory.h"
+#include "support/fake_home.h"
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -16,36 +15,20 @@ namespace {
 
 constexpr const char* kUrl = "http://127.0.0.1:9000";
 
-// The home directory of a user who has no settings in the environment. The
-// environment stays like that, because every test has a process of its own.
-class Home {
- public:
-  Home() {
-    for (const char* const name :
-         {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-          "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
-          "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL", "AWS_CONFIG_FILE",
-          "AWS_SHARED_CREDENTIALS_FILE", "AWS_CA_BUNDLE", "SSL_CERT_FILE"}) {
-      unsetenv(name);
-    }
-    Set("HOME", directory_.path());
-  }
+// Writes the file with the keys.
+void WriteKeys(const FakeHome& home, const std::string& content) {
+  home.directory().Write(".aws/credentials", content);
+}
 
-  // Sets an environment variable.
-  void Set(const char* name, const std::string& value) const {
-    setenv(name, value.c_str(), /*overwrite=*/1);
-  }
-  void WriteKeys(const std::string& content) const {
-    directory_.Write(".aws/credentials", content);
-  }
-  void WriteSettings(const std::string& content) const {
-    directory_.Write(".aws/config", content);
-  }
-  const TemporaryDirectory& directory() const { return directory_; }
+// Writes the file with the other settings.
+void WriteSettings(const FakeHome& home, const std::string& content) {
+  home.directory().Write(".aws/config", content);
+}
 
- private:
-  const TemporaryDirectory directory_;
-};
+// Returns what a user gets who gives no profile and no region.
+S3Config LoadWithoutOptions(const std::string& endpoints) {
+  return LoadS3Config(endpoints, /*profile=*/"", /*region=*/"");
+}
 
 // Returns "access key/secret key/session token".
 std::string KeysOf(const S3Config& config) {
@@ -61,9 +44,8 @@ std::string KeysFor(const std::string& profile) {
 // ---- Endpoints ----
 
 TEST(EndpointsHaveAPortAndAHostHeader) {
-  const Home home;
-  home.Set("AWS_ACCESS_KEY_ID", "access");
-  home.Set("AWS_SECRET_ACCESS_KEY", "secret");
+  const FakeHome home;
+  home.SetKeys();
   const struct {
     const char* url;
     bool tls;
@@ -81,19 +63,19 @@ TEST(EndpointsHaveAPortAndAHostHeader) {
       {"http://127.0.0.1/", false, 80, "127.0.0.1"},
       {"http://127.0.0.1:9000//", false, 9000, "127.0.0.1:9000"},
   };
-  for (const auto& test : cases) {
-    const S3Config config = LoadS3Config(test.url, "", "");
+  for (const auto& test_case : cases) {
+    const S3Config config = LoadWithoutOptions(test_case.url);
     EXPECT_EQ(config.endpoints.size(), 1U);
     const Endpoint& endpoint = config.endpoints.front();
     EXPECT_EQ(endpoint.host, "127.0.0.1");
-    EXPECT_EQ(endpoint.tls, test.tls);
-    EXPECT_EQ(endpoint.port, test.port);
-    EXPECT_EQ(endpoint.Authority(), test.host_header);
+    EXPECT_EQ(endpoint.tls, test_case.tls);
+    EXPECT_EQ(endpoint.port, test_case.port);
+    EXPECT_EQ(endpoint.Authority(), test_case.host_header);
   }
 }
 
 TEST(EverythingElseIsNoEndpoint) {
-  const Home home;
+  const FakeHome home;
   for (const char* const url :
        {"127.0.0.1", "127.0.0.1:9000", "ftp://127.0.0.1", "HTTP://127.0.0.1",
         "http:/127.0.0.1", "http://", "http:///", "https://:9000",
@@ -101,26 +83,26 @@ TEST(EverythingElseIsNoEndpoint) {
         "http://127.0.0.1:-1", "http://127.0.0.1:90x", "http://127.0.0.1:1:2",
         "http://127.0.0.1/bucket", "http://user@127.0.0.1", "http://[::1]:9000",
         "http://a b", "http://127.0.0.1\r\nX: y"}) {
-    EXPECT_ERROR(LoadS3Config(url, "", ""), "bad endpoint '");
+    EXPECT_ERROR(LoadWithoutOptions(url), "bad endpoint '");
   }
   // One bad URL is enough.
-  EXPECT_ERROR(LoadS3Config(std::string(kUrl) + ",127.0.0.2", "", ""),
+  EXPECT_ERROR(LoadWithoutOptions(std::string(kUrl) + ",127.0.0.2"),
                "bad endpoint '127.0.0.2'");
 }
 
 TEST(HostWithoutAnAddressIsNamed) {
-  const Home home;
-  // RFC 6761 guarantees that there is no such host.
-  EXPECT_ERROR(LoadS3Config("http://store.invalid", "", ""),
-               "can't find an IPv4 address of store.invalid: ");
+  const FakeHome home;
+  // RFC 6761 guarantees that there is no such host. The dot at the end keeps
+  // the resolver from trying it in the domain of this machine.
+  EXPECT_ERROR(LoadWithoutOptions("http://store.invalid."),
+               "can't find an IPv4 address of store.invalid.: ");
 }
 
 TEST(EveryEndpointHasAPath) {
-  const Home home;
-  home.WriteKeys("[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
-  const S3Config config =
-      LoadS3Config("http://127.0.0.3:9000,https://localhost,http://127.0.0.2",
-                   /*profile=*/"", /*region=*/"");
+  const FakeHome home;
+  WriteKeys(home, "[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
+  const S3Config config = LoadWithoutOptions(
+      "http://127.0.0.3:9000,https://localhost,http://127.0.0.2");
   // In the order of the user, and with the names that the user wrote.
   EXPECT_EQ(config.endpoints.size(), 3U);
   EXPECT_EQ(config.endpoints[0].host, "127.0.0.3");
@@ -137,15 +119,15 @@ TEST(EveryEndpointHasAPath) {
 
 // Each source of an endpoint wins against those that were set before it.
 TEST(NearestEndpointWins) {
-  const Home home;
-  home.WriteKeys("[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
+  const FakeHome home;
+  WriteKeys(home, "[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
   const auto expect_host = [](const char* option, const char* host) {
-    EXPECT_EQ(LoadS3Config(option, "", "").endpoints.front().host, host);
+    EXPECT_EQ(LoadWithoutOptions(option).endpoints.front().host, host);
   };
-  EXPECT_ERROR(LoadS3Config("", "", ""),
+  EXPECT_ERROR(LoadWithoutOptions(""),
                "as endpoint_url of profile default in " +
                    home.directory().PathOf(".aws/config"));
-  home.WriteSettings("[default]\nendpoint_url = http://127.0.0.4\n");
+  WriteSettings(home, "[default]\nendpoint_url = http://127.0.0.4\n");
   expect_host("", "127.0.0.4");
   home.Set("AWS_ENDPOINT_URL", "http://127.0.0.3");
   expect_host("", "127.0.0.3");
@@ -160,13 +142,13 @@ TEST(NearestEndpointWins) {
 // ---- Regions and certificates ----
 
 TEST(NearestRegionWins) {
-  const Home home;
-  home.WriteKeys("[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
+  const FakeHome home;
+  WriteKeys(home, "[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
   const auto expect_region = [](const char* option, const char* region) {
-    EXPECT_EQ(LoadS3Config(kUrl, "", option).region, region);
+    EXPECT_EQ(LoadS3Config(kUrl, /*profile=*/"", option).region, region);
   };
   expect_region("", "us-east-1");
-  home.WriteSettings("[default]\nregion = of-the-file\n");
+  WriteSettings(home, "[default]\nregion = of-the-file\n");
   expect_region("", "of-the-file");
   home.Set("AWS_DEFAULT_REGION", "default-of-the-environment");
   expect_region("", "default-of-the-environment");
@@ -176,12 +158,12 @@ TEST(NearestRegionWins) {
 }
 
 TEST(NearestCertificatesWin) {
-  const Home home;
-  home.WriteKeys("[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
+  const FakeHome home;
+  WriteKeys(home, "[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
   home.Set("SSL_CERT_FILE", "/of/openssl.pem");
-  EXPECT_EQ(LoadS3Config(kUrl, "", "").ca_file, "/of/openssl.pem");
+  EXPECT_EQ(LoadWithoutOptions(kUrl).ca_file, "/of/openssl.pem");
   home.Set("AWS_CA_BUNDLE", "/of/aws.pem");
-  EXPECT_EQ(LoadS3Config(kUrl, "", "").ca_file, "/of/aws.pem");
+  EXPECT_EQ(LoadWithoutOptions(kUrl).ca_file, "/of/aws.pem");
 }
 
 // ---- Keys ----
@@ -197,8 +179,8 @@ constexpr const char* kTwoProfiles =
     "aws_session_token = lab-token\n";
 
 TEST(ProfileIsThatOfTheOptionOrTheEnvironment) {
-  const Home home;
-  home.WriteKeys(kTwoProfiles);
+  const FakeHome home;
+  WriteKeys(home, kTwoProfiles);
   EXPECT_EQ(KeysFor(""), "default-access/default-secret/");
   EXPECT_EQ(KeysFor("lab"), "lab-access/lab-secret/lab-token");
   home.Set("AWS_PROFILE", "lab");
@@ -207,8 +189,8 @@ TEST(ProfileIsThatOfTheOptionOrTheEnvironment) {
 }
 
 TEST(KeysOfTheEnvironmentWinUnlessThereIsAnOption) {
-  const Home home;
-  home.WriteKeys(kTwoProfiles);
+  const FakeHome home;
+  WriteKeys(home, kTwoProfiles);
   home.Set("AWS_ACCESS_KEY_ID", "access");
   home.Set("AWS_SECRET_ACCESS_KEY", "secret");
   EXPECT_EQ(KeysFor(""), "access/secret/");
@@ -220,20 +202,20 @@ TEST(KeysOfTheEnvironmentWinUnlessThereIsAnOption) {
 }
 
 TEST(KeysOfTwoSourcesAreNeverMixed) {
-  const Home home;
-  home.WriteKeys(kTwoProfiles);
+  const FakeHome home;
+  WriteKeys(home, kTwoProfiles);
   home.Set("AWS_ACCESS_KEY_ID", "access");
   home.Set("AWS_SESSION_TOKEN", "token");
   EXPECT_EQ(KeysFor(""), "default-access/default-secret/");
 }
 
 TEST(MissingKeysAreAnError) {
-  const Home home;
+  const FakeHome home;
   const std::string path = home.directory().PathOf(".aws/credentials");
   EXPECT_ERROR(KeysFor(""), "no credentials for profile default in " + path);
-  home.WriteKeys(
-      "[half]\naws_access_key_id = access\n"
-      "[empty]\naws_access_key_id = access\naws_secret_access_key =\n");
+  WriteKeys(home,
+            "[half]\naws_access_key_id = access\n"
+            "[empty]\naws_access_key_id = access\naws_secret_access_key =\n");
   EXPECT_ERROR(KeysFor("half"), "no credentials for profile half in " + path);
   EXPECT_ERROR(KeysFor("empty"), "no credentials for profile empty in " + path);
   EXPECT_ERROR(KeysFor("other"), "aws configure --profile other");
@@ -242,46 +224,46 @@ TEST(MissingKeysAreAnError) {
 // ---- Files ----
 
 TEST(FilesCanBeElsewhere) {
-  const Home home;
+  const FakeHome home;
   home.Set("AWS_SHARED_CREDENTIALS_FILE",
            home.directory().Write("keys", kTwoProfiles));
   home.Set("AWS_CONFIG_FILE",
            home.directory().Write("settings", "[default]\nregion = there\n"));
   EXPECT_EQ(KeysFor(""), "default-access/default-secret/");
-  EXPECT_EQ(LoadS3Config(kUrl, "", "").region, "there");
+  EXPECT_EQ(LoadWithoutOptions(kUrl).region, "there");
 }
 
 // The names of the sections differ between the two files.
 TEST(ProfilesOfTheSettingsHaveAPrefix) {
-  const Home home;
-  home.WriteKeys(kTwoProfiles);
-  home.WriteSettings(
-      "[default]\nregion = of-default\n"
-      "[lab]\nregion = of-nobody\n"
-      "[profile lab]\nregion = of-lab\n");
-  EXPECT_EQ(LoadS3Config(kUrl, "", "").region, "of-default");
-  EXPECT_EQ(LoadS3Config(kUrl, "lab", "").region, "of-lab");
+  const FakeHome home;
+  WriteKeys(home, kTwoProfiles);
+  WriteSettings(home,
+                "[default]\nregion = of-default\n"
+                "[lab]\nregion = of-nobody\n"
+                "[profile lab]\nregion = of-lab\n");
+  EXPECT_EQ(LoadWithoutOptions(kUrl).region, "of-default");
+  EXPECT_EQ(LoadS3Config(kUrl, "lab", /*region=*/"").region, "of-lab");
 }
 
 TEST(FilesAreReadLikeTheAwsCliDoes) {
-  const Home home;
-  home.WriteKeys(kTwoProfiles);
-  home.WriteSettings(
-      "region = outside-of-all-sections\n"
-      "# [default]\n"
-      "; region = in-a-comment\n"
-      "[ default ]\n"
-      "output=json\n"
-      "  region   =   with = sign  \n"
-      "s3 =\n"
-      "  region = in-a-group\n"
-      "\n"
-      "\tregion = in-a-group-too\n"
-      "endpoint_url=http://127.0.0.2:9000\r\n"
-      "no setting at all\n"
-      "[default-2]\n"
-      "region = of-another-section\n");
-  const S3Config config = LoadS3Config("", "", "");
+  const FakeHome home;
+  WriteKeys(home, kTwoProfiles);
+  WriteSettings(home,
+                "region = outside-of-all-sections\n"
+                "# [default]\n"
+                "; region = in-a-comment\n"
+                "[ default ]\n"
+                "output=json\n"
+                "  region   =   with = sign  \n"
+                "s3 =\n"
+                "  region = in-a-group\n"
+                "\n"
+                "\tregion = in-a-group-too\n"
+                "endpoint_url=http://127.0.0.2:9000\r\n"
+                "no setting at all\n"
+                "[default-2]\n"
+                "region = of-another-section\n");
+  const S3Config config = LoadWithoutOptions("");
   EXPECT_EQ(config.region, "with = sign");
   EXPECT_EQ(config.endpoints.front().Authority(), "127.0.0.2:9000");
 }

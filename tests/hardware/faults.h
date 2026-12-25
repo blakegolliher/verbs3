@@ -14,6 +14,7 @@
 
 namespace verbs3 {
 
+// How much a run moves.
 struct FaultsSettings {
   int threads = 4;
   int requests_per_thread = 8;
@@ -21,7 +22,8 @@ struct FaultsSettings {
   size_t object_size = size_t{3} << 20;
 };
 
-// Prints what it does and returns whether everything passed.
+// Runs the test and prints what it finds. Returns true if everything passed.
+// Throws Error if it can't start.
 bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings);
 
 }  // namespace verbs3

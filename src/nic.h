@@ -13,7 +13,10 @@
 
 namespace verbs3 {
 
-// One port of an RDMA NIC, with the IPv4 address that connections use it by.
+// The largest traffic class. It is a byte of the IP header.
+inline constexpr int kMaxTrafficClass = 255;
+
+// One port of an RDMA NIC, with an IPv4 address for the connections through it.
 struct Nic {
   // ---- What identifies it, from RoceNics() ----
 
@@ -23,10 +26,10 @@ struct Nic {
   std::string ibdev;
   int port = 1;
   std::string ipv4;
-  // The place of the RoCE v2 GID of `ipv4` in the GID table.
+  // The index of the RoCE v2 GID of `ipv4` in the GID table of the port.
   int gid_index = 0;
 
-  // ---- What else sysfs says, from ReadDetails(). Nothing means unknown. ----
+  // ---- What else sysfs says, from WithDetails(). Nothing means unknown. ----
 
   // Such as "200 Gb/sec (4X HDR)".
   std::string rate;
@@ -44,11 +47,12 @@ struct Nic {
 std::string LocalAddressFor(const std::string& server_ip);
 
 // Returns every RoCE v2 IPv4 address of every RDMA NIC, so a port can be there
-// more than once. Only tests have another `sysfs`.
+// more than once. Only tests have another `sysfs`. Throws Error if it can't be
+// read.
 std::vector<Nic> RoceNics(const std::string& sysfs = "/sys");
 
-// Fills in the details of a NIC that RoceNics() returned.
-void ReadDetails(Nic& nic, const std::string& sysfs = "/sys");
+// Returns a NIC that RoceNics() returned, with its details filled in.
+Nic WithDetails(const Nic& nic, const std::string& sysfs = "/sys");
 
 // Returns the RoCE GID of an IPv4 address. Throws Error if it isn't one.
 std::array<uint8_t, 16> GidOf(const std::string& ipv4);

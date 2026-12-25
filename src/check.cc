@@ -21,6 +21,7 @@ namespace {
 
 // How many paths had which problem.
 struct Summary {
+  // All that were tested.
   size_t paths = 0;
   size_t failed = 0;
   // Everything worked, but the NIC doesn't count its data.
@@ -29,6 +30,7 @@ struct Summary {
   size_t objects_left = 0;
 };
 
+// Prints which path the next lines are about.
 void PrintPath(const Session& session, size_t index) {
   const S3Config& s3 = session.s3();
   const Path& path = s3.paths[index];
@@ -39,6 +41,7 @@ void PrintPath(const Session& session, size_t index) {
               session.nics()[path.nic].ibdev.c_str());
 }
 
+// Prints the verdict about all paths.
 void PrintSummary(const Summary& summary) {
   std::string scope;
   if (summary.failed > 0) {

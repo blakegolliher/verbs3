@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -35,7 +36,7 @@ BenchSource::BenchSource(const S3Url& url, const Setup& setup)
       object_size_(setup.object_size),
       seed_(setup.seed),
       clock_(setup.clock),
-      slots_(setup.slots) {}
+      counts_(setup.slot_count) {}
 
 std::string BenchSource::PrefixOf(const S3Url& url, uint64_t seed) {
   return url.key + StrFormat("verbs3-bench-%016" PRIx64 "/", seed);
@@ -47,21 +48,21 @@ std::string BenchSource::KeyOf(size_t object) const {
 
 void BenchSource::StartPhase(Transfer direction, double warmup,
                              double seconds) {
-  if (uploads()) {  // This is about the phase before.
+  if (IsUpload()) {  // This is still the phase before.
     if (issued_ != Ended()) {
       throw Error(
           "not all uploads ended, so it isn't known which objects exist");
     }
     written_ = std::min<size_t>(issued_, capacity_);
   }
-  direction_ = direction;
-  if (!uploads() && written_ == 0) {
+  if (direction == Transfer::kDownload && written_ == 0) {
     throw Error(
         "there is nothing to read, because the phase before uploaded nothing");
   }
-  in_use_ = uploads() ? capacity_ : written_;
+  direction_ = direction;
+  in_use_ = IsUpload() ? capacity_ : written_;
   issued_ = 0;
-  for (SlotCounts& slot : slots_) {
+  for (SlotCounts& slot : counts_) {
     slot.ended = 0;
     slot.measured = 0;
     slot.latencies.Clear();
@@ -72,7 +73,7 @@ void BenchSource::StartPhase(Transfer direction, double warmup,
 
 uint64_t BenchSource::Ended() const {
   uint64_t sum = 0;
-  for (const SlotCounts& slot : slots_) {
+  for (const SlotCounts& slot : counts_) {
     sum += slot.ended;
   }
   return sum;
@@ -80,9 +81,9 @@ uint64_t BenchSource::Ended() const {
 
 PhaseCounts BenchSource::Counts() const {
   PhaseCounts counts;
-  for (const SlotCounts& slot : slots_) {
+  for (const SlotCounts& slot : counts_) {
     counts.requests += slot.measured;
-    counts.latencies.Add(slot.latencies);
+    counts.latencies.Merge(slot.latencies);
   }
   counts.bytes = counts.requests * object_size_;
   counts.objects = std::min<size_t>(issued_, in_use_);
@@ -91,7 +92,7 @@ PhaseCounts BenchSource::Counts() const {
 
 size_t BenchSource::unknown_versions() const {
   size_t sum = in_doubt_.size();
-  for (const SlotCounts& slot : slots_) {
+  for (const SlotCounts& slot : counts_) {
     sum += slot.without_version;
   }
   return sum;
@@ -116,30 +117,30 @@ bool BenchSource::Next(Task& task, char* buffer) {
   // together. That does no harm, because all uploads of an object have the same
   // marks.
   const size_t object = issued_++ % in_use_;
-  if (uploads()) {
+  if (IsUpload()) {
     RaiseTo(attempted_, object + 1);
   }
-  task.request.method = uploads() ? "PUT" : "GET";
+  task.request.method = IsUpload() ? "PUT" : "GET";
   task.request.bucket = url_.bucket;
   task.request.key = KeyOf(object);
   task.transfer = direction_;
   task.size = object_size_;
   task.item = object;
   // Before a download the buffer has a mark that is certainly wrong.
-  PutMark(buffer, object_size_, uploads() ? MarkOf(object) : ~MarkOf(object));
+  PutMark(buffer, object_size_, IsUpload() ? MarkOf(object) : ~MarkOf(object));
   return true;
 }
 
-// Every attempt counts, because each one can create a version of its own.
 void BenchSource::AttemptEnded(const Task& task, const S3Response& response) {
-  if (!uploads()) {
+  // Every attempt counts, because each one can create a version of its own.
+  if (!IsUpload()) {
     return;
   }
   const Answer answer = Classify(response);
   const std::string version = CreatedVersion(response);
   if (answer == Answer::kSuccess && version.empty()) {
     // This is what almost always happens, so it takes no lock.
-    ++slots_[task.slot].without_version;
+    ++counts_[task.slot].without_version;
     return;
   }
   const std::lock_guard lock(mutex_);
@@ -153,7 +154,7 @@ void BenchSource::AttemptEnded(const Task& task, const S3Response& response) {
 FinishAction BenchSource::Finish(Task& task, const S3Response& response,
                                  char* buffer) {
   const double time = clock_();
-  if (uploads() && !CreatedVersion(response).empty()) {
+  if (IsUpload() && !CreatedVersion(response).empty()) {
     throw Error("s3://" + url_.bucket +
                 " keeps old versions of its objects, so the data of a "
                 "benchmark would stay there after its objects are deleted. Use "
@@ -161,11 +162,11 @@ FinishAction BenchSource::Finish(Task& task, const S3Response& response,
   }
   if (!HasMark(buffer, object_size_, MarkOf(task.item))) {
     throw Error(
-        task.request.method + " s3://" + url_.bucket + "/" + task.request.key +
-        (uploads() ? ": the data in the buffer changed during the upload"
-                   : " reported success, but delivered the wrong data"));
+        task.request.method + " " + FormatS3Url(url_.bucket, task.request.key) +
+        (IsUpload() ? ": the data in the buffer changed during the upload"
+                    : " reported success, but delivered the wrong data"));
   }
-  SlotCounts& slot = slots_[task.slot];
+  SlotCounts& slot = counts_[task.slot];
   ++slot.ended;
   if (time >= start_time_ && time < deadline_) {
     ++slot.measured;

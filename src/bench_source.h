@@ -25,9 +25,10 @@ namespace verbs3 {
 struct PhaseCounts {
   uint64_t requests = 0;
   uint64_t bytes = 0;
-  // Of the last attempt of each request, from its start to its complete answer.
+  // The time that the last attempt of each request took, from its start to its
+  // complete answer.
   LatencyHistogram latencies;
-  // How many different ones the phase used, in all of its time.
+  // How many different objects the phase used, in all of its time.
   size_t objects = 0;
 };
 
@@ -40,17 +41,21 @@ struct PhaseCounts {
 // they say something else.
 class BenchSource : public Source {
  public:
+  // What a benchmark needs to know from the start.
   struct Setup {
     // How many objects to use at most.
     size_t capacity = 1;
     size_t object_size = 0;
-    // Decides about names and contents.
+    // Makes the names and contents of the objects differ from those of other
+    // benchmarks.
     uint64_t seed = 0;
-    // Of the engine.
-    size_t slots = 1;
+    // How many request slots the engine has.
+    size_t slot_count = 1;
+    // Returns the time in seconds. Tests have a clock of their own.
     double (*clock)() = Now;
   };
 
+  // One version of an object.
   struct Version {
     std::string key;
     // Empty for the current one.
@@ -58,19 +63,24 @@ class BenchSource : public Source {
   };
 
   BenchSource(const S3Url& url, const Setup& setup);
+  BenchSource(const BenchSource&) = delete;
+  BenchSource& operator=(const BenchSource&) = delete;
 
-  // Returns what every key starts with.
+  // Returns what every key starts with, for a benchmark with this seed.
   static std::string PrefixOf(const S3Url& url, uint64_t seed);
+  // Returns what every key of this benchmark starts with.
   std::string prefix() const { return PrefixOf(url_, seed_); }
+  // Returns the key of the object with this index.
   std::string KeyOf(size_t object) const;
 
   // Begins the next phase. Downloads read what the uploads before them wrote.
   // Throws Error if that is nothing.
   void StartPhase(Transfer direction, double warmup, double seconds);
+  // Returns what was measured in the last phase.
   PhaseCounts Counts() const;
 
-  // These three can be called at any time, from any thread. After Cancel(), all
-  // of that is over.
+  // These three can be called at any time, from any thread. After Cancel(),
+  // both times are in the past.
   double start_time() const { return start_time_; }
   double deadline() const { return deadline_; }
   void Cancel() {
@@ -99,10 +109,10 @@ class BenchSource : public Source {
   // Both ends of an object carry a mark of its own. That is enough to notice a
   // download that delivered nothing or the wrong object, without reading all of
   // it.
-  uint64_t MarkOf(size_t object) const {
-    return (seed_ ^ object) * 0x9E3779B97F4A7C15ULL;
-  }
+  uint64_t MarkOf(size_t object) const { return SpreadBits(seed_ ^ object); }
+  // Puts the mark at both ends. There must be space for at least one.
   static void PutMark(char* data, size_t size, uint64_t mark);
+  // Returns true if the mark is at both ends.
   static bool HasMark(const char* data, size_t size, uint64_t mark);
 
   bool Next(Task& task, char* buffer) override;
@@ -111,9 +121,11 @@ class BenchSource : public Source {
                       char* buffer) override;
 
  private:
+  static constexpr size_t kCacheLineSize = 64;
+
   // The counts of one slot, so that threads don't wait for each other. Each has
   // cache lines of its own.
-  struct alignas(64) SlotCounts {
+  struct alignas(kCacheLineSize) SlotCounts {
     // Requests that succeeded, in all of the phase.
     uint64_t ended = 0;
     // The same, but only in the measured time.
@@ -123,7 +135,8 @@ class BenchSource : public Source {
     size_t without_version = 0;
   };
 
-  bool uploads() const { return direction_ == Transfer::kUpload; }
+  // Returns true if the current phase uploads.
+  bool IsUpload() const { return direction_ == Transfer::kUpload; }
   // Returns how many requests of the phase succeeded.
   uint64_t Ended() const;
 
@@ -133,17 +146,20 @@ class BenchSource : public Source {
   const uint64_t seed_;
   double (*const clock_)();
 
-  // These are about the current phase.
+  // ---- The current phase ----
+
   Transfer direction_ = Transfer::kUpload;
   // How many objects it uses at most.
   size_t in_use_ = 0;
+  // How many requests it has started.
   std::atomic<size_t> issued_{0};
-  std::vector<SlotCounts> slots_;
+  // By the index of the slot.
+  std::vector<SlotCounts> counts_;
   std::atomic<double> start_time_{0};
   std::atomic<double> deadline_{0};
 
-  // These are about all phases.
-  //
+  // ---- All phases ----
+
   // How many objects the last uploads wrote.
   size_t written_ = 0;
   std::atomic<size_t> attempted_{0};

@@ -24,7 +24,7 @@ struct ObjectRange {
   uint64_t first = 0;
   uint64_t size = 0;
   uint64_t object_size = 0;
-  // Of that version.
+  // The ETag of that version.
   std::string etag;
 };
 
@@ -32,25 +32,26 @@ struct ObjectRange {
 // has another version by now.
 StringPairs RangeHeaders(const ObjectRange& range);
 
-// Both return an empty string if the server says that it sent what was asked
-// for, otherwise the reason, for the user. `transport` is that of the payload.
-//
-// The response to a request with RangeHeaders().
+// Looks at the response to a request with RangeHeaders(), whose payload moved
+// with this transport. Returns an empty string if the server says that it sent
+// this range. Otherwise returns the reason, for the user.
 std::string RangeProblem(const ObjectRange& range, const S3Response& response,
                          Transport transport);
-// The response to a request for all of `object`, which is what the server said
-// about it before.
+// Does the same for the response to a request for a whole object. `object` is
+// what the server said about it before.
 std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
                          Transport transport);
 
-// Returns whether this value of an ETag header, together with If-Match, pins
+// Returns true if this value of an ETag header, together with If-Match, pins
 // one version of an object. It must be exactly one strong entity tag. A server
 // never matches a weak one, and "*" matches every version.
 bool IdentifiesVersion(std::string_view etag);
 
+// What a Content-Range header says. Both ends belong to the range.
 struct ContentRange {
   uint64_t first = 0;
   uint64_t last = 0;
+  // The size of the object.
   uint64_t total = 0;
 
   friend bool operator==(const ContentRange&, const ContentRange&) = default;

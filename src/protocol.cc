@@ -19,17 +19,24 @@ namespace {
 // The only version of the format, which stands in front of the GID.
 constexpr int kTokenVersion = 1;
 
+// The length of a token: its fields, and the colons between them.
+constexpr size_t kTokenLength = 16 + 8 + 8 + 4 + 6 + 1 + 32 + 6;
+
 // Appends the last `digits` hexadecimal digits of a number.
-void AppendHex(std::string& text, uint64_t number, int digits) {
-  for (int shift = 4 * (digits - 1); shift >= 0; shift -= 4) {
-    text += "0123456789abcdef"[(number >> shift) & 0xf];
+void AppendHex(std::string& text, uint64_t number, size_t digits) {
+  for (size_t left = digits; left > 0; --left) {
+    text += "0123456789abcdef"[(number >> (4 * (left - 1))) & 0xf];
   }
 }
 
-// Takes the fields of a token from a text, one after the other.
+// Takes the fields of a token from a text, one after the other. After the first
+// mistake, the results mean nothing, and AtEnd() returns false.
 class TokenReader {
  public:
+  // The text must outlive this.
   explicit TokenReader(std::string_view text) : text_(text) {}
+  TokenReader(const TokenReader&) = delete;
+  TokenReader& operator=(const TokenReader&) = delete;
 
   // Returns the number that the next `digits` characters are. Upper-case digits
   // are a mistake, too.
@@ -46,6 +53,7 @@ class TokenReader {
     return number;
   }
 
+  // Skips the colon behind a field.
   void Colon() {
     ok_ = ok_ && text_.starts_with(':');
     text_.remove_prefix(text_.empty() ? 0 : 1);
@@ -67,7 +75,7 @@ const char* NameOf(Transport transport) {
 
 std::string FormatToken(const TokenInfo& token) {
   std::string text;
-  text.reserve(80);
+  text.reserve(kTokenLength);
   AppendHex(text, token.address, 16);
   text += ':';
   AppendHex(text, token.size, 8);

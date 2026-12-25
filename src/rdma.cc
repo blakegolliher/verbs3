@@ -72,6 +72,7 @@ auto Require(const Nic& nic, const std::string& failure, Function function) {
 
 // ---- Asking the NIC ---------------------------------------------------------
 
+// Opens the RDMA device with the name of this NIC. Throws Error.
 Context OpenDevice(const Nic& nic) {
   int count = 0;
   const Owned<ibv_device*, &VerbsFunctions::free_device_list> list(
@@ -94,6 +95,7 @@ Context OpenDevice(const Nic& nic) {
                          [&] { return Verbs().open_device(*device); }));
 }
 
+// Returns what the NIC says about its port. Throws Error.
 ibv_port_attr QueryPort(const Nic& nic, ibv_context* context) {
   ibv_port_attr port = {};
   const int error =
@@ -105,8 +107,9 @@ ibv_port_attr QueryPort(const Nic& nic, ibv_context* context) {
   return port;
 }
 
-// The server's RDMA goes to the GID, and our HTTP requests come from the
-// address. Both have to be the same NIC, so this checks that they still are.
+// Returns the GID of this NIC. The server's RDMA goes to the GID, and our HTTP
+// requests come from the address. Both have to be the same NIC, so this throws
+// Error if they no longer are.
 std::array<uint8_t, 16> QueryGid(const Nic& nic, ibv_context* context) {
   ibv_gid entry = {};
   errno = 0;
@@ -130,9 +133,14 @@ std::array<uint8_t, 16> QueryGid(const Nic& nic, ibv_context* context) {
 
 // ---- The DC target ----------------------------------------------------------
 
-constexpr char kTargetText[] =
-    " a DC target, which takes a ConnectX-5 or later";
+// The end of the error messages.
+constexpr char kTargetText[] = "a DC target, which takes a ConnectX-5 or later";
 
+// The most routers between the server and us. It is the usual start value of
+// IP.
+constexpr uint8_t kHopLimit = 64;
+
+// Creates a DC target that doesn't accept requests yet. Throws Error.
 QueuePair CreateTarget(const Nic& nic, ibv_context* context, ibv_pd* domain,
                        ibv_cq* completion_queue, ibv_srq* receive_queue,
                        uint32_t dc_key) {
@@ -148,13 +156,13 @@ QueuePair CreateTarget(const Nic& nic, ibv_context* context, ibv_pd* domain,
   dc_attributes.dc_init_attr.dc_type = MLX5DV_DCTYPE_DCT;
   dc_attributes.dc_init_attr.dct_access_key = dc_key;
   return QueuePair(Require(
-      nic, std::string("could not create") + kTargetText,
+      nic, std::string("could not create ") + kTargetText,
       [&] { return Verbs().create_qp(context, &attributes, &dc_attributes); }));
 }
 
 // Makes the target accept requests. The steps are those of an RC queue pair,
 // without what describes its only peer: a DC target serves any. Each step looks
-// only at the attributes in its mask.
+// only at the attributes in its mask. Throws Error.
 void ActivateTarget(const Nic& nic, ibv_qp* target, ibv_mtu port_mtu,
                     int traffic_class) {
   ibv_qp_attr attributes = {};
@@ -164,7 +172,7 @@ void ActivateTarget(const Nic& nic, ibv_qp* target, ibv_mtu port_mtu,
   attributes.ah_attr.is_global = 1;
   attributes.ah_attr.port_num = static_cast<uint8_t>(nic.port);
   attributes.ah_attr.grh.sgid_index = static_cast<uint8_t>(nic.gid_index);
-  attributes.ah_attr.grh.hop_limit = 64;
+  attributes.ah_attr.grh.hop_limit = kHopLimit;
   attributes.ah_attr.grh.traffic_class = static_cast<uint8_t>(traffic_class);
 
   struct Step {
@@ -181,7 +189,7 @@ void ActivateTarget(const Nic& nic, ibv_qp* target, ibv_mtu port_mtu,
     const int error =
         Verbs().modify_qp(target, &attributes, IBV_QP_STATE | step.mask);
     if (error != 0) {
-      throw NicError(nic, std::string("could not activate") + kTargetText,
+      throw NicError(nic, std::string("could not activate ") + kTargetText,
                      error);
     }
   }
@@ -194,6 +202,8 @@ class Device {
  public:
   // Throws Error.
   Device(const Nic& nic, const RdmaSettings& settings);
+  Device(Device&&) = default;
+  Device& operator=(Device&&) = default;
 
   const Nic& nic() const { return nic_; }
   int traffic_class() const { return traffic_class_; }
@@ -287,6 +297,7 @@ std::string Device::TokenFor(const ibv_mr& region, uint64_t address,
 
 // ---- All NICs ---------------------------------------------------------------
 
+// Memory that is registered with every NIC.
 class VerbsBuffer : public RdmaBuffer {
  public:
   // The devices must outlive this. Throws Error.
@@ -301,16 +312,16 @@ class VerbsBuffer : public RdmaBuffer {
   VerbsBuffer(const VerbsBuffer&) = delete;
   VerbsBuffer& operator=(const VerbsBuffer&) = delete;
 
-  std::string Token(uint64_t offset, uint64_t size, size_t nic) override {
+  std::string Token(uint64_t offset, uint64_t size, size_t nic_index) override {
     const bool is_inside = offset <= size_ && size <= size_ - offset;
-    if (nic >= regions_.size() || size == 0 || size > kMaxTokenBytes ||
+    if (nic_index >= regions_.size() || size == 0 || size > kMaxTokenBytes ||
         !is_inside) {
       throw Error(StrFormat("no RDMA token for %" PRIu64 " bytes at %" PRIu64
                             " of a %" PRIu64 " byte buffer through NIC %zu",
-                            size, offset, size_, nic));
+                            size, offset, size_, nic_index));
     }
-    return devices_[nic].TokenFor(*regions_[nic], address_ + offset,
-                                  static_cast<uint32_t>(size));
+    return devices_[nic_index].TokenFor(*regions_[nic_index], address_ + offset,
+                                        static_cast<uint32_t>(size));
   }
 
   void Revoke() override {
@@ -334,6 +345,7 @@ class VerbsBuffer : public RdmaBuffer {
   std::vector<Region> regions_;
 };
 
+// The NICs behind the RDMA libraries.
 class VerbsRdma : public Rdma {
  public:
   // Throws Error.
@@ -351,7 +363,7 @@ class VerbsRdma : public Rdma {
     return std::make_unique<VerbsBuffer>(&devices_, data, size);
   }
 
-  int Mtu(size_t nic) const override { return devices_.at(nic).mtu(); }
+  int Mtu(size_t nic_index) const override { return devices_[nic_index].mtu(); }
 
   std::string Describe() const override {
     std::string text;

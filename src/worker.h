@@ -33,14 +33,15 @@
 
 namespace verbs3 {
 
-// What all workers of an engine have in common. The pointers must stay valid as
-// long as there is a worker.
+// What all workers of an engine have in common. What the pointers point to must
+// outlive the workers.
 struct WorkerConfig {
   const S3Config* s3 = nullptr;
   // Null for buffers that are only for HTTP.
   Rdma* rdma = nullptr;
   RunState* run = nullptr;
   size_t buffer_size = 0;
+  // See Options::verbose.
   int verbose = 0;
   // Returns how many seconds to wait after so many failed attempts.
   double (*retry_delay)(int failures) = RetryDelay;
@@ -58,16 +59,17 @@ class Worker {
  public:
   // Numbers its slots from `first_slot` on. Throws Error.
   Worker(const WorkerConfig& config, size_t first_slot, size_t slot_count);
-  // No thread of an IoPool may still use the worker.
-  ~Worker() = default;
   Worker(const Worker&) = delete;
   Worker& operator=(const Worker&) = delete;
+  // No thread of an IoPool may still use the worker.
+  ~Worker() = default;
 
   // Opens what every slot needs. Returns early if the run is stopped. Throws
   // Error, or Interrupted after Ctrl-C.
   void PrepareSlots();
+  // Fills all of the buffers.
   void FillBuffersWithRandomData();
-  // Returns true if all buffers have them.
+  // Returns true if all buffers consist of huge pages.
   bool HasHugePages() const;
 
   // Forgets what the last run did.
@@ -79,6 +81,7 @@ class Worker {
 
   // Returns the size of all tasks that are complete by now.
   uint64_t bytes_done() const { return bytes_done_; }
+  // Returns what the slots did since ResetStats().
   SlotSeconds slot_seconds() const;
 
  private:
@@ -102,8 +105,8 @@ class Worker {
     // Waits until `retry_at`.
     kBackoff,
   };
-  static constexpr size_t kSlotStates = 5;
 
+  // What an I/O thread does for a slot: Source::Fill() or Source::Drain().
   enum class IoOperation { kFill, kDrain };
 
   struct Slot {
@@ -116,8 +119,9 @@ class Worker {
     SlotBuffer buffer;
     Task task;
     SlotState state = SlotState::kIdle;
-    // Of the task's request.
+    // How many attempts of the request have failed.
     int failures = 0;
+    // When the last kBackoff began, and when it ends: times of Now().
     double backoff_since = 0;
     double retry_at = 0;
   };
@@ -126,6 +130,7 @@ class Worker {
     void operator()(CURLM* multi) const { curl_multi_cleanup(multi); }
   };
 
+  // A request that libcurl is done with.
   struct FinishedRequest {
     Slot* slot;
     CURLcode result;
@@ -138,23 +143,45 @@ class Worker {
     std::string problem;
   };
 
-  // The steps of the loop in Work().
+  static constexpr size_t kSlotStateCount =
+      static_cast<size_t>(SlotState::kBackoff) + 1;
+
+  // ---- The first half of Work() ----
+
+  // Runs tasks until there are no more or the run is stopped. The functions
+  // below are its steps. An exception from any of them ends the run.
   void Loop();
+  // Goes on with the slots that the I/O threads are done with.
   void HandleReturnedSlots();
+  // Repeats the requests whose pause is over.
   void StartDueRetries();
-  // Returns false if there were none.
+  // Goes on with the slots whose request has ended. Returns false if there were
+  // none.
   bool HandleFinishedRequests();
+  // Waits until there is something to do for one of these steps.
   void WaitForEvents();
 
-  // The steps after the loop. Normally all slots are idle by then. After a
-  // failure or Ctrl-C, these take them all back.
+  // ---- The second half of Work() ----
+  //
+  // Normally all slots are idle by then. After a failure or Ctrl-C, these take
+  // them all back, in this order.
+
+  // Looks at the answers that came, but that the loop didn't get to.
   void CollectAnswers() noexcept;
+  // Takes the requests away from libcurl that have no answer yet.
   void DetachRunningRequests() noexcept;
+  // Waits until no I/O thread has a slot any more.
   void WaitForIoThreads() noexcept;
+  // Makes sure that no server can reach a buffer that will be used again, and
+  // names the tasks with an unknown end. By then, all slots are the worker's.
   void GiveUpTasks() noexcept;
 
-  // The way of a task through its slot.
+  // ---- The way of a task through its slot ----
+
+  // Changes the state of the slot.
   void Enter(Slot& slot, SlotState state);
+  // Makes what the slot is missing: everything at first, and later what was
+  // given up after a failure. Throws Error.
   void PrepareSlot(Slot& slot, bool needs_buffer);
   // Gives an idle slot its next task. Without one, it stays idle.
   void Begin(Slot& slot);
@@ -166,14 +193,21 @@ class Worker {
   // The last thing that an I/O thread does with a slot. `spent` is what the
   // slot did meanwhile.
   void ReturnSlot(Slot& slot, const SlotSeconds& spent) noexcept;
+  // Gives the request to libcurl, which sends it with the next step.
   void StartRequest(Slot& slot);
   // Returns a request that has ended, or nothing.
   std::optional<FinishedRequest> NextFinished();
   // Notes what the answer says about the task and its buffer. The task stays
   // unclear if this throws.
   Outcome TakeAnswer(const FinishedRequest& finished);
+  // Goes on with a task after its request: with the drain, another attempt or
+  // the next task.
   void HandleOutcome(Slot& slot, const Outcome& outcome);
+  // Decides whether a failed request is repeated or tolerated. Otherwise throws
+  // Error, which ends the run.
   void HandleFailure(Slot& slot, const Outcome& outcome);
+  // Lets the request wait for another attempt, with a buffer that no server
+  // knows. Throws Error if there is none.
   void Retry(Slot& slot, const std::string& problem);
 
   size_t CountIn(SlotState state) const {
@@ -188,9 +222,10 @@ class Worker {
   // Above the slots, so that their connections end first.
   std::unique_ptr<CURLM, MultiDeleter> multi_;
   std::vector<std::unique_ptr<Slot>> slots_;
+  // By the handle of its connection.
   std::unordered_map<CURL*, Slot*> slot_of_;
   // How many slots are in each state.
-  std::array<size_t, kSlotStates> slots_in_{};
+  std::array<size_t, kSlotStateCount> slots_in_{};
 
   // Only during Work().
   Source* source_ = nullptr;

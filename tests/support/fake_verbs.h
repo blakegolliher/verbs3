@@ -15,6 +15,7 @@
 
 namespace verbs3 {
 
+// The state of the NIC and of its two libraries.
 struct FakeVerbs {
   // ---- What the test decides ----
 
@@ -52,7 +53,7 @@ inline constexpr uint32_t kFirstFakeKey = 0x2abd0;
 // Returns the state, which both libraries share.
 FakeVerbs& TheFakeVerbs();
 
-// Returns whether this function has to fail now, and sets errno.
+// Returns true if this function has to fail now, and sets errno.
 bool HasToFail(const std::string& function);
 
 }  // namespace verbs3

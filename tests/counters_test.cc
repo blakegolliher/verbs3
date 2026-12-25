@@ -31,8 +31,8 @@ std::optional<uint64_t> Change(const std::string& file, uint64_t before,
   const auto changes =
       ChangesBetween(first, ReadCounters(system.Nics(), system.root()));
   EXPECT_EQ(changes.size(), 1U);
-  EXPECT_EQ(changes.front().increases.size(), 1U);
-  return changes.front().increases.at(file.substr(file.find('/') + 1));
+  EXPECT_EQ(changes.at(0).increases.size(), 1U);
+  return changes.at(0).increases.at(file.substr(file.find('/') + 1));
 }
 
 TEST(CountersAreSubtracted) {
@@ -106,9 +106,10 @@ TEST(PortsStayApart) {
 TEST(TextSaysWhatItKnows) {
   PortChanges first;
   first.port = "mlx5_0 port 1";
-  first.increases = {{"port_rcv_data", 3 << 20}, {"rx_write_requests", 3},
-                     {"out_of_sequence", 2},     {"np_cnp_sent", 1},
-                     {"rp_cnp_handled", 0},      {"rx_read_requests", {}}};
+  first.increases = {
+      {"port_rcv_data", 3 << 20}, {"rx_write_requests", 3},
+      {"out_of_sequence", 2},     {"np_cnp_sent", 1},
+      {"rp_cnp_handled", 0},      {"rx_read_requests", std::nullopt}};
   PortChanges second;
   second.port = "mlx5_1 port 1";
   const std::string text = CounterText({first, second}, "this run");
@@ -117,11 +118,8 @@ TEST(TextSaysWhatItKnows) {
         "+2  (packet loss or retries)", "+1  (congestion signals)", "+0\n",
         "rx_read_requests         n/a", "NIC counters of mlx5_1 port 1",
         "  none"}) {
-    if (text.find(line) == std::string::npos) {
-      EXPECT_EQ(text, line);
-    }
+    EXPECT_CONTAINS(text, line);
   }
-  EXPECT(!text.empty());
 }
 
 }  // namespace

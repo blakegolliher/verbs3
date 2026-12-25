@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "slot_buffer.h"
 
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -23,7 +24,7 @@ void SlotBuffer::Allocate() {
 }
 
 Payload SlotBuffer::PayloadFor(const Task& task, Transport transport,
-                               size_t nic) {
+                               size_t nic_index) {
   if (task.transfer == Transfer::kNone) {
     return NoPayload{};
   }
@@ -32,7 +33,7 @@ Payload SlotBuffer::PayloadFor(const Task& task, Transport transport,
     if (task.transfer == Transfer::kDownload) {
       stamp_seed_ = StampBuffer(data(), task.size);
     }
-    return RdmaTransfer{buffer_->Token(task.size, nic), task.size};
+    return RdmaTransfer{buffer_->Token(task.size, nic_index), task.size};
   }
   if (task.transfer == Transfer::kUpload) {
     return HttpUpload{data(), task.size};
@@ -49,8 +50,8 @@ std::string SlotBuffer::MissingDataProblem(size_t size) const {
     return "these few bytes can't be told apart from missing data";
   }
   return StrFormat(
-      "the server reported success, but data seems to be missing: %zu samples "
-      "in the buffer didn't change",
+      "the server reported success, but data seems to be missing: %zu stamps "
+      "in the buffer are still there",
       unchanged);
 }
 

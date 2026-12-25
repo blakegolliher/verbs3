@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Usage: revoked_test s3://bucket/prefix/
+// Usage: revoked_test s3://bucket/prefix/ [nics]
 #include "hardware/hardware_tests.h"
 #include "hardware/revoked.h"
 #include "options.h"
@@ -13,11 +13,13 @@ namespace verbs3 {
 namespace {
 
 bool Test(int argc, char** argv) {
-  if (argc != 2) {
-    throw Error("usage: revoked_test s3://bucket/prefix/");
+  if (argc != 2 && argc != 3) {
+    throw Error("usage: revoked_test s3://bucket/prefix/ [nics]");
   }
   const S3Url parent = ParseTestPrefix(argv[1]);
-  const Session session{Options()};
+  Options options;
+  options.nics = argc == 3 ? argv[2] : "";
+  const Session session(options);
   return RunRevokedTest(TargetOf(session, parent));
 }
 

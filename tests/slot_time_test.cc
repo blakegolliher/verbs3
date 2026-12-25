@@ -46,7 +46,7 @@ class Uploads : public Source {
     task.size = 100;
     return index < tasks_;
   }
-  bool NeedsFill(const Task& /*task*/) override { return true; }
+  bool NeedsFill(const Task& /*task*/) const override { return true; }
   void Fill(Task& /*task*/, char* /*buffer*/, S3Connection& control) override {
     on_fill_(control);
   }
@@ -57,6 +57,7 @@ class Uploads : public Source {
   std::atomic<size_t> next_{0};
 };
 
+// What the engine and the store do in a run.
 struct Setting {
   FillFunction on_fill = [](S3Connection& /*control*/) {};
   FaultPlan faults;
@@ -65,6 +66,7 @@ struct Setting {
   size_t tasks = kTasks;
 };
 
+// Uploads with one worker, and returns where the time went.
 RunStats Run(const Setting& setting) {
   FakeStore store;
   store.set_faults(setting.faults);
@@ -90,16 +92,16 @@ void ExpectOnly(const RunStats& stats, double SlotSeconds::* expected,
     const double measured = stats.slot_seconds.*part;
     sum += measured;
     if (part == expected) {
-      EXPECT(measured >= seconds);
-      EXPECT(measured < 2 * seconds);
+      EXPECT_GE(measured, seconds);
+      EXPECT_LT(measured, 2 * seconds);
     } else {
-      EXPECT(measured < seconds / 2);
+      EXPECT_LT(measured, seconds / 2);
     }
   }
-  EXPECT(sum <= stats.seconds * static_cast<double>(stats.slots) + 0.001);
+  EXPECT_LT(sum, stats.seconds * static_cast<double>(stats.slots) + 0.001);
 }
 
-TEST(Files) {
+TEST(ReadingFilesIsCounted) {
   Setting setting;
   setting.on_fill = [](S3Connection& /*control*/) {
     std::this_thread::sleep_for(kSleep);
@@ -107,7 +109,7 @@ TEST(Files) {
   ExpectOnly(Run(setting), &SlotSeconds::files, kTasks * kDelay);
 }
 
-TEST(ControlRequests) {
+TEST(ControlRequestsAreCounted) {
   Setting setting;
   setting.on_fill = [](S3Connection& control) {
     S3Request request;
@@ -127,7 +129,7 @@ TEST(ControlRequests) {
   ExpectOnly(Run(setting), &SlotSeconds::control, kTasks * kDelay);
 }
 
-TEST(DataRequests) {
+TEST(DataRequestsAreCounted) {
   Setting setting;
   setting.faults = [](const StoreRequest& /*request*/) {
     Fault fault;
@@ -137,7 +139,7 @@ TEST(DataRequests) {
   ExpectOnly(Run(setting), &SlotSeconds::data, kTasks * kDelay);
 }
 
-TEST(PausesBeforeAnotherAttempt) {
+TEST(PausesBeforeAnotherAttemptAreCounted) {
   Setting setting;
   setting.tasks = 1;
   setting.retry_delay = [](int /*failures*/) { return kDelay; };
@@ -155,7 +157,7 @@ TEST(PausesBeforeAnotherAttempt) {
   EXPECT_EQ(stats.retries.retries, 3U);
 }
 
-TEST(WaitingForAnIoThread) {
+TEST(WaitingForAnIoThreadIsCounted) {
   // There are 16 I/O threads at most. So half of these slots have to wait
   // while the others read their files. That takes much longer than 32 requests
   // on a busy machine.
@@ -170,9 +172,9 @@ TEST(WaitingForAnIoThread) {
   };
   const RunStats stats = Run(setting);
   EXPECT_EQ(stats.slots, 32U);
-  EXPECT(stats.slot_seconds.queue >= kWaitingSlots * kRead * 0.9);
-  EXPECT(stats.slot_seconds.files >= kSlots * kRead);
-  EXPECT(stats.slot_seconds.data < kWaitingSlots * kRead);
+  EXPECT_GE(stats.slot_seconds.queue, kWaitingSlots * kRead * 0.9);
+  EXPECT_GE(stats.slot_seconds.files, kSlots * kRead);
+  EXPECT_LT(stats.slot_seconds.data, kWaitingSlots * kRead);
 }
 
 TEST(RunsDoNotAddUp) {
@@ -183,9 +185,9 @@ TEST(RunsDoNotAddUp) {
   Engine engine(&s3, config, nullptr);
   Uploads slow(
       [](S3Connection& /*control*/) { std::this_thread::sleep_for(kSleep); });
-  EXPECT(engine.Run(slow).slot_seconds.files >= kTasks * kDelay);
+  EXPECT_GE(engine.Run(slow).slot_seconds.files, kTasks * kDelay);
   Uploads fast([](S3Connection& /*control*/) {});
-  EXPECT(engine.Run(fast).slot_seconds.files < kDelay);
+  EXPECT_LT(engine.Run(fast).slot_seconds.files, kDelay);
 }
 
 TEST(TextHasItsUnitAndDenominator) {
@@ -201,9 +203,7 @@ TEST(TextHasItsUnitAndDenominator) {
         " 2.00  read or wrote files", " 1.00  made control requests",
         " 6.00  moved data", " 0.50  waited before another attempt",
         " 2.50  had nothing to do"}) {
-    if (text.find(line) == std::string::npos) {
-      EXPECT_EQ(text, line);
-    }
+    EXPECT_CONTAINS(text, line);
   }
   EXPECT_EQ(SlotTimeText(RunStats{}), "");
 }

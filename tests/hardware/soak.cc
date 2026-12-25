@@ -28,6 +28,7 @@ namespace {
 constexpr size_t kObjectsPerSlot = 3;
 constexpr double kReportSeconds = 60;
 
+// Decides what happens next, until the time is over or something is wrong.
 class SoakSource : public Source {
  public:
   // The objects must outlive this.
@@ -44,6 +45,7 @@ class SoakSource : public Source {
     FillRandom(pool_.data(), pool_.size());
   }
 
+  // Has to be called right before the run.
   void Start(double seconds) {
     start_ = Now();
     deadline_ = start_ + seconds;
@@ -66,7 +68,7 @@ class SoakSource : public Source {
     return true;
   }
 
-  bool NeedsFill(const Task& task) override {
+  bool NeedsFill(const Task& task) const override {
     return task.transfer == Transfer::kUpload;
   }
 
@@ -94,6 +96,7 @@ class SoakSource : public Source {
     }
   }
 
+  // Prints what was done so far.
   void Report() const {
     std::printf(
         "%5.0f s: %zu uploads (%s), %zu downloads verified (%s), %zu wrong\n",
@@ -102,9 +105,11 @@ class SoakSource : public Source {
     std::fflush(stdout);
   }
 
+  // Returns how many downloads had the right data.
   size_t verified() const { return verified_; }
 
  private:
+  // What the bucket has under one of the keys.
   struct Object {
     // 0 if it was never written.
     size_t size = 0;
@@ -112,6 +117,7 @@ class SoakSource : public Source {
     uint64_t version = 0;
   };
 
+  // Gives the object of the task new contents. Some are small.
   void PrepareUpload(std::mt19937_64& random, Task& task) {
     const size_t limit = random() % 4 == 0 ? largest_ / 256 : largest_;
     Object& object = objects_[task.item];
@@ -122,6 +128,7 @@ class SoakSource : public Source {
     task.size = object.size;
   }
 
+  // Asks for the object of the task, or for a range of it.
   void PrepareDownload(std::mt19937_64& random, Task& task) {
     const size_t object_size = objects_[task.item].size;
     task.request.method = "GET";
@@ -133,6 +140,7 @@ class SoakSource : public Source {
                       std::to_string(task.offset + task.size - 1)}};
   }
 
+  // Throws Error if a download isn't what was uploaded.
   void Verify(const Task& task, const char* buffer) {
     const char* const expected = Contents(objects_[task.item]) + task.offset;
     if (std::memcmp(buffer, expected, task.size) != 0) {
@@ -145,8 +153,11 @@ class SoakSource : public Source {
     verified_bytes_ += task.size;
   }
 
+  // Returns the data of an object. That of its next version starts elsewhere in
+  // the pool, by a prime number of words, so that it takes long until one comes
+  // again.
   const char* Contents(const Object& object) const {
-    constexpr uint64_t kStride = 1000003 * sizeof(uint64_t);
+    constexpr uint64_t kStride = 1'000'003 * sizeof(uint64_t);
     return &pool_[object.version * kStride % pool_size_];
   }
 
@@ -177,33 +188,32 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
   Engine engine(
       target.s3,
       MakeEngineConfig(target, settings.threads, settings.requests_per_thread,
-                       settings.largest_object),
+                       settings.largest_object, /*registrations=*/1),
       target.rdma);
   engine.OpenConnections(target.parent.bucket);
   OwnedObjects owned(target.s3, target.parent, "soak");
   SoakSource source(&owned, settings, engine.slots());
   const std::vector<PortCounters> before = ReadCounters(*target.nics);
-  std::string error;
-  source.Start(settings.seconds);
-  try {
-    PrintRetries(engine.Run(source).retries);
-  } catch (const Error& e) {
-    error = e.what();
-  }
-  source.Report();
-  if (!target.nics->empty()) {
+  const auto report = [&] {
+    source.Report();
     const std::vector<PortChanges> changes =
         ChangesBetween(before, ReadCounters(*target.nics));
     std::fputs(CounterText(changes, "this run").c_str(), stdout);
-  }
-  if (error.empty() && source.verified() == 0) {
-    error = "no download was verified, so this run shows nothing";
-  }
-  if (!error.empty()) {
-    std::printf("  FAIL  %s\n", error.c_str());
-  }
-  const bool is_clean = owned.DeleteAll();
-  return error.empty() && is_clean;
+  };
+  return RunAndDelete(owned, [&] {
+    source.Start(settings.seconds);
+    try {
+      PrintRetries(engine.Run(source).retries);
+    } catch (...) {
+      report();  // What it did until then is worth knowing, too.
+      throw;
+    }
+    report();
+    if (source.verified() == 0) {
+      throw Error("no download was verified, so this run shows nothing");
+    }
+    return true;
+  });
 }
 
 }  // namespace verbs3

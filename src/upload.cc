@@ -40,7 +40,7 @@
 namespace verbs3 {
 namespace {
 
-// For cleaning up after a failed upload, all together.
+// How long the cleanup after a failed upload may take, for all files together.
 constexpr double kAbortSeconds = 60;
 
 // How many objects in doubt are named to the user.
@@ -65,28 +65,33 @@ class FileUpload {
         part_count_(part_count),
         parts_left_to_read_(part_count),
         parts_left_to_finish_(part_count) {}
+  FileUpload(const FileUpload&) = delete;
+  FileUpload& operator=(const FileUpload&) = delete;
 
   const std::string& key() const { return key_; }
   bool has_several_parts() const { return part_count_ > 1; }
   // Empty if there is only one part, or before Begin().
   const std::string& upload_id() const { return upload_id_; }
-  // Returns true if a multipart upload may have been completed or not.
+  // Returns true if nobody knows whether the multipart upload was completed.
   bool outcome_unknown() const { return outcome_unknown_; }
 
   // Opens the file and, if it has several parts, starts a multipart upload. The
-  // first slot that comes here does this for all.
+  // first slot that comes here does this for all. Throws Error.
   void Begin(S3Connection& control);
 
   // Reads the part of the task. Returns false if cancelled before the end.
+  // Throws Error.
   bool Read(const Task& task, char* buffer, const S3Connection& control) const;
   // Notes that a part was read. The last one makes sure that the file didn't
   // change in the meantime, because then the object could be a mix, and closes
-  // it.
+  // it. Throws Error.
   void EndRead();
 
   // Notes that the server stored a part. Returns true if it was the last one.
+  // Throws Error if the upload can't be completed with this ETag.
   bool EndPart(uint32_t part, const std::string& etag);
-  // Makes one object of all parts. Only for several, after the last one.
+  // Makes one object of all parts. Only for several, after the last one. Throws
+  // Error, or OutcomeUnknown.
   void Complete(S3Connection& control);
 
  private:
@@ -103,7 +108,7 @@ class FileUpload {
   std::mutex begin_mutex_;
   FileDescriptor descriptor_;
   std::string upload_id_;
-  // By part. Each slot writes only that of its own part.
+  // By the index of the part. Each slot writes only that of its own part.
   std::vector<std::string> etags_;
 
   std::atomic<uint32_t> parts_left_to_read_;
@@ -195,9 +200,11 @@ class UploadSource : public Source {
         to_(to),
         part_size_(part_size),
         uploads_(files->files().size()) {}
+  UploadSource(const UploadSource&) = delete;
+  UploadSource& operator=(const UploadSource&) = delete;
 
   bool Next(Task& task, char* buffer) override;
-  bool NeedsFill(const Task& /*task*/) override { return true; }
+  bool NeedsFill(const Task& /*task*/) const override { return true; }
   void Fill(Task& task, char* buffer, S3Connection& control) override;
   FinishAction Finish(Task& task, const S3Response& response,
                       char* buffer) override;
@@ -206,16 +213,21 @@ class UploadSource : public Source {
   size_t files_done() const override { return files_done_; }
   bool IsComplete() const override { return files_done_ == uploads_.size(); }
 
-  // Both are for after an error or Ctrl-C. They don't throw, so that this error
-  // stays the one that the user sees at the end.
+  // ---- After an error or Ctrl-C ----
   //
+  // These don't throw, so that this error stays the one that the user sees at
+  // the end.
+
   // Names the objects that may be stored or not.
   void ReportInDoubt() const noexcept;
   // Aborts every multipart upload that isn't complete.
   void AbortUnfinished(const S3Config& s3) const noexcept;
 
  private:
+  // Counts the file with this index as uploaded.
   void EndFile(size_t index);
+  // Aborts one multipart upload, and tells the user what became of it. Throws
+  // Error if there is not even a request.
   void Abort(const FileUpload& upload, S3Connection& connection) const;
 
   const FileSet* const files_;
@@ -227,11 +239,12 @@ class UploadSource : public Source {
   // What Next() hands out: the index of the file, and its part.
   size_t next_file_ = 0;
   uint32_t next_part_ = 0;
-  // Files of one part whose request had no clear result.
+  // The indexes of files with one part, whose request had no clear result.
   std::vector<size_t> files_in_doubt_;
 
-  // By file. Null before and after its upload. Next() makes one before it hands
-  // out a part, and then only the slots with its parts use it.
+  // By the index of the file. Null before and after its upload. Next() makes
+  // one before it hands out a part, and then only the slots with its parts use
+  // it.
   std::vector<std::unique_ptr<FileUpload>> uploads_;
   std::atomic<size_t> files_done_{0};
 };
@@ -299,9 +312,9 @@ void UploadSource::EndFile(size_t index) {
   ++files_done_;
 }
 
-// What became of a part of several doesn't matter, because no object has it
-// before Complete().
 void UploadSource::Abandoned(const Task& task) {
+  // If a file has several parts, it doesn't matter what became of one of them:
+  // no object has it before Complete().
   if (!uploads_[task.item]->has_several_parts()) {
     const std::lock_guard lock(mutex_);
     files_in_doubt_.push_back(task.item);
@@ -340,7 +353,7 @@ void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
         continue;
       }
       if (!connection) {
-        connection = std::make_unique<S3Connection>(&s3, 0);
+        connection = std::make_unique<S3Connection>(&s3, /*index=*/0);
         connection->CancelAt(Now() + kAbortSeconds);
       }
       Abort(*upload, *connection);
@@ -382,7 +395,9 @@ RunStats UploadFiles(const Options& options, const Session& session,
 
   UploadSource source(&files, to, workload.part_size);
   try {
-    const Progress progress{"Uploading", workload.bytes, sizes.size()};
+    const Progress progress = {.verb = "Uploading",
+                               .total_bytes = workload.bytes,
+                               .total_files = sizes.size()};
     return RunTransfer(options, session, engine, source, progress);
   } catch (...) {
     std::printf("\n");
@@ -392,9 +407,9 @@ RunStats UploadFiles(const Options& options, const Session& session,
   }
 }
 
-void VerifyUpload(const std::function<void()>& check) {
+void VerifyUpload(const std::function<void()>& ask) {
   try {
-    check();
+    ask();
   } catch (const Interrupted&) {
     throw Interrupted(". Everything was uploaded, but it is not verified.");
   } catch (const Error& e) {

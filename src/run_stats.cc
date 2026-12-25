@@ -6,7 +6,6 @@
 #include <cinttypes>
 #include <cstdio>
 #include <string>
-#include <utility>
 
 #include "util.h"
 
@@ -47,7 +46,10 @@ std::string SlotTimeText(const RunStats& stats) {
   const double busy =
       sum.queue + sum.files + sum.control + sum.data + sum.backoff;
   const double all = static_cast<double>(stats.slots) * stats.seconds;
-  const std::pair<double, const char*> parts[] = {
+  const struct {
+    double seconds;
+    const char* activity;
+  } parts[] = {
       {sum.data, "moved data"},
       {sum.files, "read or wrote files"},
       {sum.queue, "waited for an I/O thread"},

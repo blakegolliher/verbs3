@@ -9,12 +9,13 @@
 
 namespace verbs3 {
 
+// The functions that can fail.
 enum class FileCall {
   kNone,
   kOpenAt,
   kFcntl,
   kFstat,
-  kPosixFallocate,
+  kFallocate,
   kPread,
   kPwrite,
   kFtruncate,
@@ -22,16 +23,19 @@ enum class FileCall {
   kRename,
 };
 
-// The functions below must not be called while other threads use files.
+// FailFileCalls() and StopFileFailures() must not be called while other threads
+// use files.
 
 // Makes every call of this function fail with `error` from now on, after
 // `working_calls` more that don't. With EINTR only one call fails.
 void FailFileCalls(FileCall call, int error, int working_calls = 0);
+// Lets every call work again.
 void StopFileFailures();
 // Returns how many calls failed since FailFileCalls().
 int FailedFileCalls();
 
-// Makes the next call of this function run `action` before its work.
+// Makes the next call of this function run `action` before its work. An earlier
+// action that is still waiting for its call is forgotten.
 void BeforeFileCall(FileCall call, void (*action)());
 
 }  // namespace verbs3

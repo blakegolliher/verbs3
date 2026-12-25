@@ -61,7 +61,7 @@ CheckOptions:
   bugprone-unused-return-value.AllowCastToVoid: true
   # Symbols of <curl/curl.h> and <infiniband/verbs.h> come from headers that
   # these include. What POSIX adds to the C library is also in the C++ headers.
-  misc-include-cleaner.IgnoreHeaders: 'curl/.*;infiniband/.*;bits/.*;signal\.h;stdio\.h;stdlib\.h'
+  misc-include-cleaner.IgnoreHeaders: 'curl/.*;infiniband/.*;linux/limits\.h;bits/.*;signal\.h;stdio\.h;stdlib\.h'
   readability-function-size.LineThreshold: 40
   readability-identifier-length.IgnoredParameterNames: '^[en]$'
   readability-identifier-length.IgnoredVariableNames: '^[en]$'

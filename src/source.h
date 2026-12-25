@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 
+#include "cancel.h"
 #include "s3_connection.h"
 #include "s3_message.h"
 
@@ -31,7 +32,9 @@ struct Task {
   // Where the engine runs the task. Set before Source::Next(), which must not
   // change it.
   size_t slot = 0;
-  int attempts = 4;
+  // How often the request is sent at most, if it fails for a reason that may
+  // pass.
+  int max_attempts = kMaxAttempts;
   // Set by the engine: no attempt succeeded, but after one of them the server
   // may have done what the task asks for, completely or not.
   bool unclear = false;
@@ -65,11 +68,13 @@ class Source {
   virtual bool Next(Task& task, char* buffer) = 0;
 
   // Returns true if the task needs Fill() before its request.
-  virtual bool NeedsFill(const Task& /*task*/) { return false; }
+  virtual bool NeedsFill(const Task& /*task*/) const { return false; }
+  // Puts the payload of the task into the buffer, and completes the request if
+  // Next() couldn't. `control` is a connection for requests that this takes.
   virtual void Fill(Task& /*task*/, char* /*buffer*/,
                     S3Connection& /*control*/) {}
 
-  // Is told that an attempt of the request ended, whatever came of it: also if
+  // Handles the end of an attempt of the request, whatever came of it: also if
   // another one follows, or if the run ends in the meantime. So this sees every
   // answer of the server. A request that was still running when the run ended
   // has an empty response, which Classify() calls unclear. Comes before
@@ -77,22 +82,25 @@ class Source {
   virtual void AttemptEnded(const Task& /*task*/,
                             const S3Response& /*response*/) {}
 
-  // Is told that the request succeeded and its payload moved.
+  // Handles a request that succeeded and whose payload moved. Returns what the
+  // task still needs.
   virtual FinishAction Finish(Task& /*task*/, const S3Response& /*response*/,
                               char* /*buffer*/) {
     return FinishAction::kComplete;
   }
+  // Takes the payload out of the buffer, and does whatever else has to follow
+  // the request. `control` is the same as for Fill().
   virtual void Drain(Task& /*task*/, char* /*buffer*/,
                      S3Connection& /*control*/) {}
 
-  // Is told that the request failed for good. Returns false if that has to end
+  // Handles a request that failed for good. Returns false if that has to end
   // the run.
   virtual bool Tolerate(const Task& /*task*/, const S3Response& /*response*/,
                         const std::string& /*problem*/) {
     return false;
   }
 
-  // Is told that the run ends without knowing what became of this task: the
+  // Handles the end of a run that doesn't know what became of this task: the
   // server may have done what it asks for, completely or not. No other call for
   // this task follows.
   virtual void Abandoned(const Task& /*task*/) {}

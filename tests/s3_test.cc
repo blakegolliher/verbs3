@@ -18,6 +18,7 @@
 namespace verbs3 {
 namespace {
 
+// Returns a request for the only object of these tests.
 S3Request MakeRequest(const std::string& method, const Payload& payload) {
   S3Request request;
   request.method = method;
@@ -90,15 +91,16 @@ TEST(OneConnectionCarriesAllKindsOfRequests) {
 // only the caller can decide what happens next. Old versions of libcurl can't
 // be stopped. Then the second answer must not count.
 TEST(LostRequestIsNotRepeatedInSecret) {
+  // libcurl 7.80.0 can be stopped, see S3Connection.
   constexpr size_t kSent = LIBCURL_VERSION_NUM >= 0x075000 ? 1 : 2;
   for (const char* method : {"GET", "HEAD", "PUT", "POST", "DELETE"}) {
+    std::atomic<bool> has_closed = false;
     FakeStore store;
     const S3Config config = store.Config();
     S3Connection connection(&config, 0);
     // libcurl does it only on a connection that has worked before.
     EXPECT_EQ(connection.Run(MakeRequest("GET", NoPayload{})).status, 404);
 
-    std::atomic<bool> has_closed = false;
     store.set_faults([&](const StoreRequest& /*request*/) {
       Fault fault;
       fault.answer = has_closed.exchange(true);
@@ -109,7 +111,7 @@ TEST(LostRequestIsNotRepeatedInSecret) {
     EXPECT_EQ(lost.status, 0);
     EXPECT(!lost.HttpSucceeded());
     EXPECT(Classify(lost) == Answer::kUnclear);
-    EXPECT(lost.ErrorText().find("closed") != std::string::npos);
+    EXPECT_CONTAINS(lost.ErrorText(), "closed");
 
     // The next request is not affected.
     store.set_faults(nullptr);
@@ -118,6 +120,7 @@ TEST(LostRequestIsNotRepeatedInSecret) {
 }
 
 TEST(CompletionWithoutAnAnswerIsUnknown) {
+  std::atomic<bool> has_closed = false;
   FakeStore store;
   const S3Config config = store.Config();
   S3Connection connection(&config, 0);
@@ -126,7 +129,6 @@ TEST(CompletionWithoutAnAnswerIsUnknown) {
   part.query = {{"partNumber", "1"}, {"uploadId", id}};
   const std::string etag = connection.Run(part).Header("etag");
 
-  std::atomic<bool> has_closed = false;
   store.set_faults([&](const StoreRequest& /*request*/) {
     Fault fault;
     fault.answer = has_closed.exchange(true);
@@ -146,17 +148,13 @@ TEST(SentRequestIsUnclearAlsoIfItsAddressIsGone) {
   EXPECT(Classify(response) == Answer::kPermanentError);
   response.sent = true;
   EXPECT(Classify(response) == Answer::kUnclear);
-  EXPECT(!Retryable(response, true));
+  EXPECT(!Retryable(response, /*used_rdma=*/true));
 }
 
 // What never left can't have had an effect.
 TEST(RequestWithoutAConnectionIsNotUnclear) {
-  S3Config config;
-  {
-    const FakeStore store;
-    config = store.Config();
-  }
-  // Nobody listens on that port any more.
+  const ClosedPort nobody;
+  const S3Config config = nobody.Config();
   S3Connection connection(&config, 0);
   const S3Response response = connection.Run(MakeRequest("PUT", NoPayload{}));
   EXPECT_EQ(response.status, 0);

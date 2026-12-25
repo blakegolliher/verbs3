@@ -17,7 +17,8 @@
 
 namespace verbs3 {
 
-// Prints what it does and returns whether everything passed.
+// Runs the test through every NIC and prints what it finds. Returns true if
+// everything passed. Throws Error if it can't start.
 bool RunRevokedTest(const TestTarget& target);
 
 }  // namespace verbs3

@@ -11,6 +11,7 @@
 
 namespace verbs3 {
 
+// How much memory this process can still use.
 struct MemoryLimits {
   // The bytes that programs can still get.
   uint64_t available = 0;
@@ -19,9 +20,9 @@ struct MemoryLimits {
   uint64_t lockable = 0;
 };
 
-// Returns the limits of this process at this moment. Throws Error if the
-// system doesn't tell. Tests that must not depend on the machine have a version
-// of their own.
+// Returns the limits of this process at this moment. Throws Error if the system
+// doesn't tell. Tests that must not depend on the machine define this function
+// themselves.
 MemoryLimits CurrentMemoryLimits();
 
 // Returns the bytes that the field MemAvailable of `meminfo` states, or nothing

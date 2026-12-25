@@ -6,7 +6,6 @@
 #ifndef VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_
 #define VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_
 
-#include <cstddef>
 #include <mutex>
 #include <set>
 #include <string>
@@ -20,8 +19,8 @@ namespace verbs3 {
 class OwnedObjects {
  public:
   // Objects go to <parent><test>-<random number>/, which this prints. Throws
-  // Error if the bucket keeps old versions of its objects: deleting them would
-  // only hide them. The configuration must outlive this.
+  // Error if the bucket keeps old versions of its objects, because deleting
+  // them would only hide them. The configuration must outlive this.
   OwnedObjects(const S3Config* config, const S3Url& parent,
                const std::string& test);
 
@@ -30,20 +29,19 @@ class OwnedObjects {
   std::string Claim(const std::string& name);
 
   // Deletes the claimed keys and nothing else, and looks whether they are gone,
-  // also as old versions. Prints what is left, and returns true if nothing is.
-  // A write that never got an answer could still arrive later. No client can
-  // rule that out.
-  bool DeleteAll();
+  // also as old versions. Prints what is left after `seconds` at the latest.
+  // Returns true if nothing is. A write that never got an answer could still
+  // arrive later. No client can rule that out.
+  bool DeleteAll(double seconds);
 
   const std::string& bucket() const { return bucket_; }
   const std::string& prefix() const { return prefix_; }
-  size_t size() const;
 
  private:
   const S3Config& config_;
   const std::string bucket_;
   const std::string prefix_;
-  mutable std::mutex mutex_;
+  std::mutex mutex_;
   // Guarded by mutex_.
   std::set<std::string> keys_;
 };

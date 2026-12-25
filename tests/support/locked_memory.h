@@ -14,10 +14,7 @@ namespace verbs3 {
 // Does what `ulimit -l` does. Throws Error.
 void SetLockLimit(uint64_t bytes);
 
-// Gives up the privilege to lock more than the limit. Throws Error.
-void DropLockPrivilege();
-
-// Locks this memory, and returns whether the kernel allowed that.
+// Locks this memory. Returns true if the kernel allowed that.
 bool TryToLock(const void* memory, size_t size);
 
 }  // namespace verbs3

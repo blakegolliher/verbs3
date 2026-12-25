@@ -44,11 +44,12 @@ std::optional<int> ParseInt(std::string_view text, int min, int max);
 // Returns what is between the separators, without the spaces around it. That is
 // at least one part, which can be empty.
 std::vector<std::string> Split(const std::string& text, char separator);
-// Changes only the letters of ASCII.
+// Returns the text in lower case. Changes only the letters of ASCII.
 std::string ToLower(std::string text);
 // Returns the text without spaces and line ends around it.
 std::string Trim(const std::string& text);
-// Returns an empty string if all are empty.
+// Returns the first of these texts that isn't empty, or an empty string if all
+// are.
 std::string FirstNonEmpty(std::initializer_list<std::string> choices);
 
 // Returns the first line of a small file, or an empty string if it can't be
@@ -59,7 +60,14 @@ std::string ReadLine(const std::string& path);
 // for secrets.
 void FillRandom(void* data, size_t size);
 
+// The bytes of 1 MiB.
 inline constexpr uint64_t kMib = 1 << 20;
+
+// Returns another number for every number. Those of neighbors have nothing
+// visible in common. The factor is 2^64 divided by the golden ratio.
+constexpr uint64_t SpreadBits(uint64_t number) {
+  return number * 0x9E3779B97F4A7C15ULL;
+}
 
 // Returns the first multiple of `unit` that is at least `number`.
 constexpr uint64_t RoundUp(uint64_t number, uint64_t unit) {

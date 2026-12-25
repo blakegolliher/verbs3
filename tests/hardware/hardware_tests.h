@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "engine.h"
+#include "hardware/owned_objects.h"
 #include "nic.h"
 #include "rdma.h"
 #include "s3_config.h"
@@ -22,6 +23,7 @@
 
 namespace verbs3 {
 
+// Where a test runs. It doesn't own what the pointers lead to.
 struct TestTarget {
   const S3Config* s3 = nullptr;
   const std::vector<Nic>* nics = nullptr;
@@ -30,14 +32,22 @@ struct TestTarget {
   S3Url parent;
 };
 
-// Returns a configuration with buffers for exactly this many requests. Throws
-// Error if they don't fit into memory.
+// Returns a configuration with buffers for exactly this many requests. The test
+// registers each buffer `registrations` times with every NIC, which counts like
+// that many NICs. Throws Error if that doesn't fit into memory.
 EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
-                              int requests_per_thread, size_t request_size);
+                              int requests_per_thread, size_t request_size,
+                              size_t registrations);
+
+// Runs `test`, which returns true if it passed. Then deletes its objects, even
+// if it threw an exception, which this prints. Returns true if the test passed
+// and nothing is left.
+bool RunAndDelete(OwnedObjects& owned, const std::function<bool()>& test);
 
 // Reads a URL such as s3://bucket/prefix/. Throws Error if a test should not
 // write there.
 S3Url ParseTestPrefix(const std::string& url);
+
 // Reads a number of seconds. Throws Error unless it is finite and above 0.
 double ParseSeconds(const std::string& text);
 
@@ -45,8 +55,8 @@ double ParseSeconds(const std::string& text);
 // it.
 TestTarget TargetOf(const Session& session, const S3Url& parent);
 
-// Runs `test`, prints the verdict and returns the exit code, which is 130 after
-// Ctrl-C.
+// Runs `test`, which returns true if it passed, and prints the verdict. Returns
+// the exit code, which is kInterruptedExitCode after Ctrl-C.
 int HardwareTestMain(const char* name, const std::function<bool()>& test);
 
 }  // namespace verbs3

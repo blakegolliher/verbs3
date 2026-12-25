@@ -10,12 +10,12 @@
 
 #include "protocol.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
 
 constexpr uint64_t kKib = 1024;
-constexpr uint64_t kMib = 1024 * kKib;
 constexpr uint64_t kGib = 1024 * kMib;
 
 // ---- Sizes ----
@@ -132,9 +132,9 @@ TEST(DefaultsAreThoseOfTheHelp) {
   EXPECT_EQ(options.duration, 10);
   EXPECT_EQ(options.verbose, 0);
   const std::string help = Usage();
-  for (const char* part : {"default 8", "default 128M", "default 10",
+  for (const char* part : {"default 8, or fewer", "default 128M", "default 10",
                            "default us-east-1", "default 0xffeeddcc"}) {
-    EXPECT(help.find(part) != std::string::npos);
+    EXPECT_CONTAINS(help, part);
   }
 }
 

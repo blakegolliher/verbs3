@@ -3,7 +3,7 @@
 #include "support/file_failures.h"
 
 #include <fcntl.h>
-#include <unistd.h>
+#include <sys/types.h>
 
 #include <atomic>
 #include <cerrno>
@@ -23,28 +23,23 @@ std::atomic<int> failed_calls{0};
 std::atomic<FileCall> awaited_call{FileCall::kNone};
 void (*action_before)() = nullptr;
 
-// Returns the error for this call, or 0 if it has to work.
-int ErrorFor(FileCall call) {
+// Returns true if this call has to fail, and sets errno then.
+bool MustFail(FileCall call) {
   if (FileCall awaited = call;
       awaited_call.compare_exchange_strong(awaited, FileCall::kNone)) {
     action_before();
   }
   if (failing_call != call || working_calls_left-- > 0) {
-    return 0;
+    return false;
   }
   const int error = error_to_report == EINTR ? error_to_report.exchange(0)
                                              : error_to_report.load();
-  failed_calls += error == 0 ? 0 : 1;
-  return error;
-}
-
-// Returns whether this call has to fail, and sets errno then.
-bool MustFail(FileCall call) {
-  const int error = ErrorFor(call);
-  if (error != 0) {
-    errno = error;
+  if (error == 0) {
+    return false;
   }
-  return error != 0;
+  ++failed_calls;
+  errno = error;
+  return true;
 }
 
 }  // namespace
@@ -67,7 +62,6 @@ void BeforeFileCall(FileCall call, void (*action)()) {
 
 }  // namespace verbs3
 
-using verbs3::ErrorFor;
 using verbs3::FileCall;
 using verbs3::MustFail;
 
@@ -110,8 +104,10 @@ int __wrap_fstat(int file, struct stat* result) {
 }
 
 int __wrap_posix_fallocate(int file, off_t offset, off_t size) {
-  const int error = ErrorFor(FileCall::kPosixFallocate);
-  return error != 0 ? error : __real_posix_fallocate(file, offset, size);
+  // This returns the error, and doesn't set errno.
+  return MustFail(FileCall::kFallocate)
+             ? errno
+             : __real_posix_fallocate(file, offset, size);
 }
 
 ssize_t __wrap_pread(int file, void* buffer, size_t size, off_t offset) {

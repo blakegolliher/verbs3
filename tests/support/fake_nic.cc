@@ -20,16 +20,19 @@
 namespace verbs3 {
 namespace {
 
-// Counts down to a failure, and returns whether it is time for it. Negative
-// numbers mean that there is none.
+constexpr size_t kNicCount = 2;
+
+// Counts down to a failure. Returns true if it is time for it. Then the number
+// is -1, which means that there is no other failure. If several threads call
+// this at the same time, only one of them gets true.
 bool IsTimeToFail(std::atomic<int>& remaining) {
-  if (remaining < 0) {
-    return false;
+  int count = remaining;
+  while (count >= 0 && !remaining.compare_exchange_weak(count, count - 1)) {
   }
-  // This also is -1 after the failure.
-  return --remaining < 0;
+  return count == 0;
 }
 
+// Returns the IPv4 address of the NIC with this index.
 std::string AddressOfNic(size_t nic) {
   return "127.0.0." + std::to_string(nic + 1);
 }
@@ -40,20 +43,22 @@ class FakeNic::Registration : public RdmaBuffer {
  public:
   // The NIC must outlive this. Throws Error.
   Registration(FakeNic* nic, uint64_t address, uint64_t size);
-  ~Registration() override { End(); }
   Registration(const Registration&) = delete;
   Registration& operator=(const Registration&) = delete;
+  ~Registration() override { End(); }
 
   void Revoke() override;
   std::string Token(uint64_t offset, uint64_t size, size_t nic) override;
 
  private:
+  // Ends the access, if that didn't happen yet.
   void End();
 
   FakeNic& nic_;
   const uint64_t address_;
   const uint64_t size_;
   uint32_t key_ = 0;
+  // Guarded by the mutex of the NIC.
   bool is_alive_ = true;
 };
 
@@ -86,8 +91,15 @@ void FakeNic::Registration::Revoke() {
 
 std::string FakeNic::Registration::Token(uint64_t offset, uint64_t size,
                                          size_t nic) {
-  if (size == 0 || offset + size > size_) {
-    throw Error("no token for a range outside of the buffer");
+  if (size == 0 || size > size_ || offset > size_ - size || nic >= kNicCount) {
+    throw Error("no token for such a range or NIC");
+  }
+  {
+    // The key of a revoked buffer can belong to another one by now.
+    const std::lock_guard lock(nic_.mutex_);
+    if (!is_alive_) {
+      throw Error("no token for a revoked buffer");
+    }
   }
   TokenInfo token;
   token.address = address_ + offset;

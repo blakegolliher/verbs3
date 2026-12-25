@@ -69,19 +69,24 @@ std::optional<std::string> ResolveEntity(std::string_view name) {
   return Utf8(code);
 }
 
-// Reads a document from its front. What returns a bool or an optional returns
-// false or nothing if the document is broken, and it makes no sense to go on
-// then.
+// Reads a document from its start to its end. The private functions read what
+// comes next. If the document is broken there, those with a result return false
+// or nothing. After that, none of them may be called any more.
 class XmlParser {
  public:
   // The text of the document must outlive this.
   explicit XmlParser(std::string_view document) : rest_(document) {}
+  XmlParser(const XmlParser&) = delete;
+  XmlParser& operator=(const XmlParser&) = delete;
 
+  // Returns the root element, or nothing if the document is broken. Call this
+  // only once.
   std::optional<XmlElement> Parse();
 
  private:
-  // Skips the text if it is next. Returns whether it was.
+  // Skips the text if it is next. Returns true if it was.
   bool SkipIf(std::string_view text);
+  // Skips spaces and line ends, if there are any.
   void SkipSpace();
   // Skips a comment or a processing instruction, such as <?xml ...?>.
   bool SkipNonElement();
@@ -103,9 +108,11 @@ class XmlParser {
   std::optional<std::string_view> ReadUntil(std::string_view end);
   // Returns the name with its prefix, because the end tag must repeat it.
   std::optional<std::string_view> ReadName();
-  // `depth` is the number of elements around it.
+  // Returns the element with everything in it. `depth` is the number of
+  // elements around it.
   std::optional<XmlElement> ReadElement(int depth);
-  // Reads up to the "</" of the element's own end tag.
+  // Reads the text and the children of the element, up to and with the "</" of
+  // its end tag.
   bool ReadContent(int depth, XmlElement& element);
 
   std::string_view rest_;

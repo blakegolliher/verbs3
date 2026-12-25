@@ -12,23 +12,25 @@
 
 #include "protocol.h"
 #include "rdma.h"
+#include "util.h"
 
 namespace verbs3 {
 
-inline constexpr size_t kHugePage = 2 << 20;
+// The size of a huge page on x86_64, in bytes.
+inline constexpr size_t kHugePageSize = 2 * kMib;
 
 // Zeroed memory of its own, of huge pages if there are any. The size must be a
-// multiple of kHugePage.
+// multiple of kHugePageSize.
 class Mapping {
  public:
   // Throws Error.
   explicit Mapping(size_t size);
-  ~Mapping();
   Mapping(const Mapping&) = delete;
   Mapping& operator=(const Mapping&) = delete;
+  ~Mapping();
 
   char* data() const { return data_; }
-  // Returns whether it has huge pages of its own, and not only those that the
+  // Returns true if it has huge pages of its own, and not only those that the
   // system may give it later.
   bool HasHugePages() const { return has_huge_pages_; }
 
@@ -69,14 +71,16 @@ class TransferBuffer {
 
   char* data() const { return memory_.data(); }
   bool HasHugePages() const { return memory_.HasHugePages(); }
-  // Returns the token for the first `size` bytes, to be reached through this
-  // NIC. Only for a buffer that is registered.
-  std::string Token(size_t size, size_t nic) const {
-    return registration_->Token(/*offset=*/0, size, nic);
+  // Returns the token for the first `size` bytes, to be reached through the NIC
+  // with this index. Only for a buffer that is registered. Throws Error if so
+  // many aren't.
+  std::string Token(size_t size, size_t nic_index) const {
+    return registration_->Token(/*offset=*/0, size, nic_index);
   }
 
-  // Ends a buffer that a server may still use. Throws Error if a late access
-  // can't be ruled out. The buffer then stays as it is until the program ends.
+  // Ends a buffer that a server may still use. It must not be null. Throws
+  // Error if a late access can't be ruled out. The buffer then stays as it is
+  // until the program ends.
   static void Retire(std::unique_ptr<TransferBuffer> buffer);
 
  private:
@@ -87,6 +91,7 @@ class TransferBuffer {
   Mapping memory_;
   // Below the memory, so that it ends first.
   std::unique_ptr<RdmaBuffer> registration_;
+  // For the list of Abandon().
   TransferBuffer* next_abandoned_ = nullptr;
 };
 

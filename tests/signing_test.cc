@@ -38,7 +38,10 @@ TEST(SignatureIsThatOfTheDocumentation) {
   EXPECT_EQ(SignExample(signer, date), published);
   // It keeps a key for the day, and has to make another one for the next.
   EXPECT_EQ(SignExample(signer, date), published);
-  EXPECT(SignExample(signer, "20130525T000000Z") != published);
+  const std::string next_date = "20130525T000000Z";
+  Signer fresh_signer(&config);
+  EXPECT_EQ(SignExample(signer, next_date),
+            SignExample(fresh_signer, next_date));
   EXPECT_EQ(SignExample(signer, date), published);
 }
 

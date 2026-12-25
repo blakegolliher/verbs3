@@ -36,6 +36,7 @@ std::vector<Nic> NicsNamed(const std::string& list,
 std::vector<Path> PathsThrough(const std::vector<Nic>& nics,
                                const std::vector<Path>& servers);
 
+// The NICs that connections use, and their paths.
 struct Routes {
   std::vector<Nic> nics;
   // Path::nic is an index of `nics`.

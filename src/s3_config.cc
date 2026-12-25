@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -29,26 +30,28 @@ constexpr int kHttpPort = 80;
 constexpr int kHttpsPort = 443;
 constexpr int kLastPort = 65535;
 
+// Returns the port of a URL that names none.
 int DefaultPort(bool tls) { return tls ? kHttpsPort : kHttpPort; }
 
 // ---- Settings ---------------------------------------------------------------
 
+// The settings of a profile, by name.
 using Settings = std::map<std::string, std::string>;
 
-// Returns an empty string if there is no such setting.
+// Returns the setting, or an empty string if there is none with this name.
 std::string ValueOf(const Settings& settings, const std::string& name) {
   const auto found = settings.find(name);
   return found == settings.end() ? "" : found->second;
 }
 
-// Returns an empty string if there is no such variable.
+// Returns the environment variable, or an empty string if there is none.
 std::string Environment(const char* name) {
   const char* const value = std::getenv(name);
   return value == nullptr ? "" : Trim(value);
 }
 
-// Reads one section of a file in the format of the AWS CLI. Returns
-// an empty map if there is no such file or section.
+// Reads one section of a file in the format of the AWS CLI. Returns an empty
+// map if there is no such file or section.
 Settings ReadSection(const std::string& path, const std::string& name) {
   std::ifstream file(path);
   Settings settings;
@@ -83,6 +86,7 @@ Settings ReadSection(const std::string& path, const std::string& name) {
   return settings;
 }
 
+// Returns true if there is an access key and a secret key.
 bool HaveBothKeys(const Settings& keys) {
   return !ValueOf(keys, "aws_access_key_id").empty() &&
          !ValueOf(keys, "aws_secret_access_key").empty();
@@ -133,6 +137,7 @@ std::string FindCaFile() {
 
 // ---- Endpoints --------------------------------------------------------------
 
+// Returns true for a name or an IPv4 address, as far as the characters tell.
 bool IsHostName(std::string_view text) {
   const auto is_allowed = [](char character) {
     return std::isalnum(static_cast<unsigned char>(character)) != 0 ||
@@ -212,8 +217,8 @@ std::vector<Endpoint> FindEndpoints(const std::string& urls) {
   return endpoints;
 }
 
-// Returns the first address of each endpoint, then the second of each, and so
-// on.
+// Returns the paths to all addresses: the first address of each endpoint, then
+// the second of each, and so on.
 std::vector<Path> PathsTo(const std::vector<Endpoint>& endpoints) {
   size_t most_addresses = 0;
   for (const Endpoint& endpoint : endpoints) {

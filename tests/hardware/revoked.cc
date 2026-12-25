@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,8 +17,10 @@
 #include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
+#include "nic.h"
 #include "protocol.h"
 #include "rdma.h"
+#include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
 #include "util.h"
@@ -30,29 +33,35 @@ constexpr size_t kAlignment = 4096;
 constexpr char kUntouched = 0x5a;
 constexpr int kRounds = 5;
 
+// The test through one NIC.
 class RevokedTest {
  public:
-  // Both must outlive this.
-  RevokedTest(const TestTarget* target, OwnedObjects* owned)
+  // The first two must outlive this. The path with this index decides which NIC
+  // it is.
+  RevokedTest(const TestTarget* target, OwnedObjects* owned, size_t path_index)
       : config_(*target->s3),
         rdma_(*target->rdma),
         owned_(*owned),
-        nic_(config_.paths.front().nic) {}
+        path_index_(path_index) {}
 
-  // Returns whether everything passed.
+  // Returns true if everything passed. Throws Error, or Interrupted.
   bool Run();
 
  private:
+  // Releases what std::aligned_alloc() returned.
   struct Free {
     void operator()(char* memory) const { std::free(memory); }
   };
 
   // Returns memory that stays allocated until the end, so that no address is
-  // used twice.
+  // used twice. Throws Error.
   char* NewBuffer();
+  // Returns a token for the whole buffer.
   std::string TokenFor(RdmaBuffer& registration) const {
-    return registration.Token(/*offset=*/0, kSize, nic_);
+    return registration.Token(/*offset=*/0, kSize,
+                              config_.paths[path_index_].nic);
   }
+  // Registers the buffer, and ends that again. Returns the key that it had.
   uint32_t KeyOfNewRegistration(char* buffer);
   // Sends a request on a connection of its own, because a server may close one
   // after a transfer that failed. The next request on it would fail, too,
@@ -62,18 +71,21 @@ class RevokedTest {
 
   // Prints the result of a step, and counts it if it failed.
   void Check(bool passed, const char* step, const std::string& detail);
+  // Uploads the object that every download asks for.
   void Upload(const std::string& token);
+  // Prints whether the NIC gives the same key again.
   void PrintKeyReuse();
   // Lets the server use a token whose registration ended.
   void UseStaleToken(const std::string& stale, const char* old_buffer,
                      const char* new_buffer);
+  // Downloads the object, whose data is `expected`.
   void CheckNextDownload(const std::string& token, const char* buffer,
                          const char* expected);
 
   const S3Config& config_;
   Rdma& rdma_;
   OwnedObjects& owned_;
-  const size_t nic_;
+  const size_t path_index_;
   // The key of the object that every download asks for.
   std::string object_;
   std::vector<std::unique_ptr<char, Free>> memory_;
@@ -87,7 +99,7 @@ std::string Changes(const char* buffer) {
   return changed > 0 ? std::to_string(changed) + " bytes changed" : "";
 }
 
-// Returns whether the server used the token. Its RDMA operation failed then,
+// Returns true if the server used the token. Its RDMA operation failed then,
 // and it says so, or it claims success, see src/arrival.h. Any other answer
 // would be the same with a good token, so it proves nothing.
 bool TriedRdma(const S3Response& response) {
@@ -159,7 +171,7 @@ S3Response RevokedTest::Send(Transfer direction, const std::string& key,
   request.bucket = owned_.bucket();
   request.key = key;
   request.payload = RdmaTransfer{token, kSize};
-  return S3Connection(&config_, 0).Run(request);
+  return S3Connection(&config_, path_index_).Run(request);
 }
 
 void RevokedTest::Check(bool passed, const char* step,
@@ -213,23 +225,39 @@ void RevokedTest::CheckNextDownload(const std::string& token,
   const double start = Now();
   const S3Response response = Send(Transfer::kDownload, object_, token);
   const double seconds = Now() - start;
-  const std::string problem = RdmaProblem(response, Transfer::kDownload, kSize);
-  const bool is_same = std::memcmp(expected, buffer, kSize) == 0;
-  Check(problem.empty() && is_same, "the next download works",
-        problem + StrFormat(" (%.3f s)", seconds));
+  std::string problem = RdmaProblem(response, Transfer::kDownload, kSize);
+  if (problem.empty() && std::memcmp(expected, buffer, kSize) != 0) {
+    problem = "WRONG DATA";
+  }
+  Check(problem.empty(), "the next download works",
+        StrFormat("%s (%.3f s)", problem.c_str(), seconds));
+}
+
+// Returns the index of the first path through each NIC.
+std::vector<size_t> OnePathPerNic(const S3Config& config) {
+  std::vector<size_t> indexes;
+  std::set<size_t> nics;
+  for (size_t i = 0; i < config.paths.size(); ++i) {
+    if (nics.insert(config.paths[i].nic).second) {
+      indexes.push_back(i);
+    }
+  }
+  return indexes;
 }
 
 }  // namespace
 
 bool RunRevokedTest(const TestTarget& target) {
   OwnedObjects owned(target.s3, target.parent, "revoked");
-  bool has_passed = false;
-  try {
-    has_passed = RevokedTest(&target, &owned).Run();
-  } catch (const Error& e) {
-    std::printf("  FAIL  %s\n", e.what());
-  }
-  return owned.DeleteAll() && has_passed;
+  return RunAndDelete(owned, [&] {
+    bool has_passed = true;
+    for (const size_t path_index : OnePathPerNic(*target.s3)) {
+      const Nic& nic = target.nics->at(target.s3->paths[path_index].nic);
+      std::printf("NIC %s, %s\n", nic.ibdev.c_str(), nic.ipv4.c_str());
+      has_passed = RevokedTest(&target, &owned, path_index).Run() && has_passed;
+    }
+    return has_passed;
+  });
 }
 
 }  // namespace verbs3

@@ -15,15 +15,16 @@
 
 namespace verbs3 {
 
+// What a phase of the benchmark measured.
 struct PhaseResult {
   // Such as "RDMA PUT".
   std::string name;
   // The measured time.
   double seconds = 0;
   PhaseCounts counts;
-  // In the measured time, if it is known.
+  // The CPU use in the measured time, or nothing if the system didn't tell.
   std::optional<CpuUsage> cores;
-  // In all of the phase.
+  // How often requests were repeated in all of the phase.
   uint64_t retries = 0;
 };
 

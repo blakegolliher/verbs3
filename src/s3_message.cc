@@ -17,6 +17,7 @@
 namespace verbs3 {
 namespace {
 
+// Returns true for what could change how a terminal shows the rest.
 bool IsControlCharacter(char character) {
   const auto code = static_cast<unsigned char>(character);
   return code < 0x20 || code == 0x7f;
@@ -26,6 +27,10 @@ bool IsControlCharacter(char character) {
 
 bool UsesRdma(const S3Request& request) {
   return std::holds_alternative<RdmaTransfer>(request.payload);
+}
+
+std::string ServerError::Text() const {
+  return message.empty() ? code : code + ": " + message;
 }
 
 std::optional<ServerError> ParseServerError(const std::string& body) {
@@ -63,7 +68,7 @@ std::string S3Response::ErrorText() const {
     }
     // Only downloads in several parts ask for a certain version.
     if (status == 412) {
-      text += " (the object changed while it was being downloaded)";
+      text += std::string(" (") + kObjectChanged + ")";
     }
   }
   std::replace_if(text.begin(), text.end(), IsControlCharacter, ' ');
@@ -110,7 +115,7 @@ std::string RdmaProblem(const S3Response& response, Transfer transfer,
 
 std::string PayloadProblem(const S3Request& request,
                            const S3Response& response) {
-  if (const auto* rdma = std::get_if<RdmaTransfer>(&request.payload)) {
+  if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
     return RdmaProblem(
         response,
         request.method == "PUT" ? Transfer::kUpload : Transfer::kDownload,
@@ -119,7 +124,7 @@ std::string PayloadProblem(const S3Request& request,
   if (!response.HttpSucceeded()) {
     return response.ErrorText();
   }
-  const auto* http = std::get_if<HttpDownload>(&request.payload);
+  const auto* const http = std::get_if<HttpDownload>(&request.payload);
   if (http != nullptr && response.downloaded != http->size) {
     return StrFormat("got %zu bytes instead of %zu", response.downloaded,
                      http->size);

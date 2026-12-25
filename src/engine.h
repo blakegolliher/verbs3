@@ -29,8 +29,10 @@
 
 namespace verbs3 {
 
+// How an engine works, whatever the work is.
 struct EngineConfig {
   BufferPlan buffers;
+  // See Options::verbose.
   int verbose = 0;
   // Returns how many seconds to wait after so many failed attempts.
   double (*retry_delay)(int failures) = RetryDelay;
@@ -45,19 +47,19 @@ struct EngineConfig {
 class Engine {
  public:
   // Allocates all buffers of the plan. If there is an `rdma`, also registers
-  // them. Without one, the engine can only use TCP. Both pointers must outlive
-  // the engine. Throws Error.
+  // them. Without one, the engine can only use TCP. `*s3` and `*rdma` must
+  // outlive the engine. Throws Error.
   Engine(const S3Config* s3, const EngineConfig& config, Rdma* rdma);
+  Engine(const Engine&) = delete;
+  Engine& operator=(const Engine&) = delete;
   // A run leaves nothing behind that could still use a member, so the order of
   // the members is all that matters here.
   ~Engine() = default;
-  Engine(const Engine&) = delete;
-  Engine& operator=(const Engine&) = delete;
 
   // Opens the connections before the first run, so that a measurement doesn't
   // include that. It takes a request for the bucket on each of them. Not being
   // allowed to make it is no error, because runs need permissions only for
-  // objects.
+  // objects. Throws Error, or Interrupted after Ctrl-C.
   void OpenConnections(const std::string& bucket);
 
   // Runs until the source has no more work. With a `progress`, shows it
@@ -66,9 +68,11 @@ class Engine {
   RunStats Run(Source& source,
                const std::optional<Progress>& progress = std::nullopt);
   // Does the same for work that has to be done even after Ctrl-C, but with an
-  // end: gives up after so many seconds.
+  // end: throws Error if it takes more than so many seconds.
   void CleanUp(Source& source, double seconds);
 
+  // Fills all of the buffers, for uploads that take their data from there.
+  // Throws Error.
   void FillBuffersWithRandomData();
   // Chooses the transport of the next runs. At first it is RDMA if the buffers
   // are registered. They stay registered in any case. Throws Error if RDMA is
@@ -77,7 +81,7 @@ class Engine {
 
   const BufferPlan& buffers() const { return config_.buffers; }
   size_t slots() const { return config_.buffers.slots(); }
-  // Returns true if all buffers have them.
+  // Returns true if all buffers consist of huge pages.
   bool HasHugePages() const;
 
  private:
@@ -97,13 +101,15 @@ class Engine {
   // Does the same, but waits for all of them. Throws the first failure.
   void ForEachWorker(const std::function<void(Worker&)>& function);
 
-  // Runs until the source has no more work or a limit is reached.
+  // Runs until the source has no more work or a limit is reached. Throws the
+  // first error, or Interrupted.
   RunStats Execute(Source& source, const std::optional<Progress>& progress,
                    const Limits& limits);
   // Returns what the workers and the run have counted.
   RunStats CollectStats(double seconds) const;
   // Stops the run if it reached a limit.
   void CheckLimits(const Limits& limits);
+  // Returns the size of all tasks that are complete by now.
   uint64_t BytesDone() const;
 
   const S3Config* const s3_;

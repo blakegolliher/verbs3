@@ -5,6 +5,7 @@
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -21,42 +22,39 @@
 #include "protocol.h"
 #include "s3_connection.h"
 #include "s3_message.h"
+#include "s3_url.h"
 #include "util.h"
 #include "xml.h"
 
 namespace verbs3 {
 namespace {
 
-// How often a control request is sent at most.
-constexpr int kMaxAttempts = 4;
-
 // Much more than a page with 1,000 keys can take.
-constexpr size_t kMaxListingPage = 64 << 20;
+constexpr size_t kMaxListingPageBytes = 64 * kMib;
 
 // A control request after its last attempt.
 struct Operation {
   Answer answer = Answer::kUnclear;
-  // For the user. Empty after a success.
+  // What went wrong, for the user. Empty after a success.
   std::string error;
-  // Of the last attempt.
+  // The response to the last attempt.
   S3Response response;
   // The root of the answer, if one was expected.
   XmlElement document;
-  // 0 if it was cancelled before the first one.
+  // How often the request was sent: 0 if it was cancelled before the first
+  // time.
   int attempts = 0;
   // True if an attempt, not only the last one, got no answer that makes sense.
   bool unclear = false;
 };
 
-std::string Where(const std::string& bucket, const std::string& key) {
-  return "s3://" + bucket + "/" + key;
-}
-
+// Returns true if the server may accept the same request later.
 bool IsTransient(const std::string& error_code) {
   return error_code == "InternalError" || error_code == "RequestTimeout" ||
          error_code == "ServiceUnavailable" || error_code == "SlowDown";
 }
 
+// Returns a request for an object, or with an empty key, for the bucket.
 S3Request MakeRequest(const char* method, const std::string& bucket,
                       const std::string& key) {
   S3Request request;
@@ -66,8 +64,8 @@ S3Request MakeRequest(const char* method, const std::string& bucket,
   return request;
 }
 
-// Sets the answer, the error and the document. This is the only place that
-// decides whether a control request succeeded.
+// Fills in what the response means: the answer, the error and the document.
+// This is the only place that decides whether a control request succeeded.
 void Judge(Operation& operation, const std::string& expected_root) {
   const S3Response& response = operation.response;
   operation.answer = Classify(response);
@@ -93,7 +91,8 @@ void Judge(Operation& operation, const std::string& expected_root) {
 }
 
 // Sends the request until the answer is clear, but not too often. If the answer
-// to a success is a document, its root element must be `expected_root`.
+// to a success is a document, its root element must be `expected_root`. Throws
+// Error if there is not even a request.
 Operation Perform(S3Connection& connection, const S3Request& request,
                   const std::string& expected_root = "") {
   Operation operation;
@@ -112,7 +111,7 @@ Operation Perform(S3Connection& connection, const S3Request& request,
     }
     if (connection.verbose()) {
       std::fprintf(stderr, "retrying %s %s: %s\n", request.method.c_str(),
-                   Where(request.bucket, request.key).c_str(),
+                   FormatS3Url(request.bucket, request.key).c_str(),
                    operation.error.c_str());
     }
     connection.Pause(RetryDelay(operation.attempts));
@@ -120,8 +119,8 @@ Operation Perform(S3Connection& connection, const S3Request& request,
   return operation;
 }
 
-// Is for operations that change nothing, so that it doesn't matter how far they
-// got.
+// Throws Interrupted if the operation failed because it was cancelled. Only for
+// operations that change nothing, so that it doesn't matter how far they got.
 void ThrowIfCancelled(const S3Connection& connection,
                       const Operation& operation) {
   if (operation.answer != Answer::kSuccess && connection.Cancelled()) {
@@ -129,15 +128,16 @@ void ThrowIfCancelled(const S3Connection& connection,
   }
 }
 
-// S3 answers with the name of the bucket behind an access point, never with the
-// alias that was asked for. No bucket can have such a name:
+// Returns true if this is the alias of an access point. S3 answers with the
+// name of the bucket behind it, never with the alias that was asked for. No
+// bucket can have such a name:
 // https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html
 bool IsAccessPoint(const std::string& bucket) {
   constexpr std::string_view kReservedEndings[] = {
       "-s3alias", "--op-s3", "--ol-s3", "--xa-s3", ".mrap"};
   return std::any_of(
       std::begin(kReservedEndings), std::end(kReservedEndings),
-      [&](std::string_view ending) { return bucket.ends_with(ending); });
+      [&bucket](std::string_view ending) { return bucket.ends_with(ending); });
 }
 
 // Returns what else than `expected` the elements with this name contain, or
@@ -191,7 +191,7 @@ std::string CompletionDoubt(const Operation& operation,
     if (!gone_after_retry &&
         (!operation.unclear || ProvesIncomplete(operation))) {
       throw Error("cannot complete the multipart upload of " +
-                  Where(bucket, key) + ": " + operation.error);
+                  FormatS3Url(bucket, key) + ": " + operation.error);
     }
     return operation.error;
   }
@@ -206,12 +206,13 @@ std::string CompletionDoubt(const Operation& operation,
   return other ? "the server's answer is about '" + *other + "' instead" : "";
 }
 
-// Asks for one page of a listing. Throws Error without saying what for.
+// Asks for one page of a listing. Throws Error that doesn't say what the
+// listing was for, or Interrupted.
 ListingPage GetListingPage(S3Connection& connection, const std::string& bucket,
                            const std::string& prefix,
                            const std::string& continuation_token) {
   S3Request request = MakeRequest("GET", bucket, "");
-  request.max_body = kMaxListingPage;
+  request.max_body = kMaxListingPageBytes;
   request.query = {
       {"list-type", "2"}, {"prefix", prefix}, {"encoding-type", "url"}};
   if (!continuation_token.empty()) {
@@ -285,12 +286,12 @@ std::optional<ObjectInfo> HeadObject(S3Connection& connection,
   }
   ThrowIfCancelled(connection, operation);
   if (operation.answer != Answer::kSuccess) {
-    throw Error("HEAD " + Where(bucket, key) + ": " + operation.error);
+    throw Error("HEAD " + FormatS3Url(bucket, key) + ": " + operation.error);
   }
   const std::string length = operation.response.Header("content-length");
   const std::optional<uint64_t> size = ParseByteCount(length);
   if (!size) {
-    throw Error("HEAD " + Where(bucket, key) +
+    throw Error("HEAD " + FormatS3Url(bucket, key) +
                 ": the server didn't say how long the object is, its "
                 "Content-Length is " +
                 (length.empty() ? "missing" : "'" + length + "'"));
@@ -301,8 +302,9 @@ std::optional<ObjectInfo> HeadObject(S3Connection& connection,
 void ListObjects(S3Connection& connection, const std::string& bucket,
                  const std::string& prefix,
                  const std::function<void(const ListedObject&)>& visit) {
-  const std::string failure = "cannot list " + Where(bucket, prefix) + ": ";
-  // Of all pages, so that a list that never ends is noticed.
+  const std::string failure =
+      "cannot list " + FormatS3Url(bucket, prefix) + ": ";
+  // The tokens of all pages so far, so that a list that never ends is noticed.
   std::set<std::string> tokens;
   std::string token;
   do {
@@ -314,7 +316,7 @@ void ListObjects(S3Connection& connection, const std::string& bucket,
     } catch (const Error& e) {
       throw Error(failure + e.what());
     }
-    token = page.next;
+    token = page.next_token;
     if (!token.empty() && !tokens.insert(token).second) {
       throw Error(failure + "the server wants to send the same page again");
     }
@@ -374,17 +376,16 @@ std::string CreateUpload(S3Connection& connection, const std::string& bucket,
     // Nobody ever learned its ID, so it can't be aborted.
     std::fprintf(
         stderr,
-        "verbs3: a request to start a multipart upload of %s got no "
-        "answer. An empty unfinished upload may be left in the bucket.\n",
-        Where(bucket, key).c_str());
+        "verbs3: a request to start a multipart upload of %s got no answer. An "
+        "empty unfinished upload may be left in the bucket.\n",
+        FormatS3Url(bucket, key).c_str());
   }
   const std::string id = operation.document.Value("UploadId");
   if (operation.answer != Answer::kSuccess || id.empty()) {
-    throw Error("cannot start a multipart upload of " + Where(bucket, key) +
-                ": " +
-                (operation.error.empty() ? "the server's answer has no upload "
-                                           "ID"
-                                         : operation.error));
+    throw Error("cannot start a multipart upload of " +
+                FormatS3Url(bucket, key) + ": " +
+                FirstNonEmpty(
+                    {operation.error, "the server's answer has no upload ID"}));
   }
   return id;
 }
@@ -401,7 +402,8 @@ void CompleteUpload(S3Connection& connection, const std::string& bucket,
   const std::string doubt = CompletionDoubt(operation, bucket, key);
   if (!doubt.empty()) {
     throw OutcomeUnknown("it is unknown whether the multipart upload of " +
-                         Where(bucket, key) + " was completed: " + doubt +
+                         FormatS3Url(bucket, key) +
+                         " was completed: " + doubt +
                          ". Check the object before you use it or upload it "
                          "again. The upload ID is " +
                          id);

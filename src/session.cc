@@ -43,18 +43,20 @@ void BindToNode(int node) {
       CPU_SET(static_cast<size_t>(cpu), &cpus);
     }
   }
-  sched_setaffinity(0, sizeof(cpus), &cpus);
+  sched_setaffinity(/*pid=*/0, sizeof(cpus), &cpus);
 }
 
-// Returns nothing if the NICs are on several nodes, or if that isn't known.
+// Returns the NUMA node of the NICs, or nothing if they are on several nodes,
+// or if that isn't known. There must be at least one NIC.
 std::optional<int> CommonNode(const std::vector<Nic>& nics) {
   const std::optional<int> node = nics.front().numa_node;
   const bool is_common =
       std::all_of(nics.begin(), nics.end(),
-                  [&](const Nic& nic) { return nic.numa_node == node; });
+                  [&node](const Nic& nic) { return nic.numa_node == node; });
   return is_common ? node : std::nullopt;
 }
 
+// Returns the number for the user.
 std::string TextOf(const std::optional<int>& number) {
   return number ? std::to_string(*number) : "unknown";
 }
@@ -100,7 +102,7 @@ void Session::ChooseNics(const Options& options) {
     s3_.paths = PathsThrough(nics_, s3_.paths);
   }
   for (Nic& nic : nics_) {
-    ReadDetails(nic, options.sysfs);
+    nic = WithDetails(nic, options.sysfs);
   }
 }
 

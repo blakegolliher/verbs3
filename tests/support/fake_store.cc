@@ -82,6 +82,8 @@ void ParseTarget(const std::string& target, StoreRequest& request) {
   const size_t mark = target.find('?');
   const std::string path = target.substr(0, mark);
   const size_t slash = path.find('/', 1);
+  request.bucket =
+      path.substr(1, slash == std::string::npos ? slash : slash - 1);
   if (slash != std::string::npos) {
     request.key = Decode(path.substr(slash + 1));
   }
@@ -133,6 +135,7 @@ std::optional<StoreRequest> ReadRequest(int connection, std::string& buffer) {
   return request;
 }
 
+// Returns the reply in the form in which HTTP sends it.
 std::string Serialize(const StoreReply& reply, bool with_body) {
   std::string text = "HTTP/1.1 " + std::to_string(reply.status) + " Fake\r\n";
   for (const auto& [name, value] : reply.headers) {
@@ -144,11 +147,15 @@ std::string Serialize(const StoreReply& reply, bool with_body) {
   return with_body ? text + reply.body : text;
 }
 
+// Returns a reply with an error code of S3.
 StoreReply ErrorReply(int status, const std::string& code) {
   StoreReply reply = EmptyReply(status);
   reply.body = "<Error><Code>" + code + "</Code></Error>";
   return reply;
 }
+
+// Returns the reply to a method that S3 doesn't have for such a target.
+StoreReply WrongMethod() { return ErrorReply(405, "MethodNotAllowed"); }
 
 // Reduces the reply for a whole object to the range that was asked for.
 StoreReply ReplyWithRange(const StoreReply& whole, const std::string& range) {
@@ -170,6 +177,39 @@ StoreReply ReplyWithRange(const StoreReply& whole, const std::string& range) {
       StrFormat("bytes %" PRIu64 "-%" PRIu64 "/%zu", *first,
                 *first + reply.body.size() - 1, whole.body.size());
   return reply;
+}
+
+// Gives the socket a free port on the loopback interface. Returns the port.
+// Throws Error.
+int BindToFreePort(const FileDescriptor& socket) {
+  sockaddr_in address = {};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t size = sizeof(address);
+  auto* const generic = reinterpret_cast<sockaddr*>(&address);
+  if (bind(socket.get(), generic, size) != 0 ||
+      getsockname(socket.get(), generic, &size) != 0) {
+    throw Error("can't get a loopback port");
+  }
+  return ntohs(address.sin_port);
+}
+
+// Returns a configuration for this port. `path_count` connections in a row use
+// different paths.
+S3Config ConfigFor(int port, size_t path_count) {
+  Endpoint endpoint;
+  endpoint.host = kHost;
+  endpoint.port = port;
+  endpoint.ips = {kHost};
+  Path path;
+  path.ip = kHost;
+  S3Config config;
+  config.endpoints = {endpoint};
+  config.paths.assign(path_count, path);
+  config.region = "us-east-1";
+  config.access_key = "fake";
+  config.secret_key = "fake";
+  return config;
 }
 
 }  // namespace
@@ -194,19 +234,12 @@ std::string StoreRequest::Header(const std::string& name) const {
 FakeStore::FakeStore(FakeNic* nic, void (*on_thread_start)())
     : nic_(nic),
       on_thread_start_(on_thread_start),
-      listener_(socket(AF_INET, SOCK_STREAM, 0)) {
+      listener_(socket(AF_INET, SOCK_STREAM, 0)),
+      port_(BindToFreePort(listener_)) {
   constexpr int kBacklog = 512;
-  sockaddr_in address = {};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t size = sizeof(address);
-  auto* const generic = reinterpret_cast<sockaddr*>(&address);
-  if (bind(listener_.get(), generic, size) != 0 ||
-      listen(listener_.get(), kBacklog) != 0 ||
-      getsockname(listener_.get(), generic, &size) != 0) {
-    throw Error("the fake store can't listen on a loopback port");
+  if (listen(listener_.get(), kBacklog) != 0) {
+    throw Error("the fake store can't listen on its port");
   }
-  port_ = ntohs(address.sin_port);
   acceptor_ = std::thread([this] {
     if (on_thread_start_ != nullptr) {
       on_thread_start_();
@@ -308,19 +341,7 @@ bool FakeStore::ServeRequest(int connection, StoreRequest& request,
 // ---- For tests --------------------------------------------------------------
 
 S3Config FakeStore::Config(size_t path_count) const {
-  Endpoint endpoint;
-  endpoint.host = kHost;
-  endpoint.port = port_;
-  endpoint.ips = {kHost};
-  Path path;
-  path.ip = kHost;
-  S3Config config;
-  config.endpoints = {endpoint};
-  config.paths.assign(path_count, path);
-  config.region = "us-east-1";
-  config.access_key = "fake";
-  config.secret_key = "fake";
-  return config;
+  return ConfigFor(port_, path_count);
 }
 
 void FakeStore::set_faults(FaultPlan plan) {
@@ -379,7 +400,9 @@ StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
 
   const std::lock_guard lock(mutex_);
   StoreReply reply;
-  if (request.Has("uploads") || request.Has("uploadId")) {
+  if (request.bucket != "bucket") {
+    reply = ErrorReply(404, "NoSuchBucket");
+  } else if (request.Has("uploads") || request.Has("uploadId")) {
     reply = HandleUpload(request);
   } else if (request.key.empty()) {
     reply = HandleBucket(request);
@@ -394,6 +417,12 @@ StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
 
 StoreReply FakeStore::HandleBucket(const StoreRequest& request) {
   StoreReply reply;
+  if (request.method == "HEAD" && request.query.empty()) {
+    return reply;
+  }
+  if (request.method != "GET") {
+    return WrongMethod();
+  }
   if (request.Has("versioning")) {
     reply.body = "<VersioningConfiguration>";
     if (!versioning_.empty()) {
@@ -415,6 +444,9 @@ StoreReply FakeStore::HandleBucket(const StoreRequest& request) {
       }
     }
     reply.body += "</ListBucketResult>";
+  } else {
+    // S3 would list the objects in an older format.
+    return ErrorReply(501, "NotImplemented");
   }
   return reply;
 }
@@ -422,6 +454,9 @@ StoreReply FakeStore::HandleBucket(const StoreRequest& request) {
 StoreReply FakeStore::HandleUpload(StoreRequest& request) {
   StoreReply reply;
   if (request.Has("uploads")) {
+    if (request.method != "POST") {
+      return WrongMethod();
+    }
     const std::string id = "upload-" + std::to_string(next_upload_++);
     uploads_[id].key = request.key;
     reply.body =
@@ -430,11 +465,12 @@ StoreReply FakeStore::HandleUpload(StoreRequest& request) {
     return reply;
   }
   const std::string id = request.query.at("uploadId");
-  if (!uploads_.contains(id)) {
+  const auto upload = uploads_.find(id);
+  if (upload == uploads_.end() || upload->second.key != request.key) {
     return ErrorReply(404, "NoSuchUpload");
   }
   if (request.method == "POST") {
-    return Complete(id);
+    return CompleteUpload(id, request.body);
   }
   if (request.method == "DELETE") {
     uploads_.erase(id);
@@ -442,7 +478,11 @@ StoreReply FakeStore::HandleUpload(StoreRequest& request) {
   } else if (request.method == "PUT") {
     const int part = std::stoi(request.query.at("partNumber"));
     reply.headers["ETag"] = FakeEtag(request.body);
-    uploads_[id].parts[part] = std::move(request.body);
+    upload->second.parts[part] = std::move(request.body);
+  } else if (request.method == "GET") {  // This is ListParts.
+    reply.body = "<ListPartsResult/>";
+  } else {
+    return WrongMethod();
   }
   return reply;
 }
@@ -465,6 +505,9 @@ StoreReply FakeStore::HandleObject(StoreRequest& request, const Fault& fault) {
       reply.headers["x-amz-delete-marker"] = "true";
     }
     return reply;
+  }
+  if (request.method != "GET" && request.method != "HEAD") {
+    return WrongMethod();
   }
   return Get(request, fault);
 }
@@ -504,19 +547,47 @@ StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
   return reply;
 }
 
-StoreReply FakeStore::Complete(const std::string& upload_id) {
-  const Upload& upload = uploads_.at(upload_id);
+// Makes an object of the parts that the document lists. It must list all of
+// them in order, because that is what verbs3 has to do. S3 would allow to leave
+// some out.
+StoreReply FakeStore::CompleteUpload(const std::string& id,
+                                     const std::string& document) {
+  const std::optional<XmlElement> list = ParseXml(document);
+  if (!list || list->name != "CompleteMultipartUpload") {
+    return ErrorReply(400, "MalformedXML");
+  }
+  const Upload& upload = uploads_.at(id);
   std::string data;
+  size_t listed = 0;
   for (const auto& [number, part] : upload.parts) {
+    if (listed == list->children.size() ||
+        list->children[listed].Value("PartNumber") != std::to_string(number) ||
+        list->children[listed].Value("ETag") != FakeEtag(part)) {
+      return ErrorReply(400, "InvalidPart");
+    }
     data += part;
+    ++listed;
+  }
+  if (listed != list->children.size() || listed == 0) {
+    return ErrorReply(400, "InvalidPart");
   }
   objects_[upload.key] = data;
   StoreReply reply;
   reply.body = "<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>" +
                XmlEscape(upload.key) + "</Key><ETag>" + FakeEtag(data) +
                "</ETag></CompleteMultipartUploadResult>";
-  uploads_.erase(upload_id);
+  uploads_.erase(id);
   return reply;
+}
+
+// ---- Nobody is there --------------------------------------------------------
+
+ClosedPort::ClosedPort()
+    : socket_(socket(AF_INET, SOCK_STREAM, 0)),
+      port_(BindToFreePort(socket_)) {}
+
+S3Config ClosedPort::Config() const {
+  return ConfigFor(port_, /*path_count=*/1);
 }
 
 }  // namespace verbs3

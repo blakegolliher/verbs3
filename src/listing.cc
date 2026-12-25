@@ -4,6 +4,7 @@
 
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <optional>
@@ -16,7 +17,8 @@
 namespace verbs3 {
 namespace {
 
-// Decodes a key from the form that "encoding-type=url" asks for.
+// Returns a key as it is, from the form that "encoding-type=url" asks for.
+// Throws Error.
 std::string UrlDecode(const std::string& text) {
   std::string decoded;
   for (size_t i = 0; i < text.size(); ++i) {
@@ -95,6 +97,7 @@ std::string RawValue(const XmlElement& element, std::string_view child_name) {
   return child != nullptr ? child->text : "";
 }
 
+// Reads a <Contents> element. Throws Error.
 ListedObject ParseListedObject(const XmlElement& item, bool is_encoded) {
   const std::string name = RawValue(item, "Key");  // A key can end in spaces.
   if (name.empty()) {
@@ -134,8 +137,8 @@ ListingPage ParseListingPage(const XmlElement& root) {
     throw Error("the server doesn't say whether there are more objects");
   }
   if (has_more == "true") {
-    page.next = root.Value("NextContinuationToken");
-    if (page.next.empty()) {
+    page.next_token = root.Value("NextContinuationToken");
+    if (page.next_token.empty()) {
       throw Error(
           "there are more objects, but the server doesn't say how to get them");
     }

@@ -13,6 +13,7 @@
 
 namespace verbs3 {
 
+// How long a run takes, and how much it does at the same time.
 struct SoakSettings {
   double seconds = 0;
   int threads = 8;
@@ -20,7 +21,8 @@ struct SoakSettings {
   size_t largest_object = size_t{16} << 20;
 };
 
-// Prints what it does and returns whether everything passed.
+// Runs the test and prints what it does. Returns true if everything passed.
+// Throws Error if it can't start.
 bool RunSoakTest(const TestTarget& target, const SoakSettings& settings);
 
 }  // namespace verbs3

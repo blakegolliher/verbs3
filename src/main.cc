@@ -13,12 +13,12 @@
 namespace verbs3 {
 namespace {
 
-// The exit status, also of what the commands return.
+// The exit codes of failures, except kInterruptedExitCode. The commands return
+// them, too.
 constexpr int kFailure = 1;
 constexpr int kUsageError = 2;
-// What shells report for a program that Ctrl-C ended.
-constexpr int kInterruptedStatus = 130;
 
+// Runs the command. Returns the exit code of the program.
 int Run(const Options& options) {
   switch (options.command) {
     case Command::kCheck:
@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     std::fflush(stdout);
     std::fprintf(stderr, "verbs3: %s\n", e.what());
-    return verbs3::interrupted ? verbs3::kInterruptedStatus : verbs3::kFailure;
+    return verbs3::interrupted ? verbs3::kInterruptedExitCode
+                               : verbs3::kFailure;
   }
 }

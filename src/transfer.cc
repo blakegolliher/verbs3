@@ -3,6 +3,7 @@
 #include "transfer.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -56,7 +57,7 @@ EngineConfig EngineConfigFor(const Options& options, const Session& session,
 }
 
 std::unique_ptr<S3Connection> OpenControlConnection(const Session& session) {
-  auto connection = std::make_unique<S3Connection>(&session.s3(), 0);
+  auto connection = std::make_unique<S3Connection>(&session.s3(), /*index=*/0);
   connection->CancelOn(&interrupted);
   return connection;
 }

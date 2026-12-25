@@ -12,6 +12,7 @@
 
 namespace verbs3 {
 
+// How often requests failed for a reason that passed.
 struct RetryStats {
   // Requests that had to be sent more than once.
   uint64_t requests = 0;
@@ -21,11 +22,11 @@ struct RetryStats {
   std::vector<std::string> reasons;
 };
 
-// Prints them, or nothing if there were none.
+// Prints how many retries there were and why, or nothing if there were none.
 void PrintRetries(const RetryStats& stats);
 
-// What the request slots did, in seconds, added up over all of them. What is
-// missing to the number of slots times the time of the run had nothing to do.
+// What the request slots did, in seconds, added up over all of them. For the
+// rest of the time, the slots had nothing to do.
 struct SlotSeconds {
   // Waited for an I/O thread.
   double queue = 0;
@@ -43,6 +44,7 @@ struct SlotSeconds {
   SlotSeconds& operator+=(const SlotSeconds& other);
 };
 
+// What one run of an engine did.
 struct RunStats {
   uint64_t bytes = 0;
   double seconds = 0;

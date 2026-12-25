@@ -26,27 +26,31 @@ namespace verbs3 {
 // decide.
 //
 // Example:
-//   S3Connection connection(&config, 0);
+//   S3Connection connection(&config, /*index=*/0);
 //   const S3Response response = connection.Run(request);
 class S3Connection {
  public:
   // Takes the path `index` modulo the number of paths. `config` must outlive
   // this. Throws Error.
   S3Connection(const S3Config* config, size_t index);
-  ~S3Connection() = default;
   S3Connection(const S3Connection&) = delete;
   S3Connection& operator=(const S3Connection&) = delete;
+  ~S3Connection() = default;
 
-  // An error of the server or the network is a part of the response. Throws
-  // Error if there is not even a request.
+  // Sends the request and waits for the response. An error of the server or the
+  // network is a part of the response. Throws Error if there is not even a
+  // request.
   S3Response Run(const S3Request& request) {
     return Finish(curl_easy_perform(Start(request)));
   }
 
-  // Do the same in two steps, for curl_multi. The request must stay valid in
-  // between. Start() also throws Error if the payload doesn't suit the method.
+  // These two do the same in two steps, for curl_multi. The request must stay
+  // valid in between. Start() returns handle(), ready to be run. It throws
+  // Error if the payload doesn't suit the method. Finish() takes the result of
+  // that.
   CURL* Start(const S3Request& request);
   S3Response Finish(CURLcode result);
+  // Returns the only handle of this connection, which still owns it.
   CURL* handle() const { return easy_.get(); }
   // Returns true, between Start() and Finish(), if the server can have the
   // request.
@@ -57,11 +61,12 @@ class S3Connection {
   // healthy server to say what happened to them. The flag must outlive this.
   void CancelOn(const CancelFlag* flag) { cancel_flag_ = flag; }
   void CancelAt(double time) { deadline_ = time; }
+  // Returns true if one of these has happened.
   bool Cancelled() const {
     return (cancel_flag_ != nullptr && *cancel_flag_) || Now() >= deadline_;
   }
 
-  // Waits. Returns early if cancelled.
+  // Waits for so many seconds, or until it is cancelled.
   void Pause(double seconds);
   // Returns how long all requests and pauses took so far.
   double busy_seconds() const { return busy_seconds_; }
@@ -85,12 +90,17 @@ class S3Connection {
   };
   using HeaderList = std::unique_ptr<curl_slist, HeaderListDeleter>;
 
+  // Adds a line to the end of the list. Throws Error.
   static void Append(HeaderList& list, const std::string& line);
 
-  // Sets an option of libcurl, which needs a long for every number.
+  // Sets an option of libcurl, which needs a long for every number. Throws
+  // Error.
   template <typename Value>
   void Set(CURLoption option, Value value);
-  // Set what stays the same for all requests.
+
+  // ---- The steps of the constructor. All throw Error. ----
+
+  // These set what stays the same for all requests.
   void ConfigureConnection();
   void ConfigureTls();
   void ConfigureCallbacks();
@@ -99,32 +109,58 @@ class S3Connection {
     return config_->endpoints.at(path_.endpoint);
   }
 
-  // The steps of Start().
+  // ---- The steps of Start(). All but the first throw Error. ----
+
+  // Resets everything that is known about the request before.
   void ForgetLastRequest();
+  // Returns all headers of the request, including the signature.
   StringMap SignedHeaders(const S3Request& request, const Target& target);
+  // Makes libcurl send exactly these headers.
   void SetHeaders(const StringMap& headers);
+  // Tells libcurl everything else that differs between requests. All of it is
+  // set every time, so nothing is left of the request before.
   void Configure(const S3Request& request, const Target& target);
+  // Sets the sizes of libcurl's buffers and the time limit. Large buffers make
+  // TCP fast, but they are a waste for the many requests that have no body.
   void ConfigureSizes(const Payload& payload);
 
-  // The steps of Finish().
+  // ---- The steps of Finish() ----
+
+  // Fills in the error of the response, if there is one.
   void ExplainFailure(CURLcode result);
+  // Turns the response into an error if the connection has another local
+  // address than path_.source. That can mean another NIC, and then the reply
+  // says nothing about the RDMA data, see route.h.
   void CheckLocalAddress();
 
-  // libcurl calls the functions that start with On. No exception can pass
-  // through it, so Contain() catches them, and Finish() reports them. It
-  // returns what `callback` does, or 0.
+  // ---- What libcurl calls ----
+
+  // Returns what `callback` returns. No exception can pass through libcurl, so
+  // this catches them and returns 0, and Finish() reports the failure.
   template <typename Callback>
   size_t Contain(const Callback& callback) noexcept;
+  // Decides whether libcurl may send the request. It asks before the first
+  // time, and does so again if a connection that worked before closes without
+  // an answer. But by then the server can have done what the request asks for,
+  // or it is still at it and uses the RDMA buffer. So the second time is
+  // refused.
   static int OnSend(void* self, char* server_ip, char* local_ip,
                     int server_port, int local_port);
+  // These two take a piece of the response. They return its size, or 0 to end
+  // the transfer.
   static size_t OnHeader(char* data, size_t size, size_t count, void* self);
   static size_t OnBody(char* data, size_t size, size_t count, void* self);
+  // Ends the transfer if it is cancelled. libcurl calls this about once a
+  // second, and more often while data moves.
   static int OnProgress(void* self, curl_off_t download_total,
                         curl_off_t downloaded, curl_off_t upload_total,
                         curl_off_t uploaded);
+  // Takes a copy of what libcurl sends.
   static int OnDebug(CURL* easy, curl_infotype type, char* data, size_t size,
                      void* self);
+  // Adds a line of the head to the response.
   void AddHeader(const std::string& line);
+  // Adds a piece of the body to the response, or to the memory for the payload.
   // Returns false if this is not what we asked for.
   bool AddBody(const char* data, size_t size);
   // Returns true if the request in flight has to end now.

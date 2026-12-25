@@ -16,27 +16,34 @@
 #include <new>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "engine.h"
+#include "options.h"
 #include "protocol.h"
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
 #include "source.h"
 #include "support/failures.h"
+#include "support/fake_home.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
+#include "sync.h"
 #include "util.h"
 
 namespace verbs3 {
 namespace {
 
+constexpr int kThreads = 2;
+constexpr int kConcurrency = 3;
 constexpr size_t kObjects = 12;
 constexpr size_t kSize = 100000;
 // In seconds. No failure may delay the end of a run longer than this.
 constexpr double kSoon = 8;
 
+// Returns the contents of the object with this number. No two are the same.
 std::string DataOf(size_t object) {
   return std::string(kSize - object, static_cast<char>('a' + object));
 }
@@ -47,6 +54,9 @@ class JobSource : public Source {
   // Fails at the object with this number, if there is one.
   JobSource(Transfer transfer, size_t failing_object)
       : failing_object_(failing_object), transfer_(transfer) {}
+  JobSource(const JobSource&) = delete;
+  JobSource& operator=(const JobSource&) = delete;
+  // An engine that still uses this afterwards then gets tasks that it refuses.
   ~JobSource() override { transfer_ = Transfer::kNone; }
 
   bool Next(Task& task, char* /*buffer*/) override {
@@ -62,7 +72,7 @@ class JobSource : public Source {
     task.size = DataOf(object).size();
     return true;
   }
-  bool NeedsFill(const Task& /*task*/) override {
+  bool NeedsFill(const Task& /*task*/) const override {
     return transfer_ == Transfer::kUpload;
   }
   void Fill(Task& task, char* buffer, S3Connection& /*control*/) override {
@@ -87,6 +97,7 @@ class JobSource : public Source {
     ++done_;
   }
 
+  // Returns true if all objects were moved, and with the right data.
   bool AllRight() const { return done_ == kObjects && wrong_ == 0; }
 
  private:
@@ -97,16 +108,17 @@ class JobSource : public Source {
   std::atomic<size_t> wrong_{0};
 };
 
-// An engine with a store that has all objects. Nothing of the store or the NIC
-// is subject to the failures.
+// An engine with a store that has all objects. The threads of the store aren't
+// subject to the failures. The NIC is, because the engine's threads register
+// the buffers.
 class Fixture {
  public:
   explicit Fixture(Transport transport)
       : transport_(transport), store_(&nic_, ExemptThread) {
-    engine_config_.buffers.threads = 2;
-    engine_config_.buffers.concurrency = 3;
+    engine_config_.buffers.threads = kThreads;
+    engine_config_.buffers.concurrency = kConcurrency;
     engine_config_.buffers.request_size = kSize;
-    engine_config_.retry_delay = [](int) { return 0.001; };
+    engine_config_.retry_delay = [](int /*failures*/) { return 0.001; };
   }
 
   FakeNic& nic() { return nic_; }
@@ -145,20 +157,19 @@ class Fixture {
   std::unique_ptr<Engine> engine_;
 };
 
+// Checks that the engine, which is gone, released everything. `after` says what
+// happened to it.
 void ExpectNothingLeft(const Fixture& fixture, const std::string& after) {
   const Resources left = LiveResources();
   const size_t registrations = fixture.nic().live_registrations();
-  const bool is_clean = left.mapped_bytes == 0 && left.multi_handles == 0 &&
-                        left.easy_handles == 0 && registrations == 0;
-  if (!is_clean) {
-    EXPECT_EQ(StrFormat("%" PRId64 " bytes, %d multi and %d easy handles, %zu "
-                        "registrations are left after ",
-                        left.mapped_bytes, left.multi_handles,
-                        left.easy_handles, registrations) +
-                  after,
-              "nothing");
-  }
-  EXPECT(is_clean);
+  EXPECT_OR_SAY(
+      left.mapped_bytes == 0 && left.multi_handles == 0 &&
+          left.easy_handles == 0 && registrations == 0,
+      StrFormat("%" PRId64 " bytes, %d multi and %d easy handles, %zu "
+                "registrations are left after ",
+                left.mapped_bytes, left.multi_handles, left.easy_handles,
+                registrations) +
+          after);
 }
 
 // Returns how often a run without failures calls the function.
@@ -188,9 +199,7 @@ std::string RunWithFailures(Transport transport, const std::string& what,
     error = e.what();
   }
   StopFailing();
-  if (Now() - start > kSoon) {
-    EXPECT_EQ(what + " took too long", "");
-  }
+  EXPECT_OR_SAY(Now() - start < kSoon, what + " took too long");
   fixture.DestroyEngine();
   ExpectNothingLeft(fixture, what);
   return error;
@@ -210,9 +219,9 @@ int FailEveryCall(Call call, const std::string& reason,
       return;
     }
     ++failed_runs;
-    if (error.find(reason) == std::string::npos) {
-      EXPECT_EQ(what + ": " + error, reason);
-    }
+    EXPECT_OR_SAY(
+        error.find(reason) != std::string::npos,
+        "'" + reason + "' isn't the reason of " + what + ": " + error);
   };
   for (int n = 1; n <= calls; n += std::max(1, calls / kRuns)) {
     const std::string once = StrFormat("%s %d of %d", NameOf(call), n, calls);
@@ -251,7 +260,7 @@ TEST(EveryAllocationCanFail) {
 }
 
 TEST(EveryRegistrationCanFail) {
-  for (int n = 0; n < 6; ++n) {
+  for (int n = 0; n < kThreads * kConcurrency; ++n) {
     Fixture fixture(Transport::kRdma);
     fixture.nic().set_registrations_until_failure(n);
     EXPECT_ERROR(fixture.MakeEngine(), "injected registration failure");
@@ -334,8 +343,8 @@ TEST(FailedRevocationEndsTheRun) {
   fixture.nic().set_revocations_until_failure(0);
   const std::string error =
       testing::ErrorOf([&fixture] { fixture.Run(Transfer::kUpload); });
-  EXPECT(error.find("injected revocation failure") != std::string::npos);
-  EXPECT(error.find("HTTP 503") != std::string::npos);  // Why it was needed.
+  EXPECT_CONTAINS(error, "injected revocation failure");
+  EXPECT_CONTAINS(error, "HTTP 503");  // Why it was needed.
   fixture.store().set_faults(nullptr);
   fixture.Run(Transfer::kUpload);  // With other buffers.
   fixture.DestroyEngine();

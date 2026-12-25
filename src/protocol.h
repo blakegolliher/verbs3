@@ -15,10 +15,14 @@ namespace verbs3 {
 
 // How payloads move. The requests themselves always use TCP.
 enum class Transport { kTcp, kRdma };
+// Returns the name for the user.
 const char* NameOf(Transport transport);
 
-// The size field of a token has 32 bits.
+// The most bytes that a token can describe. Its size field has 32 bits, so 4
+// GiB don't fit. This is the largest multiple of 64 KiB that does, because
+// parts consist of whole disk blocks.
 inline constexpr uint64_t kMaxTokenBytes = (4ULL << 30) - (64ULL << 10);
+// The key that servers use for DC targets if nobody chose another one.
 inline constexpr uint32_t kDefaultDcKey = 0xffeeddcc;
 
 // Describes a piece of the client's memory, and how a server reaches it.
@@ -39,7 +43,7 @@ std::optional<TokenInfo> ParseToken(const std::string& text);
 // Returns the fields of a token with their names, for the user.
 std::string DescribeToken(const std::string& text);
 
-// The meaning of the x-amz-rdma-reply header.
+// What the x-amz-rdma-reply header of a response says.
 enum class RdmaReply {
   // There is no such header: this server knows nothing about RDMA.
   kAbsent,
@@ -50,6 +54,7 @@ enum class RdmaReply {
   kFailed,
 };
 
+// Returns the meaning of this value of the header.
 RdmaReply ClassifyReply(const std::string& text);
 
 }  // namespace verbs3

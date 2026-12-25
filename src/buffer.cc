@@ -27,14 +27,15 @@ void* MapAnonymous(size_t size, int more_flags) {
 // Returns memory that the system can use huge pages for. That needs an aligned
 // address, so this maps more, and gives the ends back. Throws Error.
 char* MapAligned(size_t size) {
-  void* const mapped = MapAnonymous(size + kHugePage, /*more_flags=*/0);
+  void* const mapped = MapAnonymous(size + kHugePageSize, /*more_flags=*/0);
   if (mapped == MAP_FAILED) {
-    ThrowSystemError(errno,
+    const int error = errno;
+    ThrowSystemError(error,
                      "cannot allocate a " + HumanBytes(size) + " buffer");
   }
   const auto address = reinterpret_cast<uintptr_t>(mapped);
-  const size_t before = RoundUp(address, kHugePage) - address;
-  const size_t after = kHugePage - before;
+  const size_t before = RoundUp(address, kHugePageSize) - address;
+  const size_t after = kHugePageSize - before;
   char* const begin = static_cast<char*>(mapped);
   char* const aligned = begin + before;
   if (before > 0) {
@@ -95,8 +96,8 @@ void TransferBuffer::Retire(std::unique_ptr<TransferBuffer> buffer) {
   }
 }
 
-// The list is only there so that the buffer counts as in use.
 void TransferBuffer::Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept {
+  // The list is only there so that checks for leaks find the buffer.
   static std::mutex mutex;
   static TransferBuffer* first = nullptr;
   const std::lock_guard lock(mutex);

@@ -4,6 +4,7 @@
 
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -14,7 +15,7 @@
 namespace verbs3 {
 namespace {
 
-// Seconds between two lines.
+// The seconds between two lines, on a terminal and elsewhere.
 constexpr double kTerminalInterval = 0.25;
 constexpr double kFileInterval = 5;
 

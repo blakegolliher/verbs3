@@ -24,14 +24,14 @@ std::atomic<Call> failing_call{Call::kNone};
 std::atomic<int> call_count{0};
 std::atomic<int> first_failure{0};
 std::atomic<int> last_failure{0};
-thread_local bool is_exempt = false;
+constinit thread_local bool is_exempt = false;
 
 std::atomic<int64_t> mapped_bytes{0};
 std::atomic<int64_t> reserved_bytes{0};
 std::atomic<int> multi_handles{0};
 std::atomic<int> easy_handles{0};
 
-// Counts the call, if it is one of those to count. Returns whether it has to
+// Counts the call, if it is one of those to count. Returns true if it has to
 // fail.
 bool MustFail(Call call) {
   if (failing_call != call || is_exempt) {
@@ -41,6 +41,7 @@ bool MustFail(Call call) {
   return n >= first_failure && n <= last_failure;
 }
 
+// Counts the calls of this function from now on, and makes these fail.
 void FailBetween(Call call, int first, int last) {
   failing_call = Call::kNone;
   call_count = 0;
@@ -217,7 +218,8 @@ void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
 }  // extern "C"
 // NOLINTEND(bugprone-reserved-identifier,readability-identifier-naming)
 
-// All other forms of new and delete end up in these two.
+// All other forms of new and delete end up in these two, except those for types
+// with a special alignment. Nothing here uses them.
 void* operator new(size_t size) {
   void* const memory = MustFail(Call::kAllocate) ? nullptr : std::malloc(size);
   if (memory == nullptr) {

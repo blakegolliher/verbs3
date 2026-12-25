@@ -18,6 +18,7 @@
 
 namespace verbs3 {
 
+// What the user can choose for the DC targets.
 struct RdmaSettings {
   // Only used if the system sets none. Nothing means that nobody chose one, and
   // is the same as 0.
@@ -33,13 +34,15 @@ class RdmaBuffer {
   // Ends the access. Throws Error if the NIC didn't confirm that. The
   // destructor can't tell.
   virtual void Revoke() = 0;
-  // Returns the token for `size` bytes at `offset`, to be reached through this
-  // NIC. Any thread can call it. Throws Error if that isn't in the buffer.
-  virtual std::string Token(uint64_t offset, uint64_t size, size_t nic) = 0;
+  // Returns the token for `size` bytes at `offset`, to be reached through the
+  // NIC with this index. Any thread can call it. Throws Error if there is no
+  // such NIC, or if these bytes aren't in the buffer.
+  virtual std::string Token(uint64_t offset, uint64_t size,
+                            size_t nic_index) = 0;
 };
 
-// Several NICs, each ready to serve RDMA requests. Their numbers are the
-// indexes in the list that OpenRdma() got. Any thread can call the functions.
+// Several NICs, each ready to serve RDMA requests. Their indexes are those in
+// the list that OpenRdma() got. Any thread can call the functions.
 class Rdma {
  public:
   virtual ~Rdma() = default;
@@ -47,13 +50,13 @@ class Rdma {
   // result exists, and this for longer than that. Throws Error.
   virtual std::unique_ptr<RdmaBuffer> RegisterBuffer(void* data,
                                                      uint64_t size) = 0;
-  // Returns the RDMA MTU of this NIC's port in bytes.
-  virtual int Mtu(size_t nic) const = 0;
+  // Returns the RDMA MTU of a NIC's port in bytes. There must be such a NIC.
+  virtual int Mtu(size_t nic_index) const = 0;
   // Returns the settings of all NICs, for the user.
   virtual std::string Describe() const = 0;
 };
 
-// Throws Error.
+// Opens the NICs and gives each of them a DC target. Throws Error.
 std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>& nics,
                                const RdmaSettings& settings);
 

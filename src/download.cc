@@ -36,31 +36,34 @@
 namespace verbs3 {
 namespace {
 
-// Has the content of the later file, under another name in the same directory.
-// Deletes it again unless it was published.
+// A file that gets its final name only when it is complete. The destructor
+// deletes it if it never came to that.
 class TemporaryFile {
  public:
-  // Throws Error if the disk hasn't enough space for `size` bytes. That is
-  // better than to find it out in the middle.
+  // Throws Error if the file can't be created, or if the disk hasn't enough
+  // space for `size` bytes. That is better than to find it out in the middle.
   TemporaryFile(const std::string& final_path, uint64_t size);
+  TemporaryFile(const TemporaryFile&) = delete;
+  TemporaryFile& operator=(const TemporaryFile&) = delete;
   ~TemporaryFile() {
     if (!published_) {
       unlink(path_.c_str());
     }
   }
-  TemporaryFile(const TemporaryFile&) = delete;
-  TemporaryFile& operator=(const TemporaryFile&) = delete;
 
   // Writes whole blocks of the disk. Returns false if cancelled before the end.
-  // Can be called from several threads.
+  // Any thread can call this. Throws Error.
   bool Write(const char* data, size_t size, uint64_t offset,
              const S3Connection& control);
   // Cuts off what is behind the last byte, and gives the file its final name as
   // soon as all of it is on the disk. Does nothing if cancelled before that.
+  // Throws Error.
   void Publish(const S3Connection& control);
   bool published() const { return published_; }
 
  private:
+  // Reserves the space for the file, if the filesystem can do that. Throws
+  // Error.
   void Reserve();
 
   const std::string final_path_;
@@ -81,7 +84,7 @@ TemporaryFile::TemporaryFile(const std::string& final_path, uint64_t size)
   try {
     UseDirectIo(descriptor_, path_);
     Reserve();
-  } catch (const Error&) {
+  } catch (...) {
     unlink(path_.c_str());  // The destructor doesn't run then.
     throw;
   }
@@ -92,8 +95,8 @@ void TemporaryFile::Reserve() {
     return;
   }
   // This returns the error, and doesn't set errno.
-  const int error =
-      posix_fallocate(descriptor_.get(), 0, static_cast<off_t>(size_));
+  const int error = posix_fallocate(descriptor_.get(), /*offset=*/0,
+                                    static_cast<off_t>(size_));
   if (error != 0) {
     ThrowSystemError(
         error, "cannot reserve " + HumanBytes(size_) + " for " + final_path_);
@@ -142,6 +145,7 @@ void TemporaryFile::Publish(const S3Connection& control) {
 // the download a success.
 class DownloadSource : public Source {
  public:
+  // Creates the file under a temporary name. Throws Error.
   DownloadSource(const S3Url& from, const ObjectInfo& object,
                  const std::string& path, uint64_t part_size)
       : url_(from),
@@ -150,6 +154,8 @@ class DownloadSource : public Source {
         part_count_(PartCount(object.size, part_size)),
         file_(path, object.size),
         parts_left_to_write_(part_count_) {}
+  DownloadSource(const DownloadSource&) = delete;
+  DownloadSource& operator=(const DownloadSource&) = delete;
 
   bool Next(Task& task, char* buffer) override;
   FinishAction Finish(Task& task, const S3Response& response,
@@ -160,6 +166,7 @@ class DownloadSource : public Source {
 
  private:
   bool has_several_parts() const { return part_count_ > 1; }
+  // Returns the part of the object that the task is for.
   ObjectRange RangeOf(const Task& task) const {
     return {task.offset, task.size, object_.size, object_.etag};
   }
@@ -199,7 +206,7 @@ FinishAction DownloadSource::Finish(Task& task, const S3Response& response,
       has_several_parts() ? RangeProblem(RangeOf(task), response, transport)
                           : WholeProblem(object_, response, transport);
   if (!problem.empty()) {
-    throw Error("GET s3://" + url_.bucket + "/" + url_.key + ": " + problem);
+    throw Error("GET " + FormatS3Url(url_.bucket, url_.key) + ": " + problem);
   }
   return FinishAction::kDrain;
 }
@@ -229,8 +236,8 @@ void RequireOneVersion(const S3Url& url, const ObjectInfo& object,
           ? ". Download it in one request, with --part-size " +
                 std::to_string(object.size)
           : ", and it is too large for one request";
-  throw Error("the server gives no strong ETag for s3://" + url.bucket + "/" +
-              url.key +
+  throw Error("the server gives no strong ETag for " +
+              FormatS3Url(url.bucket, url.key) +
               ", so several requests could return parts of different versions "
               "of it" +
               advice);
@@ -244,7 +251,7 @@ RunStats DownloadObject(const Options& options, const Session& session,
   const std::optional<ObjectInfo> object =
       HeadObject(*OpenControlConnection(session), from.bucket, from.key);
   if (!object) {
-    throw Error("no such object: s3://" + from.bucket + "/" + from.key);
+    throw Error("no such object: " + FormatS3Url(from.bucket, from.key));
   }
   const Workload workload = DivideIntoParts(options, {object->size});
   RequireOneVersion(from, *object, workload.part_size);
@@ -253,7 +260,8 @@ RunStats DownloadObject(const Options& options, const Session& session,
   PrintSetup(options, session, engine, Now() - start);
 
   DownloadSource source(from, *object, path, workload.part_size);
-  const Progress progress{"Downloading", object->size, 1};
+  const Progress progress = {
+      .verb = "Downloading", .total_bytes = object->size, .total_files = 1};
   return RunTransfer(options, session, engine, source, progress);
 }
 

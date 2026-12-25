@@ -29,13 +29,13 @@
 namespace verbs3 {
 namespace {
 
-// Of the test object.
-constexpr size_t kSize = 1 << 20;
+// The size of the test object.
+constexpr size_t kSize = kMib;
 
 // What a buffer has in it before a download.
 constexpr char kPattern = '\xa5';
 
-// For deleting the test object.
+// How long deleting the test object may take.
 constexpr double kDeleteSeconds = 30;
 
 const char* MethodOf(Transfer direction) {
@@ -56,33 +56,47 @@ std::string Compare(const char* received, const char* expected) {
   return StrFormat("data differs from byte %td on", difference - received);
 }
 
+// One test. See CheckPath().
 class PathCheck {
  public:
-  // The target must outlive this.
+  // The target must outlive this. Throws Error.
   PathCheck(const CheckTarget* target, size_t path_index);
+  PathCheck(const PathCheck&) = delete;
+  PathCheck& operator=(const PathCheck&) = delete;
+
+  // Does all steps, and deletes the object at the end. Call this only once.
+  // Throws Error if there is no way to go on, or Interrupted.
   CheckResult Run();
 
  private:
-  // The steps of the test.
-  //
-  // Returns true if the upload worked.
+  // ---- The steps. All throw what Run() throws. ----
+
+  // Returns true if the server moved the data.
   bool UploadByRdma();
+  // Checks that the server stored all bytes. One that ignored the token has
+  // stored an empty object.
   void CheckStoredSize();
+  // Checks what the server writes into our memory.
   void DownloadByRdma();
-  // Checks what the server stored without any RDMA.
+  // Checks what the server stored, without any RDMA.
   void DownloadByHttp();
   // Compares a download with what was uploaded. Returns true if it is the same.
   bool CheckData(const std::string& step, const char* received);
-  // Deletes the object again. Returns false if it can still be there.
-  bool DeleteObjectAgain() noexcept;
+  // Deletes the test object, also after Ctrl-C. Returns false if it can still
+  // be there.
+  bool DeleteTestObject() noexcept;
+
+  // ---- Requests ----
 
   // Sends the request that fills or reads the buffer. Returns the buffer if the
   // server says that it did so. Otherwise returns null, and has retired the
   // buffer, because the server may still use it then.
   std::unique_ptr<TransferBuffer> MoveByRdma(
       Transfer direction, std::unique_ptr<TransferBuffer> buffer);
+  // Returns a request for the test object.
   S3Request MakeRequest(const std::string& method,
                         const Payload& payload) const;
+  // Returns the response, which can be a failure. Throws Interrupted.
   S3Response Send(const S3Request& request);
   // Notes what the answer to the upload says about the object.
   void NoteUpload(const S3Response& response);
@@ -90,8 +104,12 @@ class PathCheck {
   void CheckCounters(Transfer direction,
                      const std::vector<PortCounters>& before);
 
+  // ---- What the user gets to see ----
+
+  // These two print more with -v, and nothing without it.
   void LogToken(const std::string& token, Transfer direction) const;
   void LogResponse(const S3Request& request, const S3Response& response) const;
+  // Prints one line about a step.
   static void PrintStep(const char* verdict, const std::string& step,
                         const std::string& detail);
   // Prints the step and counts it if it failed.
@@ -104,12 +122,13 @@ class PathCheck {
   std::string key_;
   std::vector<char> data_;
 
-  // An upload was sent, so the object may exist.
+  // True if an upload was sent, so that the object may exist.
   bool maybe_stored_ = false;
-  // There was never an answer to it.
-  bool is_unanswered_ = false;
-  // The server says that the object exists.
+  // True if nobody knows what became of the upload.
+  bool is_unclear_ = false;
+  // True if the server says that the object exists.
   bool is_stored_ = false;
+  // The version that the upload created, or empty if the server named none.
   std::string version_;
   CheckResult result_;
 };
@@ -135,22 +154,22 @@ CheckResult PathCheck::Run() {
       DownloadByHttp();
     }
   } catch (...) {
-    DeleteObjectAgain();
+    DeleteTestObject();
     throw;
   }
-  result_.object_left = !DeleteObjectAgain();
+  result_.object_left = !DeleteTestObject();
   return result_;
 }
 
 // ---- The steps --------------------------------------------------------------
 
 bool PathCheck::UploadByRdma() {
-  auto buffer = std::make_unique<TransferBuffer>(kHugePage, target_.rdma);
+  auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
   std::memcpy(buffer->data(), data_.data(), kSize);
   const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
-  // This stays true if there is never an answer.
+  // Both stay true if there is never an answer.
   maybe_stored_ = true;
-  is_unanswered_ = true;
+  is_unclear_ = true;
   buffer = MoveByRdma(Transfer::kUpload, std::move(buffer));
   const bool has_moved = buffer != nullptr;
   if (has_moved) {
@@ -163,7 +182,6 @@ bool PathCheck::UploadByRdma() {
   return has_moved;
 }
 
-// A server that ignored the token has stored an empty object.
 void PathCheck::CheckStoredSize() {
   const S3Response response = Send(MakeRequest("HEAD", NoPayload{}));
   const std::string length = response.Header("content-length");
@@ -173,7 +191,7 @@ void PathCheck::CheckStoredSize() {
 }
 
 void PathCheck::DownloadByRdma() {
-  auto buffer = std::make_unique<TransferBuffer>(kHugePage, target_.rdma);
+  auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
   std::memset(buffer->data(), kPattern, kSize);
   const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
   buffer = MoveByRdma(Transfer::kDownload, std::move(buffer));
@@ -196,7 +214,7 @@ void PathCheck::DownloadByHttp() {
   if (problem.empty()) {
     CheckData(step, buffer.data());
   } else {
-    AddStep(false, step, problem);
+    AddStep(/*passed=*/false, step, problem);
   }
 }
 
@@ -207,7 +225,7 @@ bool PathCheck::CheckData(const std::string& step, const char* received) {
   return is_same;
 }
 
-bool PathCheck::DeleteObjectAgain() noexcept {
+bool PathCheck::DeleteTestObject() noexcept {
   if (!maybe_stored_) {
     return true;
   }
@@ -215,11 +233,11 @@ bool PathCheck::DeleteObjectAgain() noexcept {
   std::string problem;
   try {
     // Another connection, which goes on after Ctrl-C.
-    S3Connection connection(target_.s3, 0);
+    S3Connection connection(target_.s3, /*index=*/0);
     connection.CancelAt(Now() + kDeleteSeconds);
     problem = DeleteObject(connection, bucket, key_, version_);
-    if (is_unanswered_) {
-      connection.Pause(kLateUpload);
+    if (is_unclear_) {
+      connection.Pause(kLateUploadSeconds);
       problem = DeleteObject(connection, bucket, key_, version_);
     }
   } catch (const std::exception& e) {
@@ -306,7 +324,7 @@ std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(
 }
 
 void PathCheck::NoteUpload(const S3Response& response) {
-  is_unanswered_ = Classify(response) == Answer::kUnclear;
+  is_unclear_ = Classify(response) == Answer::kUnclear;
   is_stored_ = response.HttpSucceeded();
   version_ = CreatedVersion(response);
 }

@@ -10,7 +10,8 @@
 namespace verbs3 {
 
 // A new directory below /tmp, which the destructor removes with everything in
-// it. Names are relative to it. All functions throw Error.
+// it. Names are relative to it. The functions that create, change or read
+// something throw Error if they can't.
 class TemporaryDirectory {
  public:
   TemporaryDirectory();
@@ -19,6 +20,7 @@ class TemporaryDirectory {
   ~TemporaryDirectory();
 
   const std::string& path() const { return path_; }
+  // Returns the path of what has this name. It doesn't have to exist.
   std::string PathOf(std::string_view name) const;
 
   // Creates the directory, and all above it that don't exist yet.
@@ -33,7 +35,7 @@ class TemporaryDirectory {
   void Link(const std::string& name, const std::string& target) const;
   void Rename(const std::string& from, const std::string& to) const;
   void MakePipe(const std::string& name) const;
-  // Returns whether there is anything with this name, also a broken symlink.
+  // Returns true if there is anything with this name, also a broken symlink.
   bool Contains(const std::string& name) const;
   // Returns the sorted names directly below the directory.
   std::vector<std::string> Names() const;

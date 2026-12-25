@@ -14,11 +14,10 @@
 
 namespace verbs3 {
 
-// Has to come before the first write. Throws Error if the bucket keeps old
-// versions of its objects, or once did. Not to know it is no error, because
-// asking needs a permission of its own. Then this prints what can be left, and
-// where: all objects that are going to be written have keys that start with
-// `prefix`.
+// Throws Error if the bucket keeps old versions of its objects, or once did.
+// Call it before the first write. Not to know it is no error, because asking
+// needs a permission of its own. Then this prints what can be left, and where:
+// all objects that are going to be written have keys that start with `prefix`.
 void RequireUnversionedBucket(S3Connection& connection,
                               const std::string& bucket,
                               const std::string& prefix);
@@ -30,7 +29,7 @@ std::string CreatedVersion(const S3Response& response);
 // A server can finish an upload after its connection is gone, and store the
 // object again that was just deleted. So whoever deletes the object of an
 // upload without an answer does it again after so many seconds.
-inline constexpr double kLateUpload = 2;
+inline constexpr double kLateUploadSeconds = 2;
 
 }  // namespace verbs3
 

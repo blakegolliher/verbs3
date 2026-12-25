@@ -27,6 +27,9 @@ class Library {
     }
   }
 
+  Library(const Library&) = delete;
+  Library& operator=(const Library&) = delete;
+
   // Returns the function with this name and type. Throws Error if the library
   // doesn't have it.
   template <typename Function>
@@ -43,6 +46,7 @@ class Library {
   void* const handle_;
 };
 
+// Loads the libraries and looks up the functions. Throws Error.
 VerbsFunctions Load() {
   const Library verbs("libibverbs.so.1");
   const Library mlx5("libmlx5.so.1");

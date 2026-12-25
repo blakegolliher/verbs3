@@ -39,10 +39,12 @@ Nic MakeNic() {
   return nic;
 }
 
+// Opens that NIC.
 std::unique_ptr<Rdma> Open(const RdmaSettings& settings = {}) {
   return OpenRdma({MakeNic()}, settings);
 }
 
+// Returns "text text ".
 std::string Joined(const std::vector<std::string>& texts) {
   std::string all;
   for (const std::string& text : texts) {
@@ -178,16 +180,14 @@ TEST(TheTokenDescribesTheBuffer) {
                                        IBV_ACCESS_REMOTE_READ |
                                        IBV_ACCESS_REMOTE_WRITE);
   for (const uint32_t nic : {0U, 1U}) {
-    const std::optional<TokenInfo> token =
-        ParseToken(buffer->Token(4096, 100, nic));
-    EXPECT(token.has_value());
-    EXPECT_EQ(token->address,
-              reinterpret_cast<uintptr_t>(memory.data()) + 4096);
-    EXPECT_EQ(token->size, 100U);
-    EXPECT_EQ(token->rkey, kFirstFakeKey + nic);
-    EXPECT_EQ(token->lid, kFakeLid);
-    EXPECT_EQ(token->dct_number, kFakeTarget);
-    EXPECT(token->gid == GidOf("10.0.0.7"));
+    const TokenInfo token =
+        ParseToken(buffer->Token(/*offset=*/4096, /*size=*/100, nic)).value();
+    EXPECT_EQ(token.address, reinterpret_cast<uintptr_t>(memory.data()) + 4096);
+    EXPECT_EQ(token.size, 100U);
+    EXPECT_EQ(token.rkey, kFirstFakeKey + nic);
+    EXPECT_EQ(token.lid, kFakeLid);
+    EXPECT_EQ(token.dct_number, kFakeTarget);
+    EXPECT(token.gid == GidOf("10.0.0.7"));
   }
 }
 
@@ -262,14 +262,21 @@ TEST(RevokeSaysIfTheAccessDidNotEnd) {
 // A destructor can't report this, and must not end the program.
 TEST(DestructorsIgnoreErrors) {
   FakeVerbs& verbs = TheFakeVerbs();
-  for (const char* const function : kReleasedAtTheEnd) {
+  std::string memory(8192, '\0');
+  std::vector<std::string> functions(std::begin(kReleasedAtTheEnd),
+                                     std::end(kReleasedAtTheEnd));
+  functions.emplace_back("ibv_dereg_mr");
+  for (const std::string& function : functions) {
     verbs.existing.clear();
     verbs.failing_function = "";
     std::unique_ptr<Rdma> rdma = Open();
+    std::unique_ptr<RdmaBuffer> buffer =
+        rdma->RegisterBuffer(memory.data(), memory.size());
     verbs.failing_function = function;
     verbs.error = EBUSY;
+    buffer.reset();
     rdma.reset();
-    EXPECT_EQ(Joined(verbs.existing), std::string(function) + " ");
+    EXPECT_EQ(Joined(verbs.existing), function + " ");
   }
 }
 

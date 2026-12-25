@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "hardware/faults.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -12,7 +11,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "engine.h"
@@ -29,27 +27,33 @@ namespace {
 
 constexpr size_t kPage = 4096;
 
+// One request in so many gets a bad token.
+constexpr int kRequestsPerFault = 5;
+
 // Enough to get through all the faults.
 constexpr int kAttempts = 20;
 
+// Returns the HTTP method that moves data in this direction.
 const char* MethodOf(Transfer direction) {
   return direction == Transfer::kUpload ? "PUT" : "GET";
 }
 
 // Knows for every buffer whether the token of its latest request was a bad one.
 // So an accepted request can be matched to its own token, and a retry somewhere
-// else can't make up for a fault that went unnoticed.
+// else can't make up for a fault that went unnoticed. Any thread can call the
+// functions.
 class Sabotage {
  public:
-  // Counts a request, and returns whether its token has to be a bad one.
-  bool Next() { return ++requests_ % 5 == 3; }
-
-  void Record(const char* buffer, size_t nic, bool is_bad) {
+  // Counts a request that uses this buffer and this NIC. Returns true if its
+  // token has to be a bad one. Every NIC has its own share of them.
+  bool Next(const char* buffer, size_t nic) {
     const std::lock_guard lock(mutex_);
+    Requests& requests = requests_[nic];
+    const bool is_bad = requests.total % kRequestsPerFault == 2;
+    ++requests.total;
+    requests.bad += is_bad ? 1 : 0;
     latest_is_bad_[buffer] = is_bad;
-    if (is_bad) {
-      ++injected_[nic];
-    }
+    return is_bad;
   }
 
   // Has to be called when the engine has accepted the latest request of this
@@ -61,37 +65,51 @@ class Sabotage {
     }
   }
 
+  // Has to be called before each phase.
   void Reset() {
     const std::lock_guard lock(mutex_);
-    requests_ = 0;
     unnoticed_ = 0;
-    injected_.clear();
+    requests_.clear();
   }
 
   // Prints the result of a phase. Returns true if there were faults on every
   // NIC and none was taken for a success.
   bool Passed(Transfer direction, size_t nic_count) const {
     const std::lock_guard lock(mutex_);
-    const bool has_passed = unnoticed_ == 0 && injected_.size() == nic_count;
-    std::printf("  %s  %s: %d requests, %d faults went unnoticed\n",
-                has_passed ? "ok  " : "FAIL", MethodOf(direction),
-                requests_.load(), unnoticed_);
-    for (const auto& [nic, count] : injected_) {
-      std::printf("        %d faults through NIC %zu\n", count, nic);
+    size_t nics_with_faults = 0;
+    for (const auto& [nic, requests] : requests_) {
+      nics_with_faults += requests.bad > 0 ? 1 : 0;
+      std::printf("        %s through NIC %zu: %d requests, %d faults\n",
+                  MethodOf(direction), nic, requests.total, requests.bad);
     }
+    const bool has_passed = unnoticed_ == 0 && nics_with_faults == nic_count;
+    std::printf(
+        "  %s  %s: %d faults went unnoticed, %zu of %zu NICs had faults\n",
+        has_passed ? "ok  " : "FAIL", MethodOf(direction), unnoticed_,
+        nics_with_faults, nic_count);
     return has_passed;
   }
 
  private:
-  std::atomic<int> requests_{0};
+  // What went through one NIC.
+  struct Requests {
+    int total = 0;
+    int bad = 0;
+  };
+
   // Guards everything below.
   mutable std::mutex mutex_;
   std::map<const char*, bool> latest_is_bad_;
   // By NIC.
-  std::map<size_t, int> injected_;
+  std::map<size_t, Requests> requests_;
   int unnoticed_ = 0;
 };
 
+// How often FaultyBuffer has the whole buffer registered at the same time, or
+// parts that add up to it, rounded up.
+constexpr size_t kRegistrationsPerBuffer = 3;
+
+// A registered buffer whose tokens are bad now and then.
 class FaultyBuffer : public RdmaBuffer {
  public:
   // The first two must outlive this.
@@ -102,7 +120,8 @@ class FaultyBuffer : public RdmaBuffer {
         good_(real->RegisterBuffer(buffer, size)) {
     // All but the last page, one half, a single page.
     for (const uint64_t part : {payload - kPage, payload / 2, kPage}) {
-      partial_.push_back({part, real->RegisterBuffer(buffer, part)});
+      partial_.push_back(
+          {.size = part, .registration = real->RegisterBuffer(buffer, part)});
     }
     const std::unique_ptr<RdmaBuffer> revoked =
         real->RegisterBuffer(buffer, kPage);
@@ -115,26 +134,31 @@ class FaultyBuffer : public RdmaBuffer {
 
   void Revoke() override {
     good_->Revoke();
-    for (const auto& [size, registration] : partial_) {
-      registration->Revoke();
+    for (const Part& part : partial_) {
+      part.registration->Revoke();
     }
   }
 
   std::string Token(uint64_t offset, uint64_t size, size_t nic) override {
-    const bool is_bad = sabotage_.Next();
-    sabotage_.Record(buffer_, nic, is_bad);
-    return is_bad ? BadToken(size, nic) : good_->Token(offset, size, nic);
+    return sabotage_.Next(buffer_, nic) ? BadToken(size, nic)
+                                        : good_->Token(offset, size, nic);
   }
 
  private:
+  // A registration of the first bytes of the buffer.
+  struct Part {
+    uint64_t size = 0;
+    std::unique_ptr<RdmaBuffer> registration;
+  };
+
   // Returns a token for memory that isn't registered, or only its beginning is.
   std::string BadToken(uint64_t claimed_size, size_t nic) const {
     static std::atomic<size_t> next_kind{0};
     const size_t kind = next_kind++ % (partial_.size() + 1);
     std::string token = revoked_[nic];
     if (kind < partial_.size()) {
-      const auto& [size, registration] = partial_[kind];
-      token = registration->Token(/*offset=*/0, size, nic);
+      const Part& part = partial_[kind];
+      token = part.registration->Token(/*offset=*/0, part.size, nic);
     }
     TokenInfo claim = ParseToken(token).value();
     claim.size = static_cast<uint32_t>(claimed_size);
@@ -144,11 +168,12 @@ class FaultyBuffer : public RdmaBuffer {
   Sabotage& sabotage_;
   const char* const buffer_;
   std::unique_ptr<RdmaBuffer> good_;
-  std::vector<std::pair<uint64_t, std::unique_ptr<RdmaBuffer>>> partial_;
+  std::vector<Part> partial_;
   // By NIC.
   std::vector<std::string> revoked_;
 };
 
+// The real NICs, with buffers that aren't always what their tokens claim.
 class FaultyRdma : public Rdma {
  public:
   // The first two must outlive this.
@@ -187,6 +212,7 @@ class ObjectSource : public Source {
     FillRandom(data_.data(), data_.size());
   }
 
+  // Has to be called before each run.
   void Start(Transfer direction) {
     direction_ = direction;
     next_object_ = 0;
@@ -204,7 +230,7 @@ class ObjectSource : public Source {
     task.transfer = direction_;
     task.size = settings_.object_size;
     task.item = index;
-    task.attempts = kAttempts;
+    task.max_attempts = kAttempts;
     if (direction_ == Transfer::kUpload) {
       std::memcpy(buffer, Contents(index), task.size);
     }
@@ -222,10 +248,14 @@ class ObjectSource : public Source {
     return FinishAction::kComplete;
   }
 
-  bool AllAccepted() const { return accepted_ == settings_.objects; }
+  // Returns how many requests of this run had a success that the engine
+  // accepted.
+  size_t accepted() const { return accepted_; }
+  // Returns how many downloads had other data than the upload.
   size_t wrong() const { return wrong_; }
 
  private:
+  // Returns the data of an object. It differs from that of all others.
   const char* Contents(size_t index) const {
     return &data_[sizeof(uint64_t) * index];
   }
@@ -243,34 +273,33 @@ class ObjectSource : public Source {
 }  // namespace
 
 bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
-  const size_t nic_count = std::max<size_t>(1, target.nics->size());
+  const size_t nic_count = target.nics->size();
   Sabotage sabotage;
   FaultyRdma faulty(target.rdma, &sabotage, settings.object_size, nic_count);
   Engine engine(
       target.s3,
       MakeEngineConfig(target, settings.threads, settings.requests_per_thread,
-                       settings.object_size),
+                       settings.object_size, kRegistrationsPerBuffer),
       &faulty);
   OwnedObjects owned(target.s3, target.parent, "faults");
   ObjectSource source(&owned, &sabotage, settings);
-  bool has_passed = true;
-  try {
+  return RunAndDelete(owned, [&] {
+    bool has_passed = true;
     for (const Transfer direction : {Transfer::kUpload, Transfer::kDownload}) {
       sabotage.Reset();
       source.Start(direction);
       engine.Run(source);
-      has_passed = sabotage.Passed(direction, nic_count) &&
-                   source.AllAccepted() && has_passed;
+      has_passed = sabotage.Passed(direction, nic_count) && has_passed;
+      if (source.accepted() != settings.objects) {
+        throw Error(StrFormat("only %zu of %zu objects were moved",
+                              source.accepted(), settings.objects));
+      }
     }
+    const bool is_right = source.wrong() == 0;
     std::printf("  %s  %zu of %zu objects are wrong\n",
-                source.wrong() == 0 ? "ok  " : "FAIL", source.wrong(),
-                settings.objects);
-    has_passed = has_passed && source.wrong() == 0;
-  } catch (const Error& e) {
-    std::printf("  FAIL  %s\n", e.what());
-    has_passed = false;
-  }
-  return owned.DeleteAll() && has_passed;
+                is_right ? "ok  " : "FAIL", source.wrong(), settings.objects);
+    return has_passed && is_right;
+  });
 }
 
 }  // namespace verbs3

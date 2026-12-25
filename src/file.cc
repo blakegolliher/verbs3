@@ -75,7 +75,11 @@ std::vector<std::string> NamesIn(const std::string& path) {
   if (TypeOf(path) != PathType::kDirectory) {
     return names;
   }
-  DirectoryReader reader(OpenAt(AT_FDCWD, path, O_RDONLY | O_DIRECTORY), path);
+  FileDescriptor directory = OpenAt(AT_FDCWD, path, O_RDONLY | O_DIRECTORY);
+  if (!directory.is_open()) {
+    ThrowSystemError(errno, "cannot read " + path);
+  }
+  DirectoryReader reader(std::move(directory), path);
   while (const std::optional<std::string> name = reader.Next()) {
     names.push_back(*name);
   }

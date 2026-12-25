@@ -34,8 +34,8 @@ bool operator==(const FileState& left, const FileState& right);
 // and modification time can tell.
 bool SameContent(const FileState& left, const FileState& right);
 
-// A directory can have millions of them, and most of them may be skipped. So
-// this is small, and has no descriptor.
+// A regular file of an upload. A directory can have millions of them, and most
+// of them may be skipped. So this is small, and has no descriptor.
 struct LocalFile {
   // Relative to the directory, or empty for the only file of the set.
   std::string name;
@@ -54,20 +54,21 @@ struct LocalFile {
 // Several threads can call the const functions at the same time.
 class FileSet {
  public:
-  // Both throw Error.
+  // Returns the set of only this file. Throws Error.
   static FileSet OfFile(const std::string& path);
-  // Reads the whole tree. Throws also Interrupted.
+  // Returns the set of all files below this directory. Throws Error or
+  // Interrupted.
   static FileSet OfDirectory(const std::string& path);
 
   FileSet(FileSet&&) = default;
   FileSet& operator=(FileSet&&) = default;
 
-  // Sorted by name.
+  // Returns all files, sorted by name.
   const std::vector<LocalFile>& files() const { return files_; }
-  // Everything in the directory that isn't a regular file, with the reason,
-  // sorted.
+  // Returns the names of everything in the directory that isn't a regular file,
+  // with the reason for the user, sorted.
   const std::vector<std::string>& skipped() const { return skipped_; }
-  // For the user. Use Open() to read the file.
+  // Returns the path for messages. Use Open() to read the file.
   std::string PathOf(const LocalFile& file) const { return path_ + file.name; }
   // Returns the index in files(), or nothing if there is no such file.
   std::optional<size_t> IndexOf(std::string_view name) const;
@@ -87,9 +88,10 @@ class FileSet {
   explicit FileSet(const std::string& path) : path_(path) {}
 
   // Adds what is in the directory with this name, which is empty for the root.
-  // Returns the names of the directories in it.
+  // Returns the names of the directories in it. Throws Error or Interrupted.
   std::vector<std::string> AddDirectory(const std::string& directory);
-  // Opens it without following symlinks below root_. Throws Error.
+  // Opens the file or directory without following symlinks below root_. Throws
+  // Error.
   FileDescriptor OpenWithoutLinks(const std::string& name, int flags) const;
 
   // What comes before every name.

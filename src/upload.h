@@ -22,9 +22,10 @@ namespace verbs3 {
 RunStats UploadFiles(const Options& options, const Session& session,
                      const FileSet& files, const S3Url& to);
 
-// Calls the check that follows an upload. Whatever happens there can't undo the
-// upload, and what it throws says so then.
-void VerifyUpload(const std::function<void()>& check);
+// Calls `ask`, which asks the store for what it has after an upload. If that
+// fails or is interrupted, throws an Error or Interrupted that says that the
+// upload took place, but isn't verified. So `ask` must not judge the answer.
+void VerifyUpload(const std::function<void()>& ask);
 
 }  // namespace verbs3
 

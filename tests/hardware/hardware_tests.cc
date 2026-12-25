@@ -12,6 +12,7 @@
 
 #include "cancel.h"
 #include "engine.h"
+#include "hardware/owned_objects.h"
 #include "memory_limits.h"
 #include "plan.h"
 #include "s3_url.h"
@@ -21,8 +22,8 @@
 namespace verbs3 {
 namespace {
 
-// What shells report for a program that Ctrl-C ended.
-constexpr int kInterruptedStatus = 130;
+// Deleting some hundred objects takes much less, unless the server is gone.
+constexpr double kCleanupSeconds = 300;
 
 }  // namespace
 
@@ -47,15 +48,26 @@ double ParseSeconds(const std::string& text) {
 }
 
 EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
-                              int requests_per_thread, size_t request_size) {
+                              int requests_per_thread, size_t request_size,
+                              size_t registrations) {
   Job job;
   job.request_size = request_size;
   job.threads = threads;
   job.concurrency = requests_per_thread;
-  job.registrations = target.nics->size();
+  job.registrations = target.nics->size() * registrations;
   EngineConfig config;
   config.buffers = PlanBuffers(job, CurrentMemoryLimits());
   return config;
+}
+
+bool RunAndDelete(OwnedObjects& owned, const std::function<bool()>& test) {
+  bool has_passed = false;
+  try {
+    has_passed = test();
+  } catch (const std::exception& e) {
+    std::printf("  FAIL  %s\n", e.what());
+  }
+  return owned.DeleteAll(kCleanupSeconds) && has_passed;
 }
 
 TestTarget TargetOf(const Session& session, const S3Url& parent) {
@@ -72,13 +84,13 @@ int HardwareTestMain(const char* name, const std::function<bool()>& test) {
   bool has_passed = false;
   try {
     has_passed = test() && !interrupted;
-    std::puts(has_passed ? "ALL PASSED" : "FAILED");
   } catch (const std::exception& e) {
     std::fflush(stdout);
     std::fprintf(stderr, "%s: %s\n", name, e.what());
   }
+  std::puts(has_passed ? "ALL PASSED" : "FAILED");
   if (interrupted) {
-    return kInterruptedStatus;
+    return kInterruptedExitCode;
   }
   return has_passed ? 0 : 1;
 }

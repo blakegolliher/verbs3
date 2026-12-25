@@ -9,6 +9,7 @@
 
 #include "protocol.h"
 #include "s3_message.h"
+#include "s3_url.h"
 #include "source.h"
 #include "util.h"
 
@@ -17,7 +18,7 @@ namespace verbs3 {
 std::string Describe(const Task& task) {
   const S3Request& request = task.request;
   std::string text =
-      request.method + " s3://" + request.bucket + "/" + request.key;
+      request.method + " " + FormatS3Url(request.bucket, request.key);
   if (task.size > 0) {
     text +=
         StrFormat(" (offset %" PRIu64 ", %zu bytes)", task.offset, task.size);
@@ -33,7 +34,7 @@ void LogRequest(const Task& task, const S3Response& response,
                 request.method.c_str(), request.key.c_str(), task.part + 1,
                 response.status, response.server_ip.c_str(),
                 HumanBytes(task.size).c_str(), response.seconds * 1000);
-  if (const auto* rdma = std::get_if<RdmaTransfer>(&request.payload)) {
+  if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
     text += ", x-amz-rdma-reply=" + response.Header("x-amz-rdma-reply");
     const std::string moved = response.Header("x-amz-rdma-bytes-transferred");
     if (!moved.empty()) {

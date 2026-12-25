@@ -3,6 +3,7 @@
 #include "arrival.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -11,15 +12,16 @@
 namespace verbs3 {
 namespace {
 
+// Returns a number that is different every time.
 uint64_t RandomNumber() {
   uint64_t number = 0;
   FillRandom(&number, sizeof(number));
   return number;
 }
 
-// Returns a random number when the program starts, and then the next one for
-// every request. Fresh random numbers would cost much more than the stamps of a
-// small request.
+// Returns a random number for the first request, and then the next number for
+// every other one. Fresh random numbers would cost much more than the stamps of
+// a small request.
 uint64_t NextSeed() {
   static std::atomic<uint64_t> next = RandomNumber();
   return next++;
@@ -28,8 +30,7 @@ uint64_t NextSeed() {
 // Returns a stamp that differs for every request and position, so a retry uses
 // other ones.
 uint64_t StampAt(uint64_t seed, size_t position) {
-  constexpr uint64_t kGoldenRatio = 0x9E3779B97F4A7C15ULL;
-  return (seed ^ position) * kGoldenRatio;
+  return SpreadBits(seed ^ position);
 }
 
 // Calls `visit(position, size)` for every stamp. The last one is at the very

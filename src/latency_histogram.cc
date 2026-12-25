@@ -38,7 +38,7 @@ void LatencyHistogram::Add(double seconds) {
   ++count_;
 }
 
-void LatencyHistogram::Add(const LatencyHistogram& other) {
+void LatencyHistogram::Merge(const LatencyHistogram& other) {
   for (size_t i = 0; i < buckets_.size(); ++i) {
     buckets_[i] += other.buckets_[i];
   }

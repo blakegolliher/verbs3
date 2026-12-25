@@ -21,19 +21,25 @@
 namespace verbs3 {
 namespace {
 
-// Throws Error unless the object is there with the size of the file.
+// Throws Error unless the object that was uploaded is there with this size.
 void CheckStoredSize(const Session& session, const S3Url& url, uint64_t size) {
-  const std::optional<ObjectInfo> object =
-      HeadObject(*OpenControlConnection(session), url.bucket, url.key);
-  if (!object) {
-    throw Error("s3://" + url.bucket + "/" + url.key +
-                " does not exist, although the server confirmed the upload");
-  }
-  if (object->size != size) {
-    throw Error("the stored object has the wrong size");
+  std::optional<ObjectInfo> object;
+  VerifyUpload([&] {
+    object = HeadObject(*OpenControlConnection(session), url.bucket, url.key);
+  });
+  // The check took place from here on. What it finds is worse than no check.
+  const std::string problem =
+      !object                ? " does not exist"
+      : object->size != size ? " has " + std::to_string(object->size) +
+                                   " bytes instead of " + std::to_string(size)
+                             : "";
+  if (!problem.empty()) {
+    throw Error(FormatS3Url(url.bucket, url.key) + problem +
+                ", although the server confirmed the upload");
   }
 }
 
+// Uploads the file. Throws Error or Interrupted.
 void Upload(const Options& options, const std::string& path, S3Url to) {
   switch (TypeOf(path)) {
     case PathType::kRegularFile:
@@ -51,11 +57,12 @@ void Upload(const Options& options, const std::string& path, S3Url to) {
   const Session session(options);
   const FileSet files = FileSet::OfFile(path);
   const RunStats stats = UploadFiles(options, session, files, to);
-  VerifyUpload(
-      [&] { CheckStoredSize(session, to, files.files().front().state.size); });
-  PrintResult("Uploaded", stats, options.transport, 1);
+  CheckStoredSize(session, to, files.files().front().state.size);
+  PrintResult("Uploaded", stats, options.transport, /*file_count=*/1);
 }
 
+// Downloads the object to a file or into a directory. Throws Error or
+// Interrupted.
 void Download(const Options& options, const S3Url& from,
               const std::string& to) {
   if (from.key.empty() || from.key.ends_with('/')) {
@@ -71,7 +78,7 @@ void Download(const Options& options, const S3Url& from,
   }
   const Session session(options);
   const RunStats stats = DownloadObject(options, session, from, path);
-  PrintResult("Downloaded", stats, options.transport, 1);
+  PrintResult("Downloaded", stats, options.transport, /*file_count=*/1);
 }
 
 }  // namespace

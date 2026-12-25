@@ -30,19 +30,21 @@ class IoPool {
   // throw.
   using Job = std::function<void(S3Connection& control)>;
 
-  // Requests on the connections end when `*cancel` is true. Both pointers must
-  // outlive the pool. Throws Error.
+  // Requests on the connections end when `*cancel` is true. `*s3` and `*cancel`
+  // must outlive the pool. Throws Error.
   IoPool(const S3Config* s3, size_t thread_count, const CancelFlag* cancel);
+  IoPool(const IoPool&) = delete;
+  IoPool& operator=(const IoPool&) = delete;
   // Finishes the jobs that are left. But the engine leaves none, because it
   // waits for the jobs of a run before the run ends.
   ~IoPool() = default;
-  IoPool(const IoPool&) = delete;
-  IoPool& operator=(const IoPool&) = delete;
 
-  // If this throws, the job will never run.
+  // Adds a job, which some thread runs soon. If this throws, the job will never
+  // run.
   void Submit(Job job);
 
  private:
+  // Runs jobs until the pool ends. This is what each thread does.
   void Work(const std::stop_token& stop, S3Connection& control);
 
   // One for each thread.

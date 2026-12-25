@@ -6,9 +6,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <ctime>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -24,7 +24,10 @@ namespace verbs3 {
 namespace {
 
 // The type of most of libcurl's numbers.
-using CurlLong = long;  // NOLINT
+using CurlLong = long;  // NOLINT(runtime/int,google-runtime-int)
+
+// A server that is there answers much sooner.
+constexpr CurlLong kConnectTimeoutSeconds = 5;
 
 // How long a request that may change something can go on after it was
 // cancelled.
@@ -35,7 +38,7 @@ constexpr CurlLong kBaseTimeoutMs = 60'000;
 constexpr size_t kPayloadBytesPerMs = 10'000;
 
 // The most of a body that is hashed for the signature.
-constexpr size_t kMaxHashedBytes = 1 << 20;
+constexpr size_t kMaxHashedBytes = kMib;
 
 // Older versions of libcurl tell only the debug callback about a request, and
 // only once it is sent. So OnSend() can't stop the second one there, but
@@ -56,14 +59,15 @@ bool HasBody(const S3Request& request) {
 void CheckPayload(const S3Request& request) {
   const std::string& method = request.method;
   bool is_possible = true;
-  if (const auto* upload = std::get_if<HttpUpload>(&request.payload)) {
+  if (const auto* const upload = std::get_if<HttpUpload>(&request.payload)) {
     is_possible =
         HasBody(request) && (upload->data != nullptr || upload->size == 0);
-  } else if (const auto* download =
+  } else if (const auto* const download =
                  std::get_if<HttpDownload>(&request.payload)) {
     is_possible =
         method == "GET" && (download->data != nullptr || download->size == 0);
-  } else if (const auto* rdma = std::get_if<RdmaTransfer>(&request.payload)) {
+  } else if (const auto* const rdma =
+                 std::get_if<RdmaTransfer>(&request.payload)) {
     is_possible = (method == "GET" || method == "PUT") && rdma->size > 0 &&
                   !rdma->token.empty();
   }
@@ -72,14 +76,15 @@ void CheckPayload(const S3Request& request) {
   }
 }
 
+// Returns the size of the payload, whichever way it moves.
 size_t PayloadSize(const Payload& payload) {
-  if (const auto* upload = std::get_if<HttpUpload>(&payload)) {
+  if (const auto* const upload = std::get_if<HttpUpload>(&payload)) {
     return upload->size;
   }
-  if (const auto* download = std::get_if<HttpDownload>(&payload)) {
+  if (const auto* const download = std::get_if<HttpDownload>(&payload)) {
     return download->size;
   }
-  if (const auto* rdma = std::get_if<RdmaTransfer>(&payload)) {
+  if (const auto* const rdma = std::get_if<RdmaTransfer>(&payload)) {
     return rdma->size;
   }
   return 0;
@@ -87,11 +92,11 @@ size_t PayloadSize(const Payload& payload) {
 
 // Returns the time in the form that x-amz-date needs.
 std::string CurrentTime() {
-  const time_t now = time(nullptr);
-  tm utc{};
+  const std::time_t now = std::time(nullptr);
+  std::tm utc = {};
   gmtime_r(&now, &utc);
-  char text[32];
-  strftime(text, sizeof(text), "%Y%m%dT%H%M%SZ", &utc);
+  char text[sizeof("20261231T235959Z")];
+  std::strftime(text, sizeof(text), "%Y%m%dT%H%M%SZ", &utc);
   return text;
 }
 
@@ -110,18 +115,19 @@ std::string ContentHash(const Payload& payload) {
 // Returns the head of a request or response without the parts that would allow
 // to replay or forge a request.
 std::string WithoutSecrets(const std::string& head) {
-  if (head.empty()) {
-    return "";
-  }
-  std::istringstream input(head);
   std::string output;
-  for (std::string line; std::getline(input, line);) {
+  size_t start = 0;
+  while (start < head.size()) {
+    // Without a line end, the rest is the last line.
+    const size_t end = std::min(head.find('\n', start), head.size() - 1) + 1;
+    std::string line = head.substr(start, end - start);
     for (const char* secret : {"authorization:", "x-amz-security-token:"}) {
       if (ToLower(line).starts_with(secret)) {
-        line = std::string(secret) + " [removed]\r";
+        line = std::string(secret) + " [removed]\r\n";
       }
     }
-    output += line + "\n";
+    output += line;
+    start = end;
   }
   return output;
 }
@@ -180,7 +186,7 @@ void S3Connection::ConfigureConnection() {
   Set(CURLOPT_NOSIGNAL, 1L);
   Set(CURLOPT_TCP_NODELAY, 1L);
   Set(CURLOPT_TCP_KEEPALIVE, 1L);
-  Set(CURLOPT_CONNECTTIMEOUT, 5L);
+  Set(CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
   Set(CURLOPT_PROXY, "");  // Overrides the environment.
   // Connects to our address whatever the host is, and to the same port. URL,
   // Host and TLS keep the host name.
@@ -270,7 +276,7 @@ StringMap S3Connection::SignedHeaders(const S3Request& request,
   if (!config_->session_token.empty()) {
     headers["x-amz-security-token"] = config_->session_token;
   }
-  if (const auto* rdma = std::get_if<RdmaTransfer>(&request.payload)) {
+  if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
     headers["x-amz-rdma-token"] = rdma->token;
   }
   headers["authorization"] =
@@ -290,8 +296,6 @@ void S3Connection::SetHeaders(const StringMap& headers) {
   header_list_ = std::move(list);
 }
 
-// Tells libcurl everything that differs between requests. All of it is set
-// every time, so nothing is left of the request before.
 void S3Connection::Configure(const S3Request& request, const Target& target) {
   std::string url = (endpoint().tls ? "https://" : "http://") +
                     endpoint().Authority() + target.path;
@@ -315,8 +319,6 @@ void S3Connection::Configure(const S3Request& request, const Target& target) {
   ConfigureSizes(request.payload);
 }
 
-// Sets the sizes of libcurl's buffers and the time limit. Large buffers make
-// TCP fast, but they are a waste for the many requests that have no body.
 void S3Connection::ConfigureSizes(const Payload& payload) {
   const auto* const upload = std::get_if<HttpUpload>(&payload);
   const auto* const download = std::get_if<HttpDownload>(&payload);
@@ -374,8 +376,6 @@ void S3Connection::ExplainFailure(CURLcode result) {
   }
 }
 
-// Another local address can mean another NIC. Then the reply says nothing about
-// the RDMA data, see route.h.
 void S3Connection::CheckLocalAddress() {
   const char* used = nullptr;
   const CURLcode error =
@@ -391,13 +391,13 @@ void S3Connection::CheckLocalAddress() {
 }
 
 void S3Connection::Pause(double seconds) {
-  // So often it looks whether it is cancelled.
-  constexpr double kMaxStep = 0.02;
+  // After each step, this looks whether it is cancelled.
+  constexpr double kMaxStepSeconds = 0.02;
   const double start = Now();
   double left = seconds;
   while (left > 0 && !Cancelled()) {
     std::this_thread::sleep_for(
-        std::chrono::duration<double>(std::min(left, kMaxStep)));
+        std::chrono::duration<double>(std::min(left, kMaxStepSeconds)));
     left = start + seconds - Now();
   }
   busy_seconds_ += Now() - start;
@@ -415,10 +415,6 @@ size_t S3Connection::Contain(const Callback& callback) noexcept {
   }
 }
 
-// libcurl calls this before it sends a request, and does so again if a
-// connection that worked before closes without an answer. But by then the
-// server can have done what the request asks for, or it is still at it and uses
-// the RDMA buffer.
 int S3Connection::OnSend(void* self, char* /*server_ip*/, char* /*local_ip*/,
                          int /*server_port*/, int /*local_port*/) {
   S3Connection& connection = *static_cast<S3Connection*>(self);

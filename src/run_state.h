@@ -46,11 +46,12 @@ class RunState {
 
   // Returns true if the run has to end.
   bool stopped() const { return stop_; }
-  // Is true as soon as the run has to end. Lives as long as this object.
+  // Returns what stopped() looks at. It lives as long as this object.
   const CancelFlag& stop_flag() const { return stop_; }
 
   // Notes that a request has to be repeated, after so many failed attempts.
   void AddRetry(int failures, const std::string& problem);
+  // Returns what AddRetry() has noted since Reset().
   RetryStats retries() const;
 
  private:

@@ -31,14 +31,15 @@ uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file);
 // request, too.
 uint32_t PartCount(uint64_t file_size, uint64_t part_size);
 
+// What a job needs, and what the user wants for it.
 struct Job {
   // The most payload of a single request.
   uint64_t request_size = 0;
   // How many there are in all. UINT64_MAX means that there is no end.
   uint64_t requests = UINT64_MAX;
-  // The most that the user wants. 0 leaves the choice to PlanBuffers().
+  // The most threads that the user wants, or 0 to let PlanBuffers() choose.
   int threads = 0;
-  // Requests in flight per thread. The same goes for this.
+  // The most requests in flight per thread that the user wants, or 0.
   int concurrency = 0;
   // How often every buffer is registered: once per NIC, and 0 times for TCP.
   // Every registration counts as locked memory of its own, even though all are
@@ -46,12 +47,13 @@ struct Job {
   size_t registrations = 0;
 };
 
+// How many requests are in flight, and the buffers for them.
 struct BufferPlan {
   int threads = 1;
   int concurrency = 1;
   uint64_t request_size = 0;
-  // Why there is less in flight than what would be fastest. Empty if that isn't
-  // so.
+  // Why there is less in flight than what would be fastest, or empty if there
+  // is as much.
   std::string limit;
 
   // Returns the number of requests in flight. Each has a buffer.

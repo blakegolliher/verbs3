@@ -3,6 +3,7 @@
 #include "util.h"
 
 #include <cstdint>
+#include <string_view>
 
 #include "support/testing.h"
 

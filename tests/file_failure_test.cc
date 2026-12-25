@@ -6,12 +6,14 @@
 // end of a command.
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <cstddef>
 #include <ctime>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cancel.h"
@@ -30,14 +32,17 @@
 namespace verbs3 {
 namespace {
 
-constexpr size_t kPart = 5 << 20;
+constexpr size_t kPart = 5 * kMib;
 constexpr size_t kSize = 2 * kPart + 1000;
 constexpr char kObject[] = "s3://bucket/object";
 
 // A file of its own, and a store for the only object.
 class Fixture {
  public:
-  Fixture() { directory().Write("file", data_); }
+  Fixture() {
+    home_.SetKeys();
+    directory().Write("file", data_);
+  }
 
   const TemporaryDirectory& directory() const { return home_.directory(); }
   FakeStore& store() { return store_; }
@@ -64,7 +69,7 @@ class Fixture {
     return options;
   }
 
-  // Returns whether nothing but the file is in the directory.
+  // Returns true if nothing but the file is in the directory.
   bool HasNoOtherFiles() const {
     return directory().Names() == std::vector<std::string>{"file"};
   }
@@ -119,6 +124,13 @@ TEST(WorksWithoutDirectIo) {
   EXPECT(fixture.ReadFile() == newer);
 }
 
+TEST(DirectoriesThatCannotBeReadAreNamed) {
+  const TemporaryDirectory directory;
+  FailFileCalls(FileCall::kOpenAt, EACCES);
+  EXPECT_ERROR(NamesIn(directory.path()),
+               "cannot read " + directory.path() + ": Permission denied");
+}
+
 TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
   const struct {
     FileCall call;
@@ -127,8 +139,8 @@ TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
   } cases[] = {
       {FileCall::kOpenAt, EACCES, "Permission denied"},
       {FileCall::kFcntl, EIO, "cannot choose direct I/O"},
-      {FileCall::kPosixFallocate, ENOSPC, "No space left on device"},
-      {FileCall::kPosixFallocate, EFBIG, "File too large"},
+      {FileCall::kFallocate, ENOSPC, "No space left on device"},
+      {FileCall::kFallocate, EFBIG, "File too large"},
       {FileCall::kPwrite, EIO, "Input/output error"},
       {FileCall::kPwrite, ENOSPC, "No space left on device"},
       {FileCall::kFtruncate, EIO, "Input/output error"},
@@ -139,7 +151,7 @@ TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
     Fixture fixture;
     fixture.store().Put("object", std::string(kSize, 'n'));
     FailFileCalls(test_case.call, test_case.error);
-    errno = 0;
+    errno = 0;  // An older error must not be what the message is made of.
     EXPECT_ERROR(fixture.Download(), test_case.message);
     EXPECT_ERROR(fixture.Download(), fixture.FilePath());
     StopFileFailures();
@@ -154,7 +166,8 @@ TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
 TEST(InterruptCountsUntilTheFileIsPublished) {
   const auto interrupt = [] {
     interrupted = true;
-    usleep(100000);  // The engine needs some time to notice it.
+    // The engine needs some time to notice it.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
   };
   Fixture fixture;
   const std::string newer(kPart, 'n');
@@ -169,8 +182,9 @@ TEST(InterruptCountsUntilTheFileIsPublished) {
   BeforeFileCall(FileCall::kRename, interrupt);
   const std::string output =
       testing::OutputOf([&fixture] { fixture.Download(); });
+  EXPECT(interrupted);
   EXPECT(fixture.ReadFile() == newer);
-  EXPECT(output.find("Downloaded " + HumanBytes(kPart)) != std::string::npos);
+  EXPECT_CONTAINS(output, "Downloaded " + HumanBytes(kPart));
   interrupted = false;
 }
 
@@ -187,7 +201,7 @@ TEST(InterruptCountsAlsoIfEverythingIsSkipped) {
   options.skip_unchanged = true;
   const std::string output =
       testing::OutputOf([&options] { EXPECT_EQ(RunSync(options), 0); });
-  EXPECT(output.find("Nothing to upload.") != std::string::npos);
+  EXPECT_CONTAINS(output, "Nothing to upload.");
 
   // After the listing, sync looks at each file once more, and there is only
   // one. So nothing else but the end follows.
@@ -207,7 +221,9 @@ TEST(OnlyFilesAreReplaced) {
   fixture.directory().MakePipe("pipe");
   const std::string pipe = fixture.directory().PathOf("pipe");
   EXPECT_ERROR(fixture.Copy(kObject, pipe), "not a regular file");
-  EXPECT(TypeOf(pipe) == PathType::kOther);
+  struct stat status{};
+  EXPECT_EQ(lstat(pipe.c_str(), &status), 0);
+  EXPECT(S_ISFIFO(status.st_mode));
   EXPECT(fixture.store().log().empty());
 }
 
@@ -217,7 +233,7 @@ TEST(EmptyFilesClaimNoTransport) {
   fixture.store().Put("object", "");
   const std::string output =
       testing::OutputOf([&fixture] { fixture.Download(); });
-  EXPECT(output.find("Downloaded an empty file") != std::string::npos);
+  EXPECT_CONTAINS(output, "Downloaded an empty file");
 }
 
 TEST(InterruptedCallsAreRepeated) {
@@ -229,10 +245,13 @@ TEST(InterruptedCallsAreRepeated) {
 
   const std::string newer(kSize, 'n');
   fixture.store().Put("object", newer);
-  FailFileCalls(FileCall::kPwrite, EINTR);
-  fixture.Download();
-  EXPECT_EQ(FailedFileCalls(), 1);
-  EXPECT(fixture.ReadFile() == newer);
+  for (const FileCall call : {FileCall::kPwrite}) {
+    fixture.directory().Write("file", "older");
+    FailFileCalls(call, EINTR);
+    fixture.Download();
+    EXPECT_EQ(FailedFileCalls(), 1);
+    EXPECT(fixture.ReadFile() == newer);
+  }
 }
 
 }  // namespace

@@ -30,7 +30,7 @@ namespace verbs3 {
 namespace {
 
 // Calls `visit` for every object below `to` that belongs to a file of the set,
-// with the index of that file.
+// with the index of that file. Throws Error or Interrupted.
 void ForEachStoredFile(
     const FileSet& files, S3Connection& connection, const S3Url& to,
     const std::function<void(size_t, const ListedObject&)>& visit) {
@@ -48,7 +48,7 @@ void ForEachStoredFile(
 
 // Removes the files that the bucket has with the same size and a later date.
 // That is all it looks at, and a file can still change afterwards. Returns how
-// many files that were.
+// many files that were. Throws Error or Interrupted.
 size_t RemoveUnchanged(FileSet& files, S3Connection& connection,
                        const S3Url& to) {
   std::vector<bool> is_stored(files.files().size());
@@ -63,11 +63,11 @@ size_t RemoveUnchanged(FileSet& files, S3Connection& connection,
   return files.RemoveUnchanged(is_stored);
 }
 
-// Returns how many objects are missing or have the wrong size, after printing
-// each of them.
+// Prints every object that is missing or has the wrong size. Returns how many
+// there are. Throws Error or Interrupted.
 size_t CountWrongObjects(const FileSet& files, S3Connection& connection,
                          const S3Url& to) {
-  // By file. Nothing if there is no such object.
+  // By the index of the file. Nothing if there is no such object.
   std::vector<std::optional<uint64_t>> stored_sizes(files.files().size());
   ForEachStoredFile(files, connection, to,
                     [&](size_t index, const ListedObject& object) {
@@ -91,6 +91,7 @@ size_t CountWrongObjects(const FileSet& files, S3Connection& connection,
   return wrong;
 }
 
+// Prints what isn't going to be uploaded.
 void PrintSkipped(const FileSet& files, size_t unchanged) {
   for (const std::string& name : files.skipped()) {
     std::printf("Skipped %s\n", name.c_str());

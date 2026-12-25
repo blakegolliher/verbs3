@@ -3,8 +3,8 @@
 //
 // An RDMA NIC for tests without hardware. It keeps a table of registered memory
 // in this process, and FakeStore moves data through it like a real server does.
-// It can stand for several NICs: in the tokens, their addresses are 127.0.0.1,
-// 127.0.0.2 and so on.
+// It stands for two NICs. In the tokens, their addresses are 127.0.0.1 and
+// 127.0.0.2.
 //
 // It says nothing about the behavior or the ordering of real hardware.
 #ifndef VERBS3_TESTS_SUPPORT_FAKE_NIC_H_
@@ -25,6 +25,7 @@
 
 namespace verbs3 {
 
+// Any thread can call the functions.
 class FakeNic : public Rdma {
  public:
   std::unique_ptr<RdmaBuffer> RegisterBuffer(void* data,
@@ -63,6 +64,7 @@ class FakeNic : public Rdma {
 
  private:
   class Registration;
+  // Memory that is registered.
   struct Range {
     uint64_t address = 0;
     uint64_t size = 0;

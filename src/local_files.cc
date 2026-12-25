@@ -23,10 +23,12 @@
 namespace verbs3 {
 namespace {
 
+// Returns true if both are the same moment.
 bool SameTime(const timespec& left, const timespec& right) {
   return left.tv_sec == right.tv_sec && left.tv_nsec == right.tv_nsec;
 }
 
+// Returns what matters of the status here.
 FileState StateFrom(const struct stat& status) {
   return {.size = static_cast<uint64_t>(status.st_size),
           .modified = status.st_mtim,
@@ -135,10 +137,10 @@ std::optional<size_t> FileSet::IndexOf(std::string_view name) const {
   return static_cast<size_t>(found - files_.begin());
 }
 
-// Component by component, because O_NOFOLLOW only cares about the last one.
-// openat2() can do this in one call, but not before Linux 5.6.
 FileDescriptor FileSet::OpenWithoutLinks(const std::string& name,
                                          int flags) const {
+  // This goes component by component, because O_NOFOLLOW only cares about the
+  // last one. openat2() can do it in one call, but not before Linux 5.6.
   FileDescriptor directory;  // Open unless it is root_.
   const auto open_next = [&](const std::string& component, int with_flags) {
     return OpenAt(directory.is_open() ? directory.get() : root_.get(),

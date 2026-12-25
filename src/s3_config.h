@@ -11,6 +11,7 @@
 
 namespace verbs3 {
 
+// A server, or several behind one name.
 struct Endpoint {
   bool tls = false;
   // As the user wrote it.
@@ -34,6 +35,7 @@ struct Path {
   std::string source;
 };
 
+// Everything that a connection needs to know.
 struct S3Config {
   std::vector<Endpoint> endpoints;
   std::vector<Path> paths;
@@ -42,10 +44,11 @@ struct S3Config {
   std::string secret_key;
   // Empty unless the keys are temporary.
   std::string session_token;
-  // With the certificates to trust. Empty means libcurl's default.
+  // The file with the certificates to trust. Empty means libcurl's default.
   std::string ca_file;
   // Accepts any TLS certificate.
   bool insecure = false;
+  // See Options::verbose.
   int verbose = 0;
 };
 

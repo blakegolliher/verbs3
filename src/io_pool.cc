@@ -25,9 +25,11 @@ IoPool::IoPool(const S3Config* s3, size_t thread_count,
   }
   threads_.reserve(thread_count);
   for (const auto& connection : connections_) {
+    S3Connection* const control = connection.get();
     threads_.push_back(
-        StartThread([this, &control = *connection](
-                        const std::stop_token& stop) { Work(stop, control); }));
+        StartThread([this, control](const std::stop_token& stop) {
+          Work(stop, *control);
+        }));
   }
 }
 

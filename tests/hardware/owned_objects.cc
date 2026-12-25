@@ -9,9 +9,9 @@
 #include <mutex>
 #include <string>
 
+#include "cancel.h"
 #include "s3_config.h"
 #include "s3_connection.h"
-#include "s3_message.h"
 #include "s3_operations.h"
 #include "s3_url.h"
 #include "scratch.h"
@@ -22,6 +22,7 @@ namespace {
 
 constexpr int kDeleteAttempts = 3;
 
+// Returns a number that no other run has, for a prefix.
 std::string RandomId() {
   uint64_t id = 0;
   FillRandom(&id, sizeof(id));
@@ -32,24 +33,22 @@ std::string RandomId() {
 std::string DeleteAndConfirm(S3Connection& connection,
                              const std::string& bucket,
                              const std::string& key) {
-  S3Request request;
-  request.bucket = bucket;
-  request.key = key;
-  std::string problem;
-  for (int attempt = 0; attempt < kDeleteAttempts; ++attempt) {
-    request.method = "DELETE";
-    const S3Response deleted = connection.Run(request);
-    request.method = "HEAD";
-    const S3Response found = connection.Run(request);
-    if (const std::string kept = KeptVersionProblem(deleted); !kept.empty()) {
-      return kept;
+  try {
+    for (int attempt = 1; attempt <= kDeleteAttempts; ++attempt) {
+      std::string problem = DeleteObject(connection, bucket, key);
+      if (!problem.empty()) {
+        return problem;
+      }
+      if (!HeadObject(connection, bucket, key)) {
+        return "";
+      }
+      // An upload that got no answer may have arrived just now.
+      connection.Pause(RetryDelay(attempt));
     }
-    if (found.status == 404) {
-      return "";
-    }
-    problem = deleted.HttpSucceeded() ? "it still exists" : deleted.ErrorText();
+  } catch (const Error& e) {
+    return e.what();
   }
-  return problem;
+  return "it still exists";
 }
 
 }  // namespace
@@ -59,11 +58,12 @@ OwnedObjects::OwnedObjects(const S3Config* config, const S3Url& parent,
     : config_(*config),
       bucket_(parent.bucket),
       prefix_(parent.key + test + "-" + RandomId() + "/") {
-  S3Connection connection(&config_, 0);
+  S3Connection connection(&config_, /*index=*/0);
   RequireUnversionedBucket(connection, bucket_, prefix_);
   // Somebody has to find them if this process gets killed.
-  std::printf("The objects of this run are below s3://%s/%s\n", bucket_.c_str(),
-              prefix_.c_str());
+  std::printf("The objects of this run are below %s\n",
+              FormatS3Url(bucket_, prefix_).c_str());
+  std::fflush(stdout);
 }
 
 std::string OwnedObjects::Claim(const std::string& name) {
@@ -73,30 +73,25 @@ std::string OwnedObjects::Claim(const std::string& name) {
   return key;
 }
 
-size_t OwnedObjects::size() const {
-  const std::lock_guard lock(mutex_);
-  return keys_.size();
-}
-
-bool OwnedObjects::DeleteAll() {
+bool OwnedObjects::DeleteAll(double seconds) {
   const std::lock_guard lock(mutex_);
   if (keys_.empty()) {
     return true;
   }
-  S3Connection connection(&config_, 0);
+  S3Connection connection(&config_, /*index=*/0);
+  connection.CancelAt(Now() + seconds);
   size_t left = 0;
   for (const std::string& key : keys_) {
     const std::string problem = DeleteAndConfirm(connection, bucket_, key);
     if (!problem.empty()) {
       ++left;
-      std::printf("  NOT DELETED  s3://%s/%s: %s\n", bucket_.c_str(),
-                  key.c_str(), problem.c_str());
+      std::printf("  NOT DELETED  %s: %s\n", FormatS3Url(bucket_, key).c_str(),
+                  problem.c_str());
     }
   }
   if (left > 0) {
-    std::printf(
-        "  %zu of this run's %zu objects may be left below s3://%s/%s\n", left,
-        keys_.size(), bucket_.c_str(), prefix_.c_str());
+    std::printf("  %zu of this run's %zu objects may be left below %s\n", left,
+                keys_.size(), FormatS3Url(bucket_, prefix_).c_str());
   }
   return left == 0;
 }

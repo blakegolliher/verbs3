@@ -17,7 +17,9 @@
 
 namespace verbs3 {
 
+// Texts by name, such as headers.
 using StringMap = std::map<std::string, std::string>;
+// The same in a certain order, and with any number of texts for a name.
 using StringPairs = std::vector<std::pair<std::string, std::string>>;
 
 // Returns the text as a part of a URL.
@@ -27,7 +29,7 @@ std::string UriEncodePath(std::string_view path);
 // Returns the query of a URL in the form that is signed: encoded and in order.
 std::string CanonicalQuery(const StringPairs& query);
 
-// Throws Error.
+// Returns the SHA-256 hash of the data, in hexadecimal digits. Throws Error.
 std::string Sha256Hex(const void* data, size_t size);
 
 // Signs requests as one user.
@@ -35,6 +37,8 @@ class Signer {
  public:
   // `config` must outlive this.
   explicit Signer(const S3Config* config) : config_(config) {}
+  Signer(const Signer&) = delete;
+  Signer& operator=(const Signer&) = delete;
 
   // Returns the value of the Authorization header. Path and query must be
   // encoded as in the URL. All of the headers are signed. Their names are in
@@ -45,7 +49,8 @@ class Signer {
 
  private:
   const S3Config* const config_;
-  // Deriving a key is expensive, and it is valid for a whole day.
+  // The key that signs the requests of the day key_date_. Deriving one is
+  // expensive.
   std::string key_;
   std::string key_date_;
 };

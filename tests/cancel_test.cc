@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// How requests, pauses and runs end early, and how often they are repeated.
 #include "cancel.h"
 
 #include <atomic>
@@ -33,6 +35,7 @@ TEST(RetryDelaysGrowUpToALimit) {
   }
 }
 
+// Returns how long the function takes.
 double SecondsFor(const std::function<void()>& function) {
   const double start = Now();
   function();
@@ -57,13 +60,16 @@ TEST(PausesEndWhenTheyAreCancelled) {
   const FakeStore store;
   const S3Config config = store.Config();
   S3Connection connection(&config, 0);
-  EXPECT(SecondsFor([&] { connection.Pause(0.1); }) >= 0.1);
+  EXPECT_GE(SecondsFor([&] { connection.Pause(0.1); }), 0.1);
 
   CancelFlag cancel{false};
   connection.CancelOn(&cancel);
-  const CancelSoon soon(&cancel);
-  const double seconds = SecondsFor([&] { connection.Pause(60); });
-  EXPECT(seconds > 0.09 && seconds < 1);
+  const double seconds = SecondsFor([&] {
+    const CancelSoon soon(&cancel);
+    connection.Pause(60);
+  });
+  EXPECT_GE(seconds, 0.1);
+  EXPECT_LT(seconds, 1);
 }
 
 TEST(DeadlinesEndEverything) {
@@ -81,7 +87,7 @@ TEST(DeadlinesEndEverything) {
   const double seconds = SecondsFor(
       [&] { is_aborted = AbortUpload(connection, "bucket", "key", "id"); });
   EXPECT(!is_aborted);
-  EXPECT(seconds < 1);
+  EXPECT_LT(seconds, 1);
   EXPECT_EQ(store.Count("DELETE"), 2U);
 
   const size_t before = store.log().size();
@@ -99,6 +105,7 @@ TEST(CancelledWritesCanStillGetTheirAnswer) {
     return fault;
   });
   const S3Config config = store.Config();
+  // A request that is cancelled soon, and what became of it.
   struct Attempt {
     const char* method;
     bool only_reads;
@@ -162,7 +169,7 @@ TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   const S3Config config = store.Config();
   EngineConfig engine_config;
   engine_config.buffers.request_size = 10;
-  engine_config.retry_delay = [](int) { return 0.001; };
+  engine_config.retry_delay = [](int /*failures*/) { return 0.001; };
   Engine engine(&config, engine_config, nullptr);
   SingleObject source;
   const RunStats stats = engine.Run(source);

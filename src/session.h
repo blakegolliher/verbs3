@@ -40,7 +40,8 @@ class Session {
                   uint64_t requests = UINT64_MAX) const;
 
  private:
-  // Decides which NICs to use, and which one each path goes through.
+  // Decides which NICs to use, and which one each path goes through. Throws
+  // Error.
   void ChooseNics(const Options& options);
 
   S3Config s3_;

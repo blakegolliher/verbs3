@@ -14,16 +14,18 @@
 
 namespace verbs3 {
 
+// What a listing says about an object.
 struct ListedObject {
   std::string key;
   uint64_t size = 0;
   time_t modified = 0;
 };
 
+// One answer of the server, which has at most 1,000 objects.
 struct ListingPage {
   std::vector<ListedObject> objects;
   // The token to ask for the next page with. Empty if this is the last one.
-  std::string next;
+  std::string next_token;
 };
 
 // Reads the answer to a ListObjectsV2 request. Throws Error if anything in it

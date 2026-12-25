@@ -21,6 +21,8 @@ class FileDescriptor {
  public:
   FileDescriptor() = default;
   explicit FileDescriptor(int descriptor) : descriptor_(descriptor) {}
+  FileDescriptor(const FileDescriptor&) = delete;
+  FileDescriptor& operator=(const FileDescriptor&) = delete;
   FileDescriptor(FileDescriptor&& other) noexcept
       : descriptor_(other.Release()) {}
   FileDescriptor& operator=(FileDescriptor&& other) noexcept {
@@ -34,8 +36,9 @@ class FileDescriptor {
 
   bool is_open() const { return descriptor_ >= 0; }
   int get() const { return descriptor_; }
-  // Gives up the ownership.
+  // Returns the descriptor and gives up the ownership.
   int Release();
+  // Closes the descriptor, if there is one.
   void Close();
 
  private:
@@ -61,10 +64,12 @@ class DirectoryReader {
   // Takes the ownership of the directory, which must be open for reading.
   // `path` is for error messages. Throws Error.
   DirectoryReader(FileDescriptor directory, const std::string& path);
+  DirectoryReader(const DirectoryReader&) = delete;
+  DirectoryReader& operator=(const DirectoryReader&) = delete;
 
   // Returns the next name, or nothing at the end. Throws Error.
   std::optional<std::string> Next();
-  // The directory, to open what Next() returned relative to it.
+  // Returns the directory, to open what Next() returned relative to it.
   int descriptor() const { return dirfd(stream_.get()); }
 
  private:
@@ -80,6 +85,7 @@ class DirectoryReader {
 // is no such directory. Throws Error if it can't be read.
 std::vector<std::string> NamesIn(const std::string& path);
 
+// What can be at a path.
 enum class PathType { kMissing, kRegularFile, kDirectory, kOther };
 // Returns what is at `path`, after following symlinks. Throws Error if that is
 // impossible to say.

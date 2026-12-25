@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// The XML that a server can send, and what isn't XML.
 #include "xml.h"
 
 #include <cstddef>
+#include <optional>
 #include <string>
 
 #include "support/testing.h"
@@ -10,8 +13,9 @@
 namespace verbs3 {
 namespace {
 
+// Returns the text of this child of the root element.
 std::string Value(const std::string& document, const char* child) {
-  const auto root = ParseXml(document);
+  const std::optional<XmlElement> root = ParseXml(document);
   return root ? root->Value(child) : "(broken)";
 }
 
@@ -79,11 +83,7 @@ constexpr const char* kBrokenDocuments[] = {"",
 
 TEST(BrokenDocumentsHaveNoRoot) {
   for (const char* text : kBrokenDocuments) {
-    if (ParseXml(text)) {
-      EXPECT_EQ(std::string(text), "refused");
-    } else {
-      EXPECT(true);
-    }
+    EXPECT_OR_SAY(!ParseXml(text), std::string("accepted: ") + text);
   }
   const std::string whole = "<?xml version='1.0'?><A x='1'><B>&lt;</B><C/></A>";
   EXPECT(ParseXml(whole).has_value());

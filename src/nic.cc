@@ -26,6 +26,8 @@ namespace {
 constexpr int kLastPort = 255;
 constexpr int kGidTableSize = 256;
 
+// Returns the directory of an RDMA device, or that of all devices for an empty
+// name.
 std::string DirectoryOf(const std::string& sysfs, const std::string& ibdev) {
   return sysfs + "/class/infiniband/" + ibdev;
 }
@@ -64,6 +66,7 @@ std::optional<Nic> NicAt(const std::string& sysfs, const std::string& ibdev,
   return nic;
 }
 
+// Returns true if the list has a NIC with the same name, port and address.
 bool Contains(const std::vector<Nic>& nics, const Nic& wanted) {
   return std::any_of(nics.begin(), nics.end(), [&wanted](const Nic& nic) {
     return nic.ibdev == wanted.ibdev && nic.port == wanted.port &&
@@ -82,8 +85,9 @@ void AddNicsOfPort(const std::string& sysfs, const std::string& ibdev, int port,
   }
 }
 
-// Reads a file such as "Global tclass=106", which is empty if the system sets
-// no traffic class. The driver uses it for all RDMA traffic of the port.
+// Fills in the traffic class of the NIC. The file says something like "Global
+// tclass=106", or nothing if the system sets none. The driver uses it for all
+// RDMA traffic of the port.
 void ReadTrafficClass(const std::string& path, Nic& nic) {
   constexpr std::string_view kName = "Global tclass=";
   const std::string line = ReadLine(path);
@@ -93,16 +97,18 @@ void ReadTrafficClass(const std::string& path, Nic& nic) {
     nic.has_unclear_traffic_class = false;
     return;
   }
-  nic.traffic_class = ParseInt(line.substr(start + kName.size()), 0, 255);
+  nic.traffic_class =
+      ParseInt(line.substr(start + kName.size()), 0, kMaxTrafficClass);
   nic.has_unclear_traffic_class = !nic.traffic_class.has_value();
 }
 
 }  // namespace
 
 std::string LocalAddressFor(const std::string& server_ip) {
+  constexpr uint16_t kAnyPort = 80;  // The route doesn't depend on it.
   sockaddr_in server = {};
   server.sin_family = AF_INET;
-  server.sin_port = htons(80);
+  server.sin_port = htons(kAnyPort);
   if (inet_pton(AF_INET, server_ip.c_str(), &server.sin_addr) != 1) {
     throw Error("not an IPv4 address: " + server_ip);
   }
@@ -133,15 +139,18 @@ std::vector<Nic> RoceNics(const std::string& sysfs) {
   return nics;
 }
 
-void ReadDetails(Nic& nic, const std::string& sysfs) {
+Nic WithDetails(const Nic& nic, const std::string& sysfs) {
+  Nic detailed = nic;
   const std::string device = DirectoryOf(sysfs, nic.ibdev);
   const std::string port = std::to_string(nic.port);
-  nic.rate = ReadLine(device + "/ports/" + port + "/rate");
-  nic.ethernet_mtu = ParseInt(
+  detailed.rate = ReadLine(device + "/ports/" + port + "/rate");
+  detailed.ethernet_mtu = ParseInt(
       ReadLine(sysfs + "/class/net/" + nic.netdev + "/mtu"), 1, INT_MAX);
   // It says -1 if the machine has no such nodes, or doesn't tell.
-  nic.numa_node = ParseInt(ReadLine(device + "/device/numa_node"), 0, INT_MAX);
-  ReadTrafficClass(device + "/tc/" + port + "/traffic_class", nic);
+  detailed.numa_node =
+      ParseInt(ReadLine(device + "/device/numa_node"), 0, INT_MAX);
+  ReadTrafficClass(device + "/tc/" + port + "/traffic_class", detailed);
+  return detailed;
 }
 
 std::array<uint8_t, 16> GidOf(const std::string& ipv4) {

@@ -15,6 +15,10 @@ constexpr std::string_view kScheme = "s3://";
 
 }  // namespace
 
+std::string FormatS3Url(const std::string& bucket, const std::string& key) {
+  return std::string(kScheme) + bucket + "/" + key;
+}
+
 bool IsS3Url(std::string_view text) { return text.starts_with(kScheme); }
 
 S3Url ParseS3Url(const std::string& url) {

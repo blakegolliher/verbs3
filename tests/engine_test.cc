@@ -21,10 +21,12 @@
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
 
+// By key, their contents.
 using Objects = std::map<std::string, std::string>;
 
 // Uploads or downloads the given objects, one request for each.
@@ -75,11 +77,12 @@ class ListSource : public Source {
   std::atomic<size_t> finished_{0};
 };
 
-EngineConfig SmallEngine() {
+// Returns a configuration for two requests of up to 1 MiB at the same time.
+EngineConfig MakeSmallConfig() {
   EngineConfig config;
   config.buffers.threads = 1;
   config.buffers.concurrency = 2;
-  config.buffers.request_size = 1 << 20;
+  config.buffers.request_size = kMib;
   return config;
 }
 
@@ -90,7 +93,7 @@ TEST(EmptyObjectsNeedNoToken) {
   const FakeStore store(&nic);
   const Objects objects = {{"empty", ""}, {"full", "some data here"}};
   const S3Config config = store.Config();
-  Engine engine(&config, SmallEngine(), &nic);
+  Engine engine(&config, MakeSmallConfig(), &nic);
   for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
     ListSource source(transfer, &objects);
     engine.Run(source);
@@ -110,7 +113,7 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
   FakeStore store;  // Knows nothing of the NIC.
   const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
-  Engine engine(&config, SmallEngine(), &nic);
+  Engine engine(&config, MakeSmallConfig(), &nic);
 
   ListSource upload(Transfer::kUpload, &objects);
   EXPECT_ERROR(engine.Run(upload), "it ignored the RDMA token");
@@ -125,45 +128,72 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
   EXPECT_EQ(upload.finished() + download.finished(), 0U);
 }
 
-// A server can still be at work on a request whose connection has
-// closed. That must not reach the buffer of another object.
+// Makes the connection of the first request for object 2 close without an
+// answer. The server uses its token while it serves object 3.
+class LateServer {
+ public:
+  // The NIC must outlive this.
+  LateServer(Transfer transfer, FakeNic* nic)
+      : transfer_(transfer), nic_(*nic) {}
+
+  Fault Serve(const StoreRequest& request) {
+    const std::lock_guard lock(mutex_);
+    const TokenInfo token =
+        ParseToken(request.Header("x-amz-rdma-token")).value();
+    Fault fault;
+    if (request.key == "2" && !lost_) {
+      lost_ = token;
+      fault.apply = false;
+      fault.answer = false;
+    } else if (request.key == "3" && lost_) {
+      late_bytes_ = transfer_ == Transfer::kUpload ? nic_.Read(*lost_).size()
+                                                   : nic_.Write(*lost_, "late");
+    }
+    return fault;
+  }
+
+  // Returns how many bytes it still moved with the old token. Throws an
+  // exception if it never tried.
+  size_t late_bytes() const {
+    const std::lock_guard lock(mutex_);
+    return late_bytes_.value();
+  }
+
+ private:
+  const Transfer transfer_;
+  FakeNic& nic_;
+  // Guards everything below.
+  mutable std::mutex mutex_;
+  std::optional<TokenInfo> lost_;
+  std::optional<size_t> late_bytes_;
+};
+
+// A server can still be at work on a request whose connection has closed. That
+// must not reach the buffer of another object.
 TEST(LateRdmaReachesNoOtherObject) {
-  FakeNic nic;
-  FakeStore store(&nic);
   const Objects objects = {
       {"1", "the first"}, {"2", "the second"}, {"3", "the third"}};
-  const S3Config config = store.Config();
-  EngineConfig one_slot = SmallEngine();
+  EngineConfig one_slot = MakeSmallConfig();
   one_slot.buffers.concurrency = 1;
-  one_slot.retry_delay = [](int) { return 0.001; };
+  one_slot.retry_delay = [](int /*failures*/) { return 0.001; };
   for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
-    std::mutex mutex;
-    std::optional<TokenInfo> lost;
-    std::optional<size_t> late_bytes;
-    store.set_faults([&](const StoreRequest& request) {
-      const std::lock_guard lock(mutex);
-      const std::optional<TokenInfo> token =
-          ParseToken(request.Header("x-amz-rdma-token"));
-      EXPECT(token.has_value());
-      Fault fault;
-      if (request.key == "2" && !lost) {
-        lost = token;
-        fault.apply = false;
-        fault.answer = false;
-      } else if (request.key == "3" && lost) {
-        late_bytes = transfer == Transfer::kUpload ? nic.Read(*lost).size()
-                                                   : nic.Write(*lost, "late");
-      }
-      return fault;
+    FakeNic nic;
+    LateServer server(transfer, &nic);
+    FakeStore store(&nic);
+    for (const auto& [key, data] : objects) {
+      store.Put(key, transfer == Transfer::kUpload ? "older" : data);
+    }
+    store.set_faults([&server](const StoreRequest& request) {
+      return server.Serve(request);
     });
+    const S3Config config = store.Config();
     Engine engine(&config, one_slot, &nic);
     ListSource source(transfer, &objects);
     EXPECT_EQ(engine.Run(source).retries.requests, 1U);
     EXPECT_EQ(source.finished(), 3U);
-    EXPECT(late_bytes.has_value());
-    EXPECT_EQ(late_bytes.value_or(1), 0U);
+    EXPECT_EQ(server.late_bytes(), 0U);
+    EXPECT(store.objects() == objects);
   }
-  EXPECT(store.objects() == objects);
 }
 
 TEST(DownloadOfAnEmptyObjectRefusesData) {
@@ -171,7 +201,7 @@ TEST(DownloadOfAnEmptyObjectRefusesData) {
   store.Put("object", "data");
   const Objects expected = {{"object", ""}};
   const S3Config config = store.Config();
-  Engine engine(&config, SmallEngine(), nullptr);
+  Engine engine(&config, MakeSmallConfig(), nullptr);
   ListSource source(Transfer::kDownload, &expected);
   EXPECT_ERROR(engine.Run(source), "more than the expected 0 bytes");
   EXPECT_EQ(source.finished(), 0U);
@@ -183,7 +213,7 @@ TEST(RdmaNeedsRegisteredBuffers) {
   const FakeStore store;
   const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
-  Engine engine(&config, SmallEngine(), nullptr);
+  Engine engine(&config, MakeSmallConfig(), nullptr);
   EXPECT_ERROR(engine.SetTransport(Transport::kRdma), "no RDMA");
   EXPECT(store.log().empty());
 
@@ -199,7 +229,7 @@ TEST(TransportCanChangeBetweenRuns) {
   const FakeStore store(&nic);
   const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
-  Engine engine(&config, SmallEngine(), &nic);  // Starts with RDMA.
+  Engine engine(&config, MakeSmallConfig(), &nic);  // Starts with RDMA.
   ListSource first(Transfer::kUpload, &objects);
   engine.Run(first);
   engine.SetTransport(Transport::kTcp);
@@ -216,19 +246,26 @@ TEST(TransportCanChangeBetweenRuns) {
   EXPECT_EQ(log.at(2).headers.count("x-amz-rdma-token"), 1U);
 }
 
+// A clock that goes on by a millisecond whenever somebody looks at it. So the
+// speed of the machine doesn't decide how much fits into a phase.
+double CountingNow() {
+  static std::atomic<int> calls{0};
+  return ++calls * 0.001;
+}
+
 // "bench --compare" starts with RDMA. It must not matter which one is first.
 TEST(BenchmarksCanMeasureTheTransportsInAnyOrder) {
   for (const Transport first : {Transport::kRdma, Transport::kTcp}) {
     FakeNic nic;
     const FakeStore store(&nic);
     const S3Config config = store.Config();
-    const EngineConfig engine_config = SmallEngine();
-    Engine engine(&config, engine_config, &nic);
+    Engine engine(&config, MakeSmallConfig(), &nic);
     BenchSource::Setup setup;
     setup.capacity = 4;
     setup.object_size = 4096;
-    setup.slots = engine.slots();
-    BenchSource source({"bucket", "prefix/"}, setup);
+    setup.slot_count = engine.slots();
+    setup.clock = CountingNow;
+    BenchSource source({.bucket = "bucket", .key = "prefix/"}, setup);
     const Transport second =
         first == Transport::kRdma ? Transport::kTcp : Transport::kRdma;
     size_t logged = 0;
@@ -236,7 +273,7 @@ TEST(BenchmarksCanMeasureTheTransportsInAnyOrder) {
       for (const Transfer direction :
            {Transfer::kUpload, Transfer::kDownload}) {
         engine.SetTransport(transport);
-        source.StartPhase(direction, /*warmup=*/0, /*seconds=*/0.05);
+        source.StartPhase(direction, /*warmup=*/0, /*seconds=*/0.2);
         engine.Run(source);
         const PhaseCounts counts = source.Counts();
         EXPECT(counts.requests > 0);
@@ -278,7 +315,7 @@ class ImpossibleSource : public Source {
 TEST(TasksHaveToFitIntoTheBuffer) {
   FakeStore store;
   const S3Config config = store.Config();
-  Engine engine(&config, SmallEngine(), nullptr);
+  Engine engine(&config, MakeSmallConfig(), nullptr);
   const size_t size = engine.buffers().BufferSize();
   store.Put("object", std::string(size, 'x'));
   ImpossibleSource too_long(Transfer::kDownload, size + 1);

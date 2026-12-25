@@ -5,6 +5,8 @@
 // allocates is what was planned.
 #include "plan.h"
 
+#include <linux/capability.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -26,13 +28,14 @@
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/locked_memory.h"
+#include "support/privileges.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
 
 constexpr uint64_t kKib = 1024;
-constexpr uint64_t kMib = 1024 * kKib;
 constexpr uint64_t kGib = 1024 * kMib;
 constexpr uint64_t kPart = 128 * kMib;
 constexpr uint64_t kPage = 4 * kKib;
@@ -185,8 +188,7 @@ TEST(AutomaticPlansShrinkToTheLockedMemory) {
   EXPECT_EQ(Shape(job, {kGib, 8 * kMib}), "1x2");
   EXPECT_EQ(Shape(job, {kGib, 3 * kMib}), "1x1");
   EXPECT_EQ(Shape(job, {1024 * kGib, 64 * kMib}), "8x2");
-  EXPECT(PlanBuffers(job, {kGib, 8 * kMib}).limit.find("ulimit -l") !=
-         std::string::npos);
+  EXPECT_CONTAINS(PlanBuffers(job, {kGib, 8 * kMib}).limit, "ulimit -l");
   job.registrations = 2;  // Every NIC locks the memory once more.
   EXPECT_EQ(Shape(job, {kGib, 13 * kMib}), "1x2");
   EXPECT_EQ(Shape(job, {kGib, 5 * kMib}), "1x1");
@@ -200,8 +202,7 @@ TEST(AutomaticPlansUseHalfOfTheMemory) {
   EXPECT_EQ(Shape(job, {8 * kGib, UINT64_MAX}), "8x4");
   EXPECT_EQ(Shape(job, {kGib, UINT64_MAX}), "3x1");
   EXPECT_EQ(Shape(job, {150 * kMib, UINT64_MAX}), "1x1");
-  EXPECT(PlanBuffers(job, {8 * kGib, UINT64_MAX}).limit.find("memory") !=
-         std::string::npos);
+  EXPECT_CONTAINS(PlanBuffers(job, {8 * kGib, UINT64_MAX}).limit, "memory");
 }
 
 TEST(WhatTheUserChoseIsKeptOrRefused) {
@@ -283,7 +284,7 @@ bool FitsIntoMemory(const BufferPlan& plan, const Job& job,
   return plan.Bytes() <= limits.available / 10 * 9 && locked <= limits.lockable;
 }
 
-// Returns whether the plan has no more threads and slots than the job can use,
+// Returns true if the plan has no more threads and slots than the job can use,
 // and as many as the user asked for otherwise.
 bool SuitsTheJob(const BufferPlan& plan, const Job& job) {
   if (plan.threads < 1 || plan.concurrency < 1) {
@@ -303,7 +304,7 @@ bool SuitsTheJob(const BufferPlan& plan, const Job& job) {
           concurrency == std::min(wanted_concurrency, useful_concurrency));
 }
 
-// Returns whether nobody but verbs3 decides about the size of this plan, and a
+// Returns true if nobody but verbs3 decides about the size of this plan, and a
 // single request would fit.
 bool CouldBeSmaller(Job job, const MemoryLimits& limits) {
   if (job.threads != 0 || job.concurrency != 0) {
@@ -323,15 +324,13 @@ TEST(PlansKeepEveryLimit) {
           testing::ErrorOf([&] { plan = PlanBuffers(job, limits); });
       if (!error.empty()) {
         ++refusals;
-        if (CouldBeSmaller(job, limits)) {
-          EXPECT_EQ(error, "a smaller plan is possible");
-        }
+        EXPECT_OR_SAY(!CouldBeSmaller(job, limits),
+                      "a smaller plan is possible, but: " + error);
         continue;
       }
       ++plans;
-      if (!FitsIntoMemory(plan, job, limits) || !SuitsTheJob(plan, job)) {
-        EXPECT_EQ(Shape(plan), "a plan within the limits");
-      }
+      EXPECT_OR_SAY(FitsIntoMemory(plan, job, limits) && SuitsTheJob(plan, job),
+                    "this plan breaks a limit: " + Shape(plan));
     }
   }
   EXPECT(plans > 1000);
@@ -341,7 +340,7 @@ TEST(PlansKeepEveryLimit) {
 // ---- The plan and what really happens ----
 
 TEST(ThePlannedBuffersCanBeLocked) {
-  DropLockPrivilege();
+  DropPrivilege(CAP_IPC_LOCK);
   SetLockLimit(8 * kMib);
   Job job = MakeJob(4 * kKib);
   job.threads = 2;

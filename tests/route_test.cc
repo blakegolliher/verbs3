@@ -16,7 +16,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "engine.h"
@@ -97,7 +96,7 @@ TEST(DetailsComeFromTheChosenPort) {
   FakeSystem system;
   AddTwoNics(system);
   Nic nic = system.Nics().at(1);
-  ReadDetails(nic, system.root());
+  nic = WithDetails(nic, system.root());
   EXPECT_EQ(nic.rate, "200 Gb/sec (4X HDR)");
   EXPECT_EQ(nic.ethernet_mtu.value(), 9000);
   EXPECT_EQ(nic.numa_node.value(), 1);
@@ -113,7 +112,7 @@ TEST(DetailsThatMakeNoSenseAreUnknown) {
     Nic nic = system.Nics().at(0);
     system.Set("class/infiniband/mlx5_0/device/numa_node", text);
     system.Set("class/net/ens0/mtu", text);
-    ReadDetails(nic, system.root());
+    nic = WithDetails(nic, system.root());
     EXPECT(!nic.numa_node.has_value());
     EXPECT(!nic.ethernet_mtu.has_value());
   }
@@ -126,7 +125,7 @@ TEST(MissingDetailsAreUnknown) {
   system.Remove("class/infiniband/mlx5_0/device/numa_node");
   system.Remove("class/net/ens0/mtu");
   system.Remove("class/infiniband/mlx5_0/ports/1/rate");
-  ReadDetails(nic, system.root());
+  nic = WithDetails(nic, system.root());
   EXPECT(!nic.numa_node.has_value());
   EXPECT(!nic.ethernet_mtu.has_value());
   EXPECT_EQ(nic.rate, "");
@@ -137,7 +136,7 @@ TEST(TheFirstNumaNodeIsAsGoodAsAnyOther) {
   AddTwoNics(system);
   Nic nic = system.Nics().at(0);
   system.Set("class/infiniband/mlx5_0/device/numa_node", "0");
-  ReadDetails(nic, system.root());
+  nic = WithDetails(nic, system.root());
   EXPECT_EQ(nic.numa_node.value_or(-1), 0);
 }
 
@@ -160,7 +159,7 @@ TEST(TrafficClassIsSetOrNotOrUnclear) {
     AddTwoNics(system);
     Nic nic = system.Nics().at(0);
     system.Set("class/infiniband/mlx5_0/tc/1/traffic_class", test_case.line);
-    ReadDetails(nic, system.root());
+    nic = WithDetails(nic, system.root());
     EXPECT(nic.traffic_class == test_case.traffic_class);
     EXPECT_EQ(nic.has_unclear_traffic_class, test_case.is_unclear);
   }
@@ -283,8 +282,11 @@ size_t Difference(const std::map<std::string, size_t>& uses, size_t names) {
 }
 
 TEST(EveryPairGetsConnectionsEvenly) {
-  const std::pair<size_t, size_t> cases[] = {
-      {1, 1}, {1, 4}, {4, 1}, {2, 2}, {4, 2}, {2, 4}, {3, 5}, {6, 4}, {16, 2}};
+  const struct {
+    size_t servers;
+    size_t nics;
+  } cases[] = {{1, 1}, {1, 4}, {4, 1}, {2, 2}, {4, 2},
+               {2, 4}, {3, 5}, {6, 4}, {16, 2}};
   for (const auto& [servers, nics] : cases) {
     const std::vector<Path> paths =
         PathsThrough(NicsWithAddresses(nics), Servers(servers));

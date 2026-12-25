@@ -32,9 +32,9 @@ constexpr double kCleanupSeconds = 300;
 struct Targets {
   std::string bucket;
   size_t count = 0;
-  // Returns one of them, by its number from 0 to `count` - 1.
-  std::function<Version(size_t)> target;
-  // Tells the user where they are.
+  // Returns one of them, by its index from 0 to `count` - 1.
+  std::function<Version(size_t)> version_at;
+  // Says for the user what they are and where.
   std::string description;
 };
 
@@ -44,6 +44,8 @@ class DeleteSource : public Source {
  public:
   // `targets` must outlive this.
   explicit DeleteSource(const Targets* targets) : targets_(*targets) {}
+  DeleteSource(const DeleteSource&) = delete;
+  DeleteSource& operator=(const DeleteSource&) = delete;
 
   bool UsesBuffers() const override { return false; }
 
@@ -52,7 +54,7 @@ class DeleteSource : public Source {
     if (index >= targets_.count) {
       return false;
     }
-    const Version version = targets_.target(index);
+    const Version version = targets_.version_at(index);
     task.request.method = "DELETE";
     task.request.bucket = targets_.bucket;
     task.request.key = version.key;
@@ -75,7 +77,7 @@ class DeleteSource : public Source {
 
   bool Tolerate(const Task& /*task*/, const S3Response& response,
                 const std::string& problem) override {
-    if (response.status != 404) {  // Otherwise it is gone already.
+    if (response.status != kNotFound) {  // Otherwise it is gone already.
       AddFailure(problem);
     }
     return true;
@@ -86,6 +88,9 @@ class DeleteSource : public Source {
   const std::string& first_problem() const { return first_problem_; }
 
  private:
+  static constexpr int kNotFound = 404;
+
+  // Notes that something can be left. Any thread can call this.
   void AddFailure(const std::string& problem) {
     const std::lock_guard lock(mutex_);
     if (failures_ == 0) {
@@ -101,7 +106,7 @@ class DeleteSource : public Source {
   std::string first_problem_;  // Guarded by mutex_ during the run.
 };
 
-// Returns what went wrong, or an empty string.
+// Deletes the targets. Returns what went wrong, or an empty string.
 std::string DeleteAll(Engine& engine, const Targets& targets) {
   DeleteSource source(&targets);
   try {
@@ -118,11 +123,14 @@ std::string DeleteAll(Engine& engine, const Targets& targets) {
   return "";
 }
 
-// Is for a bucket that turned out to keep versions. Returns what went wrong.
+// Deletes the versions in a bucket that turned out to keep them. Returns what
+// went wrong, or an empty string.
 std::string DeleteVersions(Engine& engine, const BenchSource& bench,
                            Targets targets) {
   targets.count = bench.versions().size();
-  targets.target = [&](size_t number) { return bench.versions()[number]; };
+  targets.version_at = [&bench](size_t index) {
+    return bench.versions()[index];
+  };
   std::string problem = DeleteAll(engine, targets);
   // Without its ID, nobody can delete a version, except by deleting versions of
   // which nobody knows whose they are.
@@ -142,24 +150,25 @@ std::string DeleteBenchObjects(Engine& engine, const BenchSource& bench,
                                const S3Url& url) {
   Targets targets;
   targets.bucket = url.bucket;
-  targets.description = "objects whose names start with s3://" + url.bucket +
-                        "/" + bench.prefix();
+  targets.description = "objects whose names start with " +
+                        FormatS3Url(url.bucket, bench.prefix());
   if (!bench.versions().empty()) {
     return DeleteVersions(engine, bench, targets);
   }
 
   targets.count = bench.attempted();
-  targets.target = [&](size_t number) {
-    return Version{bench.KeyOf(number), ""};
+  targets.version_at = [&bench](size_t index) {
+    return Version{.key = bench.KeyOf(index), .id = ""};
   };
   std::string problem = DeleteAll(engine, targets);
   if (bench.in_doubt().empty()) {
     return problem;
   }
-  std::this_thread::sleep_for(std::chrono::duration<double>(kLateUpload));
+  std::this_thread::sleep_for(
+      std::chrono::duration<double>(kLateUploadSeconds));
   targets.count = bench.in_doubt().size();
-  targets.target = [&](size_t number) {
-    return Version{bench.KeyOf(bench.in_doubt()[number]), ""};
+  targets.version_at = [&bench](size_t index) {
+    return Version{.key = bench.KeyOf(bench.in_doubt()[index]), .id = ""};
   };
   const std::string late_problem = DeleteAll(engine, targets);
   return FirstNonEmpty({problem, late_problem});

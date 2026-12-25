@@ -5,6 +5,7 @@
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -16,6 +17,7 @@
 #include "io_pool.h"
 #include "protocol.h"
 #include "request_log.h"
+#include "run_stats.h"
 #include "s3_connection.h"
 #include "s3_message.h"
 #include "s3_operations.h"
@@ -30,6 +32,7 @@ namespace {
 // and in case that a wakeup got lost.
 constexpr double kMaxWaitSeconds = 0.05;
 
+// Throws Error if libcurl reports a failure. `action` is what it had to do.
 void CheckMulti(CURLMcode code, const std::string& action) {
   if (code != CURLM_OK) {
     throw Error("libcurl can't " + action + ": " + curl_multi_strerror(code));
@@ -74,12 +77,12 @@ void Worker::PrepareSlots() {
   }
 }
 
-// Makes what the slot is missing: everything at first, and later what was given
-// up after a failure.
 void Worker::PrepareSlot(Slot& slot, bool needs_buffer) {
   if (!slot.connection) {
-    slot.connection = std::make_unique<S3Connection>(config_.s3, slot.index);
-    slot_of_[slot.connection->handle()] = &slot;
+    auto connection = std::make_unique<S3Connection>(config_.s3, slot.index);
+    // This comes first, because it can fail.
+    slot_of_[connection->handle()] = &slot;
+    slot.connection = std::move(connection);
   }
   if (needs_buffer) {
     slot.buffer.Allocate();
@@ -206,14 +209,12 @@ void Worker::WaitForEvents() {
 
 // ---- After the loop ---------------------------------------------------------
 
-// Looks at the answers that came, but that the loop didn't get to.
 void Worker::CollectAnswers() noexcept {
   while (const std::optional<FinishedRequest> finished = NextFinished()) {
     config_.run->Contain([&] { TakeAnswer(*finished); });
   }
 }
 
-// Takes the requests away from libcurl that have no answer yet.
 void Worker::DetachRunningRequests() noexcept {
   for (const auto& slot : slots_) {
     if (slot->state != SlotState::kSending) {
@@ -239,8 +240,6 @@ void Worker::WaitForIoThreads() noexcept {
   returned_.clear();
 }
 
-// Now all slots are the worker's own again. Makes sure that no server can reach
-// a buffer that will be used again, and names the tasks with an unknown end.
 void Worker::GiveUpTasks() noexcept {
   for (const auto& slot : slots_) {
     Enter(*slot, SlotState::kIdle);
@@ -280,17 +279,17 @@ void Worker::Begin(Slot& slot) {
 }
 
 void Worker::Submit(Slot& slot, IoOperation operation) {
-  pool_->Submit(
-      [this, &slot, operation, queued_at = Now()](S3Connection& control) {
-        const double started_at = Now();
-        const double control_before = control.busy_seconds();
-        RunIo(slot, operation, control);
-        SlotSeconds spent;
-        spent.queue = started_at - queued_at;
-        spent.control = control.busy_seconds() - control_before;
-        spent.files = Now() - started_at - spent.control;
-        ReturnSlot(slot, spent);
-      });
+  const double queued_at = Now();
+  pool_->Submit([this, &slot, operation, queued_at](S3Connection& control) {
+    const double started_at = Now();
+    const double control_before = control.busy_seconds();
+    RunIo(slot, operation, control);
+    SlotSeconds spent;
+    spent.queue = started_at - queued_at;
+    spent.control = control.busy_seconds() - control_before;
+    spent.files = Now() - started_at - spent.control;
+    ReturnSlot(slot, spent);
+  });
   Enter(slot, operation == IoOperation::kFill ? SlotState::kFilling
                                               : SlotState::kDraining);
 }
@@ -323,7 +322,7 @@ void Worker::ReturnSlot(Slot& slot, const SlotSeconds& spent) noexcept {
   // If this fails, the worker notices the slot a little later. The handle still
   // exists, even if the run is over by now, because the threads of the pool end
   // before the workers do.
-  (void)curl_multi_wakeup(multi_.get());
+  static_cast<void>(curl_multi_wakeup(multi_.get()));
 }
 
 void Worker::StartRequest(Slot& slot) {
@@ -401,7 +400,7 @@ void Worker::HandleOutcome(Slot& slot, const Outcome& outcome) {
 
 void Worker::HandleFailure(Slot& slot, const Outcome& outcome) {
   ++slot.failures;
-  if (slot.failures < slot.task.attempts &&
+  if (slot.failures < slot.task.max_attempts &&
       Retryable(outcome.response, UsesRdma(slot.task.request))) {
     Retry(slot, outcome.problem);
     return;

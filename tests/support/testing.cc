@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 namespace verbs3::testing {
 namespace {
 
+// What TEST() makes known.
 struct Test {
   const char* name = nullptr;
   void (*function)() = nullptr;
@@ -54,10 +56,21 @@ std::vector<Test> SelectedTests(int argc, char** argv) {
   return selected;
 }
 
+// Thrown by Skip().
+struct Skipped {
+  std::string reason;
+};
+
 // Runs one test in this process. Returns the exit code for it.
 int RunTest(const Test& test) {
   try {
     test.function();
+  } catch (const Skipped& skipped) {
+    if (failures == 0) {
+      std::printf("SKIP  %s: %s\n", test.name, skipped.reason.c_str());
+      std::fflush(stdout);
+      return kSkippedExitCode;
+    }
   } catch (const std::exception& e) {
     Report(false, test.name, 0, std::string("exception: ") + e.what());
   }
@@ -67,6 +80,15 @@ int RunTest(const Test& test) {
               checks.load());
   std::fflush(stdout);
   return passed ? 0 : 1;
+}
+
+// Returns a file that disappears when it is closed. Throws Error.
+std::FILE* OpenTemporaryFile() {
+  std::FILE* const file = std::tmpfile();
+  if (file == nullptr) {
+    ThrowSystemError(errno, "can't create a temporary file");
+  }
+  return file;
 }
 
 // Returns everything that was written to the file, and closes it.
@@ -87,56 +109,81 @@ struct Child {
   std::FILE* output = nullptr;
 };
 
+// Starts a process that runs the test. Returns its ID. Throws Error.
+pid_t StartChild(const Child& child) {
+  std::fflush(stdout);
+  const pid_t pid = fork();
+  if (pid < 0) {
+    ThrowSystemError(errno, "can't start a process for a test");
+  }
+  if (pid == 0) {
+    dup2(fileno(child.output), STDOUT_FILENO);
+    dup2(fileno(child.output), STDERR_FILENO);
+    std::exit(RunTest(*child.test));
+  }
+  return pid;
+}
+
+// Prints what the test printed, and how its process ended if the test couldn't
+// say that.
 void PrintResult(const Child& child, int status) {
   std::fputs(TakeContent(child.output).c_str(), stdout);
   if (WIFSIGNALED(status)) {
     std::printf("FAIL  %s, killed by signal %d\n", child.test->name,
                 WTERMSIG(status));
-  } else if (WEXITSTATUS(status) > 1) {  // For example from a sanitizer.
-    std::printf("FAIL  %s, exit code %d\n", child.test->name,
-                WEXITSTATUS(status));
+  } else if (const int code = WEXITSTATUS(status);
+             code > 1 && code != kSkippedExitCode) {
+    // For example from a sanitizer.
+    std::printf("FAIL  %s, exit code %d\n", child.test->name, code);
   }
 }
 
-// Runs each test in a process of its own. Returns how many failed.
-int RunInProcesses(const std::vector<Test>& tests) {
+// How many tests didn't pass.
+struct Totals {
+  int failed = 0;
+  int skipped = 0;
+};
+
+// Runs each test in a process of its own. Throws Error if it can't.
+Totals RunInProcesses(const std::vector<Test>& tests) {
   const size_t limit = std::clamp(std::thread::hardware_concurrency(), 2U, 8U);
   std::map<pid_t, Child> running;
-  int failed = 0;
+  Totals totals;
   size_t next = 0;
   while (next < tests.size() || !running.empty()) {
     if (next < tests.size() && running.size() < limit) {
-      const Child child = {&tests[next++], std::tmpfile()};
-      std::fflush(stdout);
-      const pid_t pid = fork();
-      if (pid == 0) {
-        dup2(fileno(child.output), STDOUT_FILENO);
-        dup2(fileno(child.output), STDERR_FILENO);
-        std::exit(RunTest(*child.test));
-      }
-      running[pid] = child;
+      const Child child = {&tests[next++], OpenTemporaryFile()};
+      running[StartChild(child)] = child;
       continue;
     }
     int status = 0;
     const pid_t pid = wait(&status);
-    failed += status == 0 ? 0 : 1;
+    if (pid < 0) {
+      ThrowSystemError(errno, "can't wait for the process of a test");
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == kSkippedExitCode) {
+      ++totals.skipped;
+    } else if (status != 0) {
+      ++totals.failed;
+    }
     PrintResult(running.at(pid), status);
     running.erase(pid);
   }
-  return failed;
+  return totals;
 }
 
 // Sends what is printed on stdout to a file while it exists.
 class StdoutCapture {
  public:
-  StdoutCapture() : file_(std::tmpfile()) {
+  // Throws Error.
+  StdoutCapture() : file_(OpenTemporaryFile()) {
     std::fflush(stdout);
     stdout_before_ = dup(STDOUT_FILENO);
     dup2(fileno(file_), STDOUT_FILENO);
   }
-  ~StdoutCapture() { Stop(); }
   StdoutCapture(const StdoutCapture&) = delete;
   StdoutCapture& operator=(const StdoutCapture&) = delete;
+  ~StdoutCapture() { Stop(); }
 
   // Ends the capture. Returns what was printed.
   std::string Stop() {
@@ -164,9 +211,18 @@ void Report(bool ok, const char* file, int line, const std::string& what) {
   ++checks;
   if (!ok) {
     ++failures;
-    std::printf("    %s:%d: %s\n", file, line, what.c_str());
+    // Not on stdout, because OutputOf() may be capturing that.
+    std::fprintf(stderr, "    %s:%d: %s\n", file, line, what.c_str());
   }
 }
+
+void ReportContains(const std::string& text, const std::string& part,
+                    const char* file, int line) {
+  const bool ok = text.find(part) != std::string::npos;
+  Report(ok, file, line, ok ? "" : "'" + part + "' is missing in:\n" + text);
+}
+
+void Skip(const std::string& reason) { throw Skipped{reason}; }
 
 std::string ErrorOf(const std::function<void()>& function) {
   try {
@@ -188,10 +244,14 @@ int RunTests(int argc, char** argv) {
   if (tests.size() == 1) {
     return RunTest(tests.front());
   }
-  const int failed = RunInProcesses(tests);
-  std::printf("%zu tests, %d failed\n", tests.size(), failed);
+  const Totals totals = RunInProcesses(tests);
+  std::printf("%zu tests, %d failed, %d skipped\n", tests.size(), totals.failed,
+              totals.skipped);
   // A filter that matches nothing must not look like a success.
-  return !tests.empty() && failed == 0 ? 0 : 1;
+  if (tests.empty() || totals.failed > 0) {
+    return 1;
+  }
+  return totals.skipped > 0 ? kSkippedExitCode : 0;
 }
 
 }  // namespace verbs3::testing

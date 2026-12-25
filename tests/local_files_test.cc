@@ -6,26 +6,31 @@
 #include "local_files.h"
 
 #include <fcntl.h>
+#include <linux/capability.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstddef>
 #include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "file.h"
+#include "support/privileges.h"
 #include "support/temporary_directory.h"
 #include "support/testing.h"
 
 namespace verbs3 {
 namespace {
 
+// Returns the first bytes of a file that may have been opened for direct I/O.
 std::string ContentOf(const FileDescriptor& file) {
-  alignas(4096) char buffer[4096];
+  alignas(4096) char buffer[4096];  // Direct I/O needs this.
   const ssize_t size = read(file.get(), buffer, sizeof(buffer));
   return {buffer, static_cast<size_t>(size < 0 ? 0 : size)};
 }
@@ -151,6 +156,8 @@ constexpr Replacement kInsteadOfItsDirectory[] = {
      kReplacedAbove},
 };
 
+// Changes a directory after it was read, and checks that its only file isn't
+// opened any more, for this reason.
 void ExpectRefusal(const std::function<void(const TemporaryDirectory&)>& change,
                    const std::string& reason) {
   const TemporaryDirectory directory;
@@ -216,7 +223,8 @@ TEST(RemovesOnlyWhatIsUnchanged) {
   }
   FileSet set = FileSet::OfDirectory(directory.PathOf("tree"));
   const std::string touched = directory.PathOf("tree/touched");
-  usleep(20000);  // Longer than the clock of the filesystem needs for a tick.
+  // Longer than the clock of the filesystem needs for a tick.
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
   directory.Write("tree/changed", "new data");
   CopyTimes(touched, touched);
   EXPECT_EQ(set.RemoveUnchanged({true, false, true, true}), 1U);
@@ -236,9 +244,9 @@ TEST(NamesWhatItCannotRead) {
                directory.PathOf("missing") + ": No such file or directory");
   EXPECT_ERROR(FileSet::OfDirectory(directory.Write("file", "")),
                "Not a directory");
-  if (geteuid() == 0) {  // Nothing is unreadable for root.
-    return;
-  }
+  // Otherwise root can read everything.
+  DropPrivilege(CAP_DAC_OVERRIDE);
+  DropPrivilege(CAP_DAC_READ_SEARCH);
   directory.Create("tree/closed");
   EXPECT_EQ(chmod(directory.PathOf("tree/closed").c_str(), 0), 0);
   EXPECT_ERROR(FileSet::OfDirectory(directory.PathOf("tree")),

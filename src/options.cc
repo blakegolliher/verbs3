@@ -15,6 +15,7 @@
 #include <system_error>
 #include <vector>
 
+#include "nic.h"
 #include "plan.h"
 #include "protocol.h"
 #include "util.h"
@@ -24,10 +25,12 @@ namespace {
 
 // A limit of S3 for all parts but the last.
 constexpr uint64_t kMinPartSize = 5 * kMib;
-constexpr uint64_t kMinBenchRequest = 4096;
+constexpr uint64_t kMinBenchRequestSize = 4096;
+
+// More than any machine needs. They only keep mistakes from doing harm.
 constexpr int kMaxThreads = 1024;
 constexpr int kMaxConcurrency = 1024;
-constexpr int kMaxDuration = 24 * 60 * 60;
+constexpr int kMaxDurationSeconds = 24 * 60 * 60;
 
 // The format of Usage(). The lines are longer than those of the code, because
 // this is how it looks on the screen.
@@ -68,12 +71,13 @@ Output:
 
 // ---- Values -----------------------------------------------------------------
 
+// Returns the error for a size that makes no sense.
 Error SizeError(const std::string& text, const std::string& reason) {
   return Error("not a size: '" + text + "' (" + reason + ")");
 }
 
-// Returns by how many bits a unit shifts a number, or nothing if there is no
-// such unit.
+// Returns by how many bits a unit shifts a number: 10 for "K", 20 for "M" and
+// so on. Returns nothing if there is no such unit.
 std::optional<int> ShiftOf(const std::string& unit) {
   struct Unit {
     // In lower case.
@@ -87,7 +91,7 @@ std::optional<int> ShiftOf(const std::string& unit) {
   const std::string name = ToLower(unit);
   const Unit* const found =
       std::find_if(std::begin(kUnits), std::end(kUnits),
-                   [&](const Unit& known) { return name == known.name; });
+                   [&name](const Unit& known) { return name == known.name; });
   if (found == std::end(kUnits)) {
     return std::nullopt;
   }
@@ -112,6 +116,7 @@ std::optional<uint64_t> ShiftFraction(const std::string& number, int shift) {
   return static_cast<uint64_t>(value);
 }
 
+// Returns the number. Throws Error if the text is none from `min` to `max`.
 int ParseNumber(const std::string& text, int min, int max) {
   const std::optional<int> number = ParseInt(text, min, max);
   if (!number) {
@@ -121,6 +126,7 @@ int ParseNumber(const std::string& text, int min, int max) {
   return *number;
 }
 
+// Returns the DC key, which can be decimal or hexadecimal. Throws Error.
 uint32_t ParseKey(const std::string& text) {
   const bool is_hex = text.starts_with("0x") || text.starts_with("0X");
   const char* const begin = text.data() + (is_hex ? 2 : 0);
@@ -133,6 +139,7 @@ uint32_t ParseKey(const std::string& text) {
   return key;
 }
 
+// Returns the transport with this name. Throws Error.
 Transport ParseTransport(const std::string& text) {
   if (text == "rdma") {
     return Transport::kRdma;
@@ -145,6 +152,7 @@ Transport ParseTransport(const std::string& text) {
 
 // ---- The tables -------------------------------------------------------------
 
+// A command that does something with a bucket.
 struct CommandInfo {
   Command command = Command::kNone;
   const char* name = "";
@@ -162,15 +170,15 @@ constexpr CommandInfo kCommands[] = {
      "verbs3 bench s3://bucket/prefix/ [--compare]"},
 };
 
-// Returns an element of kCommands, or null if there is none.
+// Returns the element of kCommands with this name, or null if there is none.
 const CommandInfo* FindCommand(const std::string& name) {
   const CommandInfo* const found = std::find_if(
       std::begin(kCommands), std::end(kCommands),
-      [&](const CommandInfo& command) { return name == command.name; });
+      [&name](const CommandInfo& command) { return name == command.name; });
   return found == std::end(kCommands) ? nullptr : found;
 }
 
-// Returns the command that a word means which only asks for information, or
+// Returns what a word asks for if that is only information about verbs3, or
 // nothing for any other word.
 std::optional<Command> InformationCommand(const std::string& word) {
   if (word == "help" || word == "--help" || word == "-h") {
@@ -185,20 +193,22 @@ std::optional<Command> InformationCommand(const std::string& word) {
 // Has one bit for each command.
 using CommandSet = uint32_t;
 
+// Returns the set with only this command.
 constexpr CommandSet SetOf(Command command) {
   return CommandSet{1} << static_cast<int>(command);
 }
 
-constexpr CommandSet kSync = SetOf(Command::kSync);
-constexpr CommandSet kBench = SetOf(Command::kBench);
-constexpr CommandSet kTransfers = SetOf(Command::kCp) | kSync | kBench;
+constexpr CommandSet kSyncOnly = SetOf(Command::kSync);
+constexpr CommandSet kBenchOnly = SetOf(Command::kBench);
+constexpr CommandSet kTransfers = SetOf(Command::kCp) | kSyncOnly | kBenchOnly;
 constexpr CommandSet kAll = SetOf(Command::kCheck) | kTransfers;
 
+// An option, and what to do with it.
 struct OptionInfo {
   const char* name = "";
   // The commands that have it.
   CommandSet commands = kAll;
-  // It has no meaning for TCP.
+  // True if it has no meaning for TCP.
   bool is_only_for_rdma = false;
   bool has_value = true;
   // Stores the value, which is empty if there is none. Throws Error.
@@ -244,22 +254,22 @@ constexpr OptionInfo kOptions[] = {
            options.part_size = ParseSize(value);
          }},
     {.name = "--skip-unchanged",
-     .commands = kSync,
+     .commands = kSyncOnly,
      .has_value = false,
      .store =
          [](Options& options, const std::string& /*value*/) {
            options.skip_unchanged = true;
          }},
     {.name = "--compare",
-     .commands = kBench,
+     .commands = kBenchOnly,
      .has_value = false,
      .store = [](Options& options,
                  const std::string& /*value*/) { options.compare = true; }},
     {.name = "--duration",
-     .commands = kBench,
+     .commands = kBenchOnly,
      .store =
          [](Options& options, const std::string& value) {
-           options.duration = ParseNumber(value, 1, kMaxDuration);
+           options.duration = ParseNumber(value, 1, kMaxDurationSeconds);
          }},
     {.name = "--nics",
      .store = [](Options& options,
@@ -268,7 +278,8 @@ constexpr OptionInfo kOptions[] = {
      .is_only_for_rdma = true,
      .store =
          [](Options& options, const std::string& value) {
-           options.rdma_settings.traffic_class = ParseNumber(value, 0, 255);
+           options.rdma_settings.traffic_class =
+               ParseNumber(value, 0, kMaxTrafficClass);
          }},
     {.name = "--dc-key",
      .is_only_for_rdma = true,
@@ -288,11 +299,12 @@ constexpr OptionInfo kOptions[] = {
                  const std::string& /*value*/) { options.verbose = 2; }},
 };
 
-// Returns an element of kOptions. Throws Error if there is none.
+// Returns the element of kOptions with this name. Throws Error if there is
+// none.
 const OptionInfo* FindOption(const std::string& name) {
   const OptionInfo* const found = std::find_if(
       std::begin(kOptions), std::end(kOptions),
-      [&](const OptionInfo& option) { return name == option.name; });
+      [&name](const OptionInfo& option) { return name == option.name; });
   if (found == std::end(kOptions)) {
     throw Error("unknown option " + name);
   }
@@ -307,7 +319,10 @@ class ArgumentReader {
   // The arguments must outlive this.
   explicit ArgumentReader(const std::vector<std::string>* arguments)
       : next_(arguments->begin()), end_(arguments->end()) {}
+  ArgumentReader(const ArgumentReader&) = delete;
+  ArgumentReader& operator=(const ArgumentReader&) = delete;
 
+  // Returns true if there is no argument left.
   bool IsAtEnd() const { return next_ == end_; }
   // Returns the next argument, which must exist, and leaves it there.
   const std::string& Peek() const { return *next_; }
@@ -319,12 +334,13 @@ class ArgumentReader {
   const std::vector<std::string>::const_iterator end_;
 };
 
+// Returns true if this isn't a name or a value. "-" alone is a name.
 bool IsOption(const std::string& argument) {
   return argument.size() > 1 && argument.front() == '-';
 }
 
-// Reads one option, with its value if it has one, and stores it. Returns what
-// it is, an element of kOptions.
+// Reads one option, with its value if it has one, and stores it. Returns its
+// element of kOptions. Throws Error.
 const OptionInfo* ReadOption(ArgumentReader& arguments, Options& options) {
   const std::string& argument = arguments.Take();
   const size_t equals =
@@ -333,9 +349,8 @@ const OptionInfo* ReadOption(ArgumentReader& arguments, Options& options) {
   const std::string name = argument.substr(0, equals);
   const OptionInfo* const option = FindOption(name);
   if (is_value_attached && !option->has_value) {
-    throw Error(name +
-                " takes no value: it is on if it is there, and off if it "
-                "isn't");
+    throw Error(
+        name + " takes no value: it is on if it is there, and off if it isn't");
   }
 
   std::string value;
@@ -379,7 +394,7 @@ void CheckOptions(const Options& options, const CommandInfo& command,
 // Throws Error if the command can't use parts of this size.
 void CheckPartSize(const Options& options) {
   const bool is_bench = options.command == Command::kBench;
-  if (is_bench && options.part_size < kMinBenchRequest) {
+  if (is_bench && options.part_size < kMinBenchRequestSize) {
     throw Error("--part-size has to be at least 4 KiB for bench");
   }
   if (!is_bench && options.part_size < kMinPartSize) {
@@ -437,8 +452,8 @@ Options ParseArguments(const std::vector<std::string>& arguments) {
       words.push_back(reader.Take());
       continue;
     }
-    if (const auto command = InformationCommand(reader.Peek())) {
-      options.command = *command;
+    if (const auto question = InformationCommand(reader.Peek())) {
+      options.command = *question;
       return options;
     }
     given.push_back(ReadOption(reader, options));
@@ -447,8 +462,8 @@ Options ParseArguments(const std::vector<std::string>& arguments) {
   if (words.empty()) {
     return options;
   }
-  if (const auto command = InformationCommand(words.front())) {
-    options.command = *command;
+  if (const auto question = InformationCommand(words.front())) {
+    options.command = *question;
     return options;
   }
   const CommandInfo* const command = FindCommand(words.front());

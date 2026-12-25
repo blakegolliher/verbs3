@@ -47,11 +47,12 @@ EngineConfig EngineConfigFor(const Options& options, const Session& session,
                              const Workload& workload);
 
 // Opens a connection for requests before and after the transfer, which end with
-// Ctrl-C. The session must outlive it.
+// Ctrl-C. The session must outlive it. Throws Error.
 std::unique_ptr<S3Connection> OpenControlConnection(const Session& session);
 
-// Calls engine.Run(). With -v, also prints what the slots did and what the NICs
-// counted in `period`. Without it, nothing reads the counters.
+// Moves the data of the source. With -v, also prints what the slots did and
+// what the NICs counted in `period`. Without it, nothing reads the counters.
+// Throws Error or Interrupted.
 RunStats RunTransfer(const Options& options, const Session& session,
                      Engine& engine, Source& source,
                      const std::optional<Progress>& progress,
@@ -60,7 +61,7 @@ RunStats RunTransfer(const Options& options, const Session& session,
 // Prints what was set up for a transfer and how many seconds that took.
 void PrintSetup(const Options& options, const Session& session,
                 const Engine& engine, double seconds);
-// Prints it if memory keeps the job from being as fast as it could be.
+// Prints a note if the lack of memory makes the job slower than it could be.
 void PrintLimit(const BufferPlan& plan);
 // Prints what was transferred. `verb` is a word such as "Uploaded".
 void PrintResult(const std::string& verb, const RunStats& stats,

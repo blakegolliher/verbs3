@@ -4,6 +4,7 @@
 // The check command with a fake store and a fake NIC.
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "support/fake_store.h"
 #include "support/fake_system.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
@@ -25,7 +27,7 @@ class Fixture {
  public:
   Fixture() : store_(&nic_), config_(store_.Config()), nics_(1) {}
 
-  const FakeNic& nic() const { return nic_; }
+  FakeNic& nic() { return nic_; }
   FakeStore& store() { return store_; }
   // Uses the NICs of this system, with their counters.
   void UseSystem(const FakeSystem& system) {
@@ -103,8 +105,8 @@ TEST(LostAnswerToAHarmlessRequestIsNoFailure) {
 // The server can finish an upload after its connection is gone, and also after
 // the object was deleted.
 TEST(ObjectThatAppearsLateIsDeletedToo) {
-  Fixture fixture;
   std::atomic<bool> has_appeared = false;
+  Fixture fixture;
   fixture.store().set_faults([&](const StoreRequest& request) {
     Fault fault;
     if (request.method == "PUT") {
@@ -145,8 +147,8 @@ TEST(ObjectThatStaysIsReported) {
         testing::OutputOf([&] { result = fixture.Check(); });
     EXPECT_EQ(result.failed, 0);
     EXPECT(result.object_left);
-    EXPECT(output.find("could not delete") != std::string::npos);
-    EXPECT(output.find(test_case.reason) != std::string::npos);
+    EXPECT_CONTAINS(output, "could not delete");
+    EXPECT_CONTAINS(output, test_case.reason);
   }
   Fixture fixture;
   EXPECT(!fixture.Check().object_left);
@@ -167,15 +169,17 @@ TEST(CountersHaveToMove) {
   for (const bool has_moved : {true, false}) {
     FakeSystem system;
     system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
-    Fixture fixture;
-    fixture.UseSystem(system);
-    const auto count = [&](const std::string& data, const std::string& requests,
-                           int value) {
+    // Sets the counters to so many requests of 1 MiB. Data is counted in words
+    // of 4 bytes.
+    const auto count = [&system](const std::string& data,
+                                 const std::string& requests, uint64_t value) {
       system.SetCounter("mlx5_0", 1, "counters/" + data,
-                        std::to_string(value * (1 << 20) / 4));
+                        std::to_string(value * kMib / 4));
       system.SetCounter("mlx5_0", 1, "hw_counters/" + requests,
                         std::to_string(value));
     };
+    Fixture fixture;
+    fixture.UseSystem(system);
     count("port_xmit_data", "rx_read_requests", 1);
     count("port_rcv_data", "rx_write_requests", 1);
     fixture.store().set_faults([&](const StoreRequest& request) {
@@ -213,9 +217,9 @@ TEST(OnlyTheOwnVersionIsDeleted) {
 }
 
 TEST(CtrlCEndsItAndTheObjectGoes) {
+  Fault slow;
+  slow.delay = std::chrono::milliseconds(700);
   for (const char* method : {"PUT", "GET"}) {
-    Fault slow;
-    slow.delay = std::chrono::milliseconds(700);
     Fixture fixture;
     fixture.store().set_faults([&](const StoreRequest& request) {
       if (request.method != method) {

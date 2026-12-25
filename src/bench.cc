@@ -34,21 +34,22 @@
 namespace verbs3 {
 namespace {
 
-// The objects are at least this much, so that they aren't one hot spot.
-constexpr uint64_t kMinBytes = 16384 * kMib;
+// All objects together have at least this size, so that they aren't one hot
+// spot of the server.
+constexpr uint64_t kMinTotalBytes = 16384 * kMib;
 
-// The objects are at least this many times as many as requests are in flight.
-// So two requests for the same one at the same time are rare.
+// There are at least this many objects for each request in flight, so that two
+// requests for the same one at the same time are rare.
 constexpr size_t kMinObjectsPerSlot = 2;
 
 // Sleeps until `time()`. Calls it again and again, because the time can change
 // when the phase is cancelled.
 void SleepUntil(const std::function<double()>& time) {
-  constexpr double kMaxStep = 0.05;
+  constexpr double kMaxStepSeconds = 0.05;
   double left = time() - Now();
   while (left > 0) {
     std::this_thread::sleep_for(
-        std::chrono::duration<double>(std::min(left, kMaxStep)));
+        std::chrono::duration<double>(std::min(left, kMaxStepSeconds)));
     left = time() - Now();
   }
 }
@@ -80,6 +81,8 @@ class CpuSampler {
   std::jthread thread_;
 };
 
+// Uploads or downloads for the time that the user chose. Throws Error or
+// Interrupted.
 PhaseResult RunPhase(const Options& options, const Session& session,
                      Engine& engine, BenchSource& source, Transport transport,
                      Transfer direction) {
@@ -92,22 +95,23 @@ PhaseResult RunPhase(const Options& options, const Session& session,
 
   engine.SetTransport(transport);
   source.StartPhase(direction, options.warmup, options.duration);
-  CpuSampler sampler(&source);
+  CpuSampler cpu_sampler(&source);
   RunStats stats;
   try {
     stats = RunTransfer(options, session, engine, source, std::nullopt,
                         "this phase, with its warm-up and its end");
   } catch (...) {
-    source.Cancel();  // Otherwise the sampler goes on until the deadline.
+    source.Cancel();  // Otherwise cpu_sampler goes on until the deadline.
     throw;
   }
   PrintRetries(stats.retries);
   result.counts = source.Counts();
-  result.cores = sampler.Wait();
+  result.cores = cpu_sampler.Wait();
   result.retries = stats.retries.retries;
   return result;
 }
 
+// Runs all phases that the user asked for. Throws Error or Interrupted.
 std::vector<PhaseResult> RunPhases(const Options& options,
                                    const Session& session, Engine& engine,
                                    BenchSource& source) {
@@ -124,6 +128,7 @@ std::vector<PhaseResult> RunPhases(const Options& options,
   return results;
 }
 
+// Prints what is going to be measured, and what the setup took.
 void PrintBenchSetup(const Options& options, const Session& session,
                      const Engine& engine, double seconds) {
   const BufferPlan& plan = engine.buffers();
@@ -143,6 +148,7 @@ void PrintBenchSetup(const Options& options, const Session& session,
   PrintLimit(plan);
 }
 
+// Prints the results of all phases, and what to know about them.
 void PrintResults(const Session& session,
                   const std::vector<PhaseResult>& results) {
   std::fputs(ResultTable(results).c_str(), stdout);
@@ -151,6 +157,31 @@ void PrintResults(const Session& session,
         "\nThe endpoint is HTTPS: the TCP payload was encrypted on the wire, "
         "the RDMA payload was not.\n");
   }
+}
+
+// Runs all phases, deletes the objects, also after a failure, and prints the
+// results. Throws Error, also if objects are left over, or Interrupted.
+void MeasureAndCleanUp(const Options& options, const Session& session,
+                       const S3Url& url, Engine& engine, BenchSource& source) {
+  std::vector<PhaseResult> results;
+  try {
+    results = RunPhases(options, session, engine, source);
+  } catch (...) {
+    // The user has to know both, but this failure stays the one that counts.
+    const std::string left_over = DeleteBenchObjects(engine, source, url);
+    if (!left_over.empty()) {
+      std::fprintf(stderr, "verbs3: %s\n", left_over.c_str());
+    }
+    throw;
+  }
+  const std::string left_over = DeleteBenchObjects(engine, source, url);
+  PrintResults(session, results);
+  if (!left_over.empty()) {
+    throw Error(left_over);
+  }
+  // Deleting goes on after Ctrl-C. The exit code still has to say that somebody
+  // interrupted the program.
+  ThrowIfInterrupted();
 }
 
 }  // namespace
@@ -170,30 +201,13 @@ int RunBench(const Options& options) {
   engine.OpenConnections(url.bucket);
   PrintBenchSetup(options, session, engine, Now() - start);
 
-  setup.slots = engine.slots();
+  setup.slot_count = engine.slots();
   setup.object_size = options.part_size;
   setup.capacity = std::max(engine.slots() * kMinObjectsPerSlot,
-                            kMinBytes / options.part_size);
+                            kMinTotalBytes / options.part_size);
   BenchSource source(url, setup);
   engine.FillBuffersWithRandomData();
-
-  std::vector<PhaseResult> results;
-  try {
-    results = RunPhases(options, session, engine, source);
-  } catch (...) {
-    // The user has to know both, but this failure stays the one that counts.
-    const std::string left_over = DeleteBenchObjects(engine, source, url);
-    if (!left_over.empty()) {
-      std::fprintf(stderr, "verbs3: %s\n", left_over.c_str());
-    }
-    throw;
-  }
-  const std::string left_over = DeleteBenchObjects(engine, source, url);
-  PrintResults(session, results);
-  if (!left_over.empty()) {
-    throw Error(left_over);
-  }
-  ThrowIfInterrupted();  // While deleting, which went on.
+  MeasureAndCleanUp(options, session, url, engine, source);
   return 0;
 }
 

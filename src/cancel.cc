@@ -9,9 +9,6 @@
 namespace verbs3 {
 namespace {
 
-// 128 plus the number of SIGINT, as shells do it.
-constexpr int kInterruptedExitCode = 130;
-
 void OnSignal(int /*signal*/) {
   if (interrupted.exchange(true)) {
     _exit(kInterruptedExitCode);

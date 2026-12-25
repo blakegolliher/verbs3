@@ -18,16 +18,13 @@
 namespace verbs3 {
 namespace {
 
-constexpr char kObjectChanged[] =
-    "the object changed while it was being downloaded";
-
 // Returns "first-last", without the unit.
 std::string Interval(const ObjectRange& range) {
   return std::to_string(range.first) + "-" +
          std::to_string(range.first + range.size - 1);
 }
 
-// Returns whether the character can be inside of the quotes of an entity tag,
+// Returns true if the character can be inside of the quotes of an entity tag,
 // according to RFC 9110, section 8.8.3. So a list of tags isn't one tag, but a
 // tag can contain a comma.
 bool IsEtagCharacter(char character) {

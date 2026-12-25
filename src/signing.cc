@@ -17,6 +17,7 @@ namespace {
 
 constexpr size_t kHashSize = 32;
 
+// Returns the hash as raw bytes. Throws Error.
 std::string Sha256(const void* data, size_t size) {
   unsigned char hash[kHashSize];
   if (EVP_Digest(data, size, hash, nullptr, EVP_sha256(), nullptr) != 1) {
@@ -25,6 +26,7 @@ std::string Sha256(const void* data, size_t size) {
   return {hash, hash + kHashSize};
 }
 
+// Returns the authentication code as raw bytes. Throws Error.
 std::string HmacSha256(const std::string& key, const std::string& text) {
   unsigned char code[kHashSize];
   const auto* const data = reinterpret_cast<const unsigned char*>(text.data());
@@ -35,6 +37,7 @@ std::string HmacSha256(const std::string& key, const std::string& text) {
   return {code, code + kHashSize};
 }
 
+// Returns the bytes in hexadecimal digits.
 std::string Hex(std::string_view bytes) {
   constexpr char kDigits[] = "0123456789abcdef";
   std::string text;
@@ -52,6 +55,7 @@ bool IsUnreserved(char character) {
   return kUnreserved.find(character) != std::string_view::npos;
 }
 
+// Appends the character in the form that it has in a URL.
 void AppendEncoded(std::string& text, char character) {
   constexpr char kDigits[] = "0123456789ABCDEF";
   if (IsUnreserved(character)) {

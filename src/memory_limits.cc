@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Nothing else belongs into this file: a test that defines
-// CurrentMemoryLimits() itself is linked without it.
+// Nothing else belongs in this file: a test that defines CurrentMemoryLimits()
+// itself is linked without it.
 #include "memory_limits.h"
 
 #include <linux/capability.h>
@@ -23,6 +23,7 @@
 namespace verbs3 {
 namespace {
 
+// Returns the bytes that programs can still get. Throws Error.
 uint64_t AvailableMemory() {
   std::ifstream meminfo("/proc/meminfo");
   const std::optional<uint64_t> bytes = ParseAvailableMemory(meminfo);
@@ -34,17 +35,20 @@ uint64_t AvailableMemory() {
   return *bytes;
 }
 
+// Returns true if this process may lock memory without a limit, as far as its
+// user namespace is concerned. Throws Error.
 bool HasLockCapability() {
   __user_cap_header_struct header = {_LINUX_CAPABILITY_VERSION_3, 0};
   __user_cap_data_struct sets[_LINUX_CAPABILITY_U32S_3] = {};
   if (syscall(SYS_capget, &header, sets) != 0) {
-    ThrowSystemError(errno, "cannot read the capabilities of this process");
+    const int error = errno;
+    ThrowSystemError(error, "cannot read the capabilities of this process");
   }
   return (sets[CAP_TO_INDEX(CAP_IPC_LOCK)].effective &
           CAP_TO_MASK(CAP_IPC_LOCK)) != 0;
 }
 
-// Returns whether this process is in the user namespace that the system started
+// Returns true if this process is in the user namespace that the system started
 // with. Only that one maps every user ID to itself.
 bool IsInFirstUserNamespace() {
   std::ifstream map("/proc/self/uid_map");
@@ -58,6 +62,8 @@ bool IsInFirstUserNamespace() {
   return inside == 0 && outside == 0 && count == UINT32_MAX;
 }
 
+// Returns the bytes that this process may lock, or UINT64_MAX if there is no
+// limit. Throws Error.
 uint64_t LockableMemory() {
   // This is what the kernel looks at, and not the user ID: root in a container
   // often lacks the capability, and one that a user namespace gives doesn't
@@ -67,7 +73,8 @@ uint64_t LockableMemory() {
   }
   rlimit limit = {};
   if (getrlimit(RLIMIT_MEMLOCK, &limit) != 0) {
-    ThrowSystemError(errno, "cannot read the limit for locked memory");
+    const int error = errno;
+    ThrowSystemError(error, "cannot read the limit for locked memory");
   }
   return limit.rlim_cur == RLIM_INFINITY ? UINT64_MAX : limit.rlim_cur;
 }

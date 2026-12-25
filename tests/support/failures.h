@@ -11,6 +11,7 @@
 
 namespace verbs3 {
 
+// The functions that can fail.
 enum class Call {
   kNone,
   // mmap() for a new buffer.
@@ -51,12 +52,14 @@ void FailNth(Call call, int n);
 void FailFrom(Call call, int n);
 // Returns how many calls were counted.
 int CallCount();
+// Lets every call work again.
 void StopFailing();
 
 // Lets all calls of this thread succeed, uncounted. It is for threads that
 // aren't part of what is tested, like those of FakeStore.
 void ExemptThread();
 
+// What was acquired and not released.
 struct Resources {
   // Of mappings with access rights.
   int64_t mapped_bytes = 0;

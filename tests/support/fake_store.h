@@ -27,8 +27,10 @@
 
 namespace verbs3 {
 
+// What a client sent.
 struct StoreRequest {
   std::string method;
+  std::string bucket;
   // Without URL encoding. Empty if the request is for the bucket itself.
   std::string key;
   // Without URL encoding.
@@ -40,12 +42,13 @@ struct StoreRequest {
   // The client's IPv4 address.
   std::string client;
 
-  // Returns whether the query has such a parameter.
+  // Returns true if the query has such a parameter.
   bool Has(const std::string& name) const { return query.contains(name); }
   // Returns the value of the header, or an empty string.
   std::string Header(const std::string& name) const;
 };
 
+// What the store sends back.
 struct StoreReply {
   int status = 200;
   StringMap headers;
@@ -74,8 +77,11 @@ struct Fault {
   bool last = false;
 };
 
+// Decides what happens to a request.
 using FaultPlan = std::function<Fault(const StoreRequest&)>;
 
+// The server runs from the constructor to the destructor. Any thread can call
+// the functions.
 class FakeStore {
  public:
   // Without `nic`, which must outlive this, it knows nothing about RDMA.
@@ -83,9 +89,9 @@ class FakeStore {
   // one. Throws Error.
   explicit FakeStore(FakeNic* nic = nullptr,
                      void (*on_thread_start)() = nullptr);
-  ~FakeStore();
   FakeStore(const FakeStore&) = delete;
   FakeStore& operator=(const FakeStore&) = delete;
+  ~FakeStore();
 
   // Returns what S3Connection and Engine need to use it. `path_count`
   // connections in a row use different paths.
@@ -112,15 +118,18 @@ class FakeStore {
   size_t answered() const { return answered_; }
 
  private:
+  // A multipart upload that isn't complete yet.
   struct Upload {
     std::string key;
+    // By part number.
     std::map<int, std::string> parts;
   };
 
   // Waits for connections, and starts a thread for each.
   void Accept();
+  // Serves the requests of the connection with this index until it ends.
   void Serve(size_t connection, const std::string& client);
-  // Serves one request. Returns whether the connection can go on.
+  // Serves one request. Returns true if the connection can go on.
   bool ServeRequest(int connection, StoreRequest& request, std::string& buffer);
 
   // These return the regular reply. All but the first need the mutex.
@@ -129,12 +138,12 @@ class FakeStore {
   StoreReply HandleUpload(StoreRequest& request);
   StoreReply HandleObject(StoreRequest& request, const Fault& fault);
   StoreReply Get(const StoreRequest& request, const Fault& fault);
-  StoreReply Complete(const std::string& upload_id);
+  StoreReply CompleteUpload(const std::string& id, const std::string& document);
 
   FakeNic* const nic_;
   void (*const on_thread_start_)();
   FileDescriptor listener_;
-  int port_ = 0;
+  const int port_;
   std::atomic<size_t> answered_{0};
   std::thread acceptor_;
 
@@ -155,6 +164,21 @@ class FakeStore {
 
 // Returns the ETag of an object with this data, with the quotes.
 std::string FakeEtag(const std::string& data);
+
+// A port on which nobody listens while this exists. That of a store which was
+// destroyed could belong to a store of another test at once.
+class ClosedPort {
+ public:
+  // Throws Error.
+  ClosedPort();
+
+  // Returns what S3Connection and Engine need to try it.
+  S3Config Config() const;
+
+ private:
+  const FileDescriptor socket_;
+  const int port_;
+};
 
 }  // namespace verbs3
 

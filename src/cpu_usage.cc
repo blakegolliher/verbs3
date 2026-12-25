@@ -15,6 +15,7 @@
 namespace verbs3 {
 namespace {
 
+// Returns the time in seconds.
 double Seconds(const timeval& time) {
   return static_cast<double>(time.tv_sec) +
          static_cast<double>(time.tv_usec) / 1.0e6;

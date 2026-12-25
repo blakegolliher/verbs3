@@ -19,6 +19,7 @@ namespace verbs3 {
 // The names of all test objects start with this, below what the user named.
 inline constexpr char kCheckKeyStart[] = "verbs3-check-";
 
+// What to test. What the pointers point to must outlive the test.
 struct CheckTarget {
   const S3Config* s3 = nullptr;
   // Path::nic is an index of this.
@@ -26,11 +27,13 @@ struct CheckTarget {
   Rdma* rdma = nullptr;
   // The test object gets a random name below this.
   S3Url parent;
+  // See Options::verbose.
   int verbose = 0;
   // Where the counters of the NICs are. Only tests have another one.
   std::string sysfs = "/sys";
 };
 
+// How many steps of a test didn't pass, and what is left of it.
 struct CheckResult {
   // Steps with a wrong result.
   int failed = 0;

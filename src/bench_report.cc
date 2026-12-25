@@ -15,19 +15,28 @@
 namespace verbs3 {
 namespace {
 
-// Nothing if it wasn't measured.
+// The widths of the columns, in characters.
+constexpr int kLabelWidth = 26;
+constexpr int kValueWidth = 12;
+
+// A number of the table, or nothing if it wasn't measured.
 using Value = std::optional<double>;
 
+// One row of the table.
 struct Row {
   std::string label;
-  int decimals;
+  int decimals = 0;
+  // Returns the number for a phase.
   std::function<Value(const PhaseResult&)> value;
 };
 
+// Returns nothing if there is no number.
 Value Divide(const Value& number, double divisor) {
   return number ? Value(*number / divisor) : std::nullopt;
 }
 
+// Returns the rate of what was counted, or nothing if no request ended in the
+// measured time.
 Value PerSecond(const PhaseResult& result, uint64_t count) {
   if (result.counts.requests == 0) {
     return std::nullopt;
@@ -39,6 +48,7 @@ Value BytesPerSecond(const PhaseResult& result) {
   return PerSecond(result, result.counts.bytes);
 }
 
+// Returns the CPU use of everything that runs on this machine.
 double WholeMachine(const CpuUsage& cores) {
   return cores.user + cores.kernel + cores.interrupts;
 }
@@ -51,10 +61,12 @@ Value CoresPer10GigabytesPerSecond(const PhaseResult& result) {
   return WholeMachine(*result.cores) / *rate;
 }
 
-// Returns a row with the share of the latencies in milliseconds.
+// Returns a row with the latency that this share of the requests didn't exceed.
 Row LatencyRow(const std::string& label, double share) {
+  constexpr double kSecondsPerMillisecond = 1.0e-3;
   return {label, 2, [share](const PhaseResult& result) {
-            return Divide(result.counts.latencies.Percentile(share), 1.0e-3);
+            return Divide(result.counts.latencies.Percentile(share),
+                          kSecondsPerMillisecond);
           }};
 }
 
@@ -65,6 +77,7 @@ Row CoresRow(const std::string& label, double (*select)(const CpuUsage&)) {
           }};
 }
 
+// Returns all rows, in the order of the table.
 std::vector<Row> Rows() {
   return {
       {"Throughput (GB/s)", 2,
@@ -100,6 +113,7 @@ std::vector<Row> Rows() {
   };
 }
 
+// Returns what the user has to know about the numbers.
 std::string Notes(const std::vector<PhaseResult>& results) {
   std::string notes;
   if (std::any_of(
@@ -122,17 +136,17 @@ std::string Notes(const std::vector<PhaseResult>& results) {
 }  // namespace
 
 std::string ResultTable(const std::vector<PhaseResult>& results) {
-  std::string table = StrFormat("\n%-26s", "");
+  std::string table = StrFormat("\n%-*s", kLabelWidth, "");
   for (const PhaseResult& result : results) {
-    table += StrFormat("%12s", result.name.c_str());
+    table += StrFormat("%*s", kValueWidth, result.name.c_str());
   }
   table += "\n";
   for (const Row& row : Rows()) {
-    table += StrFormat("%-26s", row.label.c_str());
+    table += StrFormat("%-*s", kLabelWidth, row.label.c_str());
     for (const PhaseResult& result : results) {
       const Value value = row.value(result);
-      table += value ? StrFormat("%12.*f", row.decimals, *value)
-                     : StrFormat("%12s", "n/a");
+      table += value ? StrFormat("%*.*f", kValueWidth, row.decimals, *value)
+                     : StrFormat("%*s", kValueWidth, "n/a");
     }
     table += "\n";
   }

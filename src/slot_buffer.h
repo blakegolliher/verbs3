@@ -29,6 +29,8 @@ class SlotBuffer {
   // Without `rdma`, which must outlive this, the buffer is only for HTTP.
   // Allocates nothing yet.
   SlotBuffer(size_t size, Rdma* rdma) : size_(size), rdma_(rdma) {}
+  SlotBuffer(const SlotBuffer&) = delete;
+  SlotBuffer& operator=(const SlotBuffer&) = delete;
 
   // Makes a buffer if there is none: at first, and after the last one had to be
   // retired. Throws Error.
@@ -41,9 +43,10 @@ class SlotBuffer {
   bool HasHugePages() const { return buffer_ && buffer_->HasHugePages(); }
 
   // Returns what the next request of the task has to carry. For a download by
-  // RDMA, it also marks the buffer, so that MissingDataProblem() can work.
-  // `nic` is the one that the server has to reach the buffer through.
-  Payload PayloadFor(const Task& task, Transport transport, size_t nic);
+  // RDMA, it also stamps the buffer, so that MissingDataProblem() can work. The
+  // server has to reach the buffer through the NIC with this index. Throws
+  // Error if the payload can't be described to the server.
+  Payload PayloadFor(const Task& task, Transport transport, size_t nic_index);
 
   // Notes that a server can have the token of the last payload.
   void Expose() { exposed_ = true; }
@@ -66,7 +69,7 @@ class SlotBuffer {
   Rdma* const rdma_;
   std::unique_ptr<TransferBuffer> buffer_;
   bool exposed_ = false;
-  // Of the marks for the last download, see arrival.h.
+  // That of the stamps for the last download, see arrival.h.
   uint64_t stamp_seed_ = 0;
 };
 

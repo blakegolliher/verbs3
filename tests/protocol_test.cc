@@ -7,7 +7,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 
 #include "nic.h"
@@ -65,14 +64,13 @@ TEST(NoFieldOfATokenCanGrow) {
 TEST(TokensCanBeRead) {
   TokenInfo token = MakeToken();
   token.lid = 7;
-  const std::optional<TokenInfo> read = ParseToken(FormatToken(token));
-  EXPECT(read.has_value());
-  EXPECT_EQ(read->address, token.address);
-  EXPECT_EQ(read->size, token.size);
-  EXPECT_EQ(read->rkey, token.rkey);
-  EXPECT_EQ(read->lid, token.lid);
-  EXPECT_EQ(read->dct_number, token.dct_number);
-  EXPECT(read->gid == token.gid);
+  const TokenInfo read = ParseToken(FormatToken(token)).value();
+  EXPECT_EQ(read.address, token.address);
+  EXPECT_EQ(read.size, token.size);
+  EXPECT_EQ(read.rkey, token.rkey);
+  EXPECT_EQ(read.lid, token.lid);
+  EXPECT_EQ(read.dct_number, token.dct_number);
+  EXPECT(read.gid == token.gid);
 }
 
 TEST(OtherTextIsNoToken) {
@@ -84,6 +82,12 @@ TEST(OtherTextIsNoToken) {
   EXPECT(!ParseToken(good.substr(0, good.size() - 1)));
   EXPECT(!ParseToken(good + "0"));
   EXPECT(!ParseToken(" " + good));
+  std::string upper_case = good;
+  upper_case[4] = 'F';  // It was 'f'.
+  EXPECT(!ParseToken(upper_case));
+  std::string other_version = good;
+  other_version[good.rfind(':') - 1] = '2';
+  EXPECT(!ParseToken(other_version));
   for (size_t i = 0; i < good.size(); ++i) {
     std::string wrong = good;
     wrong[i] = 'x';

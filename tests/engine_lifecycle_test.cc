@@ -11,7 +11,6 @@
 #include <cstring>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -39,6 +38,7 @@ constexpr size_t kSize = 5000;
 // In seconds.
 constexpr double kForever = 1.0e9;
 
+// Returns as soon as `condition` returns true.
 void WaitUntil(const std::function<bool()>& condition) {
   while (!condition()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -61,7 +61,9 @@ class StrictSource : public Source {
         endless_step_(endless_step),
         completed_(tasks),
         slots_(slots) {}
-  ~StrictSource() override { EXPECT_EQ(active_calls_, 0); }
+  StrictSource(const StrictSource&) = delete;
+  StrictSource& operator=(const StrictSource&) = delete;
+  ~StrictSource() override { EXPECT_EQ(active_calls_.load(), 0); }
 
   bool Next(Task& task, char* buffer) override {
     const Call call(&active_calls_);
@@ -81,7 +83,9 @@ class StrictSource : public Source {
                NeedsFill(index) ? Step::kFilling : Step::kRequest);
     return true;
   }
-  bool NeedsFill(const Task& task) override { return NeedsFill(task.item); }
+  bool NeedsFill(const Task& task) const override {
+    return NeedsFill(task.item);
+  }
   void Fill(Task& task, char* buffer, S3Connection& control) override {
     const Call call(&active_calls_);
     std::memset(buffer, static_cast<char>(task.item), task.size);
@@ -111,7 +115,7 @@ class StrictSource : public Source {
     return std::all_of(completed_.begin(), completed_.end(),
                        [](const auto& count) { return count == 1; });
   }
-  // Returns whether a task has reached the step that takes forever.
+  // Returns true if a task has reached the step that takes forever.
   bool IsStuck() const { return is_stuck_; }
 
  private:
@@ -122,21 +126,24 @@ class StrictSource : public Source {
         : active_calls_(*active_calls) {
       ++active_calls_;
     }
-    ~Call() { --active_calls_; }
     Call(const Call&) = delete;
     Call& operator=(const Call&) = delete;
+    ~Call() { --active_calls_; }
 
    private:
     std::atomic<int>& active_calls_;
   };
 
+  // Every third upload has no Fill().
   bool NeedsFill(size_t index) const {
     return transfer_ == Transfer::kUpload &&
            (endless_step_ == Step::kFilling || index % 3 != 0);
   }
+  // Notes the next step of the slot. The one before it must have been `from`.
   void ChangeStep(size_t slot, Step from, Step to) {
     EXPECT(slots_[slot].exchange(to) == from);
   }
+  // If this is the step that takes forever, waits until somebody cancels it.
   void WaitIfEndless(Step step, S3Connection& control) {
     if (step != endless_step_) {
       return;
@@ -155,6 +162,7 @@ class StrictSource : public Source {
   std::atomic<bool> is_stuck_{false};
 };
 
+// Returns a configuration with this function and so many slots.
 EngineConfig MakeConfig(double (*retry_delay)(int), int threads = 3,
                         int concurrency = 4) {
   EngineConfig config;
@@ -176,13 +184,13 @@ class InterruptWhen {
           }
           interrupted = true;
         }) {}
+  InterruptWhen(const InterruptWhen&) = delete;
+  InterruptWhen& operator=(const InterruptWhen&) = delete;
   ~InterruptWhen() {
     thread_.request_stop();
     thread_.join();
     interrupted = false;
   }
-  InterruptWhen(const InterruptWhen&) = delete;
-  InterruptWhen& operator=(const InterruptWhen&) = delete;
 
  private:
   std::jthread thread_;
@@ -240,15 +248,19 @@ TEST(NoStepIsLostOrRepeated) {
   EXPECT_EQ(nic.live_registrations(), engine.slots());
 }
 
+// A state in which Ctrl-C comes.
 struct Cancellation {
   const char* state = "";
   Transfer transfer = Transfer::kNone;
   Step endless_step = Step::kNone;
   // Of every request.
   Fault fault;
+  // Returns true as soon as the engine is in that state. Without this function,
+  // Ctrl-C comes before the run.
   std::function<bool(const StrictSource&, const FakeStore&)> is_reached;
 };
 
+// Returns all states that a run goes through.
 std::vector<Cancellation> Cancellations() {
   Fault slow;
   slow.apply = false;
@@ -256,18 +268,17 @@ std::vector<Cancellation> Cancellations() {
   Fault broken;
   broken.apply = false;
   broken.reply = EmptyReply(503);
-  const auto always = [](const StrictSource&, const FakeStore&) {
-    return true;
-  };
-  const auto stuck = [](const StrictSource& source, const FakeStore&) {
+  const auto stuck = [](const StrictSource& source,
+                        const FakeStore& /*store*/) {
     return source.IsStuck();
   };
-  const auto requested = [](const StrictSource&, const FakeStore& store) {
+  const auto requested = [](const StrictSource& /*source*/,
+                            const FakeStore& store) {
     // The first 12 come from OpenConnections().
     return store.log().size() >= 24;
   };
   return {
-      {"before anything", Transfer::kUpload, Step::kNone, Fault{}, always},
+      {"before anything", Transfer::kUpload, Step::kNone, Fault{}, nullptr},
       {"filling", Transfer::kUpload, Step::kFilling, Fault{}, stuck},
       {"sending", Transfer::kUpload, Step::kNone, slow, requested},
       {"receiving", Transfer::kDownload, Step::kNone, slow, requested},
@@ -283,11 +294,15 @@ void ExpectInterruption(const Cancellation& cancellation, Engine& engine,
                        const StoreRequest& /*request*/) { return fault; });
   StrictSource source(cancellation.transfer, /*tasks=*/1000, engine.slots(),
                       cancellation.endless_step);
-  const InterruptWhen interrupt(
-      [&] { return cancellation.is_reached(source, store); });
+  const InterruptWhen interrupt([&] {
+    return !cancellation.is_reached || cancellation.is_reached(source, store);
+  });
+  if (!cancellation.is_reached) {
+    WaitUntil([] { return interrupted.load(); });
+  }
   const double start = Now();
   const std::string error = testing::ErrorOf([&] { engine.Run(source); });
-  EXPECT(Now() - start < 2);
+  EXPECT_LT(Now() - start, 2);
   EXPECT(!source.EachCompletedOnce());
   const std::string state = cancellation.state;
   EXPECT_EQ(state + ": " + error, state + ": interrupted");
@@ -297,6 +312,7 @@ void ExpectInterruption(const Cancellation& cancellation, Engine& engine,
   }
 }
 
+// Cancels a run in this state, and checks that nothing is left over from it.
 void ExpectCancellation(const Cancellation& cancellation, Transport transport) {
   FakeNic nic;
   FakeStore store(&nic);
@@ -376,6 +392,7 @@ double InterruptAndWait(int /*failures*/) {
   return kForever;
 }
 
+// How two uploads end, one after the other, and which of them is in doubt then.
 struct DoubtCase {
   const char* name = "";
   // In this order, with one request at a time.
@@ -385,6 +402,7 @@ struct DoubtCase {
   std::vector<Answer> attempts;
 };
 
+// Returns the cases that differ.
 std::vector<DoubtCase> DoubtCases() {
   Fault refused;
   refused.apply = false;
@@ -430,15 +448,17 @@ std::vector<DoubtCase> DoubtCases() {
 // Only what the server may have done is in doubt when a run ends early.
 TEST(TasksWithoutAClearResultAreAbandoned) {
   for (const DoubtCase& test_case : DoubtCases()) {
+    std::atomic<size_t> next{0};
     FakeNic nic;
     FakeStore store(&nic);
-    const auto next = std::make_shared<std::atomic<size_t>>(0);
-    store.set_faults(
-        [next, answers = test_case.answers](const StoreRequest& /*request*/) {
-          return answers.at((*next)++);
-        });
+    store.set_faults([&](const StoreRequest& /*request*/) {
+      return test_case.answers.at(next++);
+    });
     const S3Config s3 = store.Config();
-    Engine engine(&s3, MakeConfig(test_case.retry_delay, 1, 1), &nic);
+    Engine engine(
+        &s3,
+        MakeConfig(test_case.retry_delay, /*threads=*/1, /*concurrency=*/1),
+        &nic);
     DoubtfulUploads source(/*tasks=*/2);
     EXPECT(!testing::ErrorOf([&] { engine.Run(source); }).empty());
     interrupted = false;
@@ -452,10 +472,11 @@ TEST(TasksWithoutAClearResultAreAbandoned) {
 
 TEST(RequestsThatNeverLeftAreNotAbandoned) {
   FakeNic nic;
-  std::optional<FakeStore> store(std::in_place);
-  const S3Config nobody_listens = store->Config();
-  store.reset();
-  Engine engine(&nobody_listens, MakeConfig(InterruptAndWait, 1, 1), &nic);
+  const ClosedPort nobody;
+  const S3Config s3 = nobody.Config();
+  Engine engine(&s3,
+                MakeConfig(InterruptAndWait, /*threads=*/1, /*concurrency=*/1),
+                &nic);
   DoubtfulUploads source(/*tasks=*/1);
   EXPECT_ERROR(engine.Run(source), "interrupted");
   interrupted = false;
@@ -469,21 +490,23 @@ class RunningUploads {
   RunningUploads()
       : store_(&nic_),
         s3_(store_.Config()),
-        engine_(&s3_, MakeConfig(NeverRetry, 1, 2), &nic_),
+        engine_(&s3_, MakeConfig(NeverRetry, /*threads=*/1, /*concurrency=*/2),
+                &nic_),
         source_(/*tasks=*/2) {
     store_.set_faults([this](const StoreRequest& /*request*/) {
       WaitUntil([this] { return is_over_.load(); });
       return Fault{};
     });
   }
-  ~RunningUploads() { is_over_ = true; }
   RunningUploads(const RunningUploads&) = delete;
   RunningUploads& operator=(const RunningUploads&) = delete;
+  ~RunningUploads() { is_over_ = true; }
 
   FakeNic& nic() { return nic_; }
   Engine& engine() { return engine_; }
   const DoubtfulUploads& source() const { return source_; }
 
+  // Runs the uploads until the server has both, and then interrupts them.
   void RunAndInterrupt() {
     const InterruptWhen interrupt([this] { return store_.Count("PUT") == 2; });
     EXPECT_ERROR(engine_.Run(source_), "interrupted");
@@ -514,18 +537,21 @@ TEST(RequestsAreAbandonedAlsoIfTheirBufferCannotBeRevoked) {
   EXPECT(uploads.source().doubtful() == (std::vector<size_t>{0, 1}));
 }
 
-TEST(TasksAreAbandonedToTheirOwnSourceOnly) {
-  class BrokenSource : public Source {
-   public:
-    bool Next(Task& /*task*/, char* /*buffer*/) override {
-      throw Error("no task");
-    }
-    void Abandoned(const Task& /*task*/) override { ++abandoned_; }
-    int abandoned() const { return abandoned_; }
+// Has no task, and counts those that the engine says it abandoned.
+class BrokenSource : public Source {
+ public:
+  bool Next(Task& /*task*/, char* /*buffer*/) override {
+    throw Error("no task");
+  }
+  void Abandoned(const Task& /*task*/) override { ++abandoned_; }
 
-   private:
-    int abandoned_ = 0;
-  };
+  int abandoned() const { return abandoned_; }
+
+ private:
+  int abandoned_ = 0;
+};
+
+TEST(TasksAreAbandonedToTheirOwnSourceOnly) {
   RunningUploads uploads;
   uploads.RunAndInterrupt();
   BrokenSource next;
@@ -554,7 +580,9 @@ TEST(AnswersThatCameTogetherAllCount) {
     return fault;
   });
   const S3Config s3 = store.Config();
-  Engine engine(&s3, MakeConfig(NeverRetry, 1, kUploads), &nic);
+  Engine engine(&s3,
+                MakeConfig(NeverRetry, /*threads=*/1, /*concurrency=*/kUploads),
+                &nic);
   // The first upload keeps the engine from looking at the other answers until
   // all of them have arrived.
   DoubtfulUploads source(kUploads, [&] {
@@ -566,7 +594,7 @@ TEST(AnswersThatCameTogetherAllCount) {
   EXPECT(source.doubtful() == std::vector<size_t>{4});
 }
 
-// Work without payloads needs no buffers, even if a failed run gave them up.
+// Deletes the first objects of StrictSource. That needs no buffers.
 class DeleteSource : public Source {
  public:
   bool UsesBuffers() const override { return false; }
@@ -575,13 +603,17 @@ class DeleteSource : public Source {
     task.request.method = "DELETE";
     task.request.bucket = "bucket";
     task.request.key = std::to_string(index);
-    return index < 50;
+    return index < kObjects;
   }
 
  private:
+  // More than the engine starts to upload before it notices the first refusal.
+  static constexpr size_t kObjects = 50;
+
   std::atomic<size_t> next_{0};
 };
 
+// A failed run may have given up its buffers.
 TEST(CleaningUpNeedsNoBuffersAndIgnoresCtrlC) {
   FakeNic nic;
   FakeStore store(&nic);
@@ -618,7 +650,7 @@ TEST(CleaningUpEndsAfterItsTime) {
   DeleteSource source;
   const double start = Now();
   EXPECT_ERROR(engine.CleanUp(source, /*seconds=*/0.2), "not enough time");
-  EXPECT(Now() - start < 2);
+  EXPECT_LT(Now() - start, 2);
 }
 
 }  // namespace

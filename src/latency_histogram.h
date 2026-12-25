@@ -10,17 +10,24 @@
 
 namespace verbs3 {
 
-// Holds the latencies of any number of requests, in 36 KiB. Each is kept as one
-// of many ranges, which differs from it by less than half a percent. Keeping
-// the numbers themselves would take gigabytes for an hour of small requests.
+// Holds the latencies of any number of requests in 36 KiB. It only counts how
+// many there are in each of many small ranges. So a result can differ from the
+// exact one, but by less than half a percent. Keeping the latencies themselves
+// would take gigabytes for an hour of small requests.
 class LatencyHistogram {
  public:
-  LatencyHistogram() : buckets_(kBuckets) {}
+  LatencyHistogram() : buckets_(kBucketCount) {}
+  LatencyHistogram(const LatencyHistogram&) = default;
+  LatencyHistogram& operator=(const LatencyHistogram&) = default;
 
+  // Adds the latency of one request.
   void Add(double seconds);
-  void Add(const LatencyHistogram& other);
+  // Adds all latencies of another histogram.
+  void Merge(const LatencyHistogram& other);
+  // Removes all latencies.
   void Clear();
 
+  // Returns how many latencies there are.
   uint64_t count() const { return count_; }
   // Returns the nearest rank: the smallest latency that at least this share of
   // the requests didn't exceed, in seconds. Returns nothing if there were no
@@ -34,8 +41,9 @@ class LatencyHistogram {
   static constexpr int kStepBits = 7;
   static constexpr int kValueBits = 42;
   static constexpr uint64_t kSteps = 1 << kStepBits;
-  static constexpr size_t kBuckets = (kValueBits - kStepBits + 1) * kSteps;
+  static constexpr size_t kBucketCount = (kValueBits - kStepBits + 1) * kSteps;
 
+  // Returns the index of the bucket for a latency.
   static size_t BucketOf(uint64_t nanoseconds);
   // Returns the middle of the range, in nanoseconds.
   static double MiddleOf(size_t bucket);

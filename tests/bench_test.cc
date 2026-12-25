@@ -29,6 +29,7 @@ constexpr size_t kSlots = 4;
 constexpr Transfer kUpload = Transfer::kUpload;
 constexpr Transfer kDownload = Transfer::kDownload;
 
+// The clock of all benchmarks, in seconds.
 double fake_time = 0;
 double FakeNow() { return fake_time; }
 
@@ -87,7 +88,8 @@ class Bench {
   void Finish(size_t slot, const S3Response& response) {
     source_.Finish(tasks_[slot], response, buffers_[slot].data());
   }
-  // Does that with so many requests, and returns their objects.
+  // Begins and ends so many requests, one after the other. Returns their
+  // objects.
   std::vector<int> BeginAndEnd(int count) {
     std::vector<int> objects;
     for (int i = 0; i < count; ++i) {
@@ -107,7 +109,7 @@ class Bench {
     setup.capacity = capacity;
     setup.object_size = kSize;
     setup.seed = 1;
-    setup.slots = kSlots;
+    setup.slot_count = kSlots;
     setup.clock = FakeNow;
     return setup;
   }
@@ -309,7 +311,7 @@ TEST(CancelledPhaseEndsAtOnce) {
 
 // ---- Percentiles ----
 
-// Returns whether the difference is at most half a percent.
+// Returns true if the difference is at most half a percent.
 bool IsNear(double actual, double expected) {
   return std::abs(actual - expected) <= expected * 0.005;
 }
@@ -360,14 +362,16 @@ TEST(HistogramsCanBeAdded) {
   sum.Add(0.001);
   other.Add(0.1);
   other.Add(0.2);
-  sum.Add(other);
+  sum.Merge(other);
   EXPECT_EQ(sum.count(), 3U);
   EXPECT(IsNear(*sum.Percentile(0.5), 0.1));
 }
 
 // ---- The table ----
 
-PhaseResult Measured(const std::string& name, uint64_t requests) {
+// Returns a result with different numbers in all rows. Every fourth request
+// took 0.4 seconds, and the others 0.1.
+PhaseResult MakeResult(const std::string& name, uint64_t requests) {
   PhaseResult result;
   result.name = name;
   result.seconds = 10;
@@ -375,7 +379,7 @@ PhaseResult Measured(const std::string& name, uint64_t requests) {
   result.counts.bytes = requests * 100'000'000;
   result.counts.objects = 7;
   for (uint64_t i = 0; i < requests; ++i) {
-    result.counts.latencies.Add(0.25);
+    result.counts.latencies.Add(i % 4 == 0 ? 0.4 : 0.1);
   }
   result.retries = 3;
   result.cores =
@@ -402,37 +406,43 @@ std::string Row(const std::string& table, const std::string& label) {
   return row;
 }
 
+// Returns the first value in the row with this label.
+double FirstValue(const std::string& table, const std::string& label) {
+  return std::stod(Row(table, label).substr(label.size()));
+}
+
 TEST(TableShowsWhatWasMeasured) {
   const std::string table =
-      ResultTable({Measured("RDMA PUT", 1000), Measured("RDMA GET", 500)});
+      ResultTable({MakeResult("RDMA PUT", 1000), MakeResult("RDMA GET", 500)});
   EXPECT_EQ(Row(table, "Throughput (GB/s)"), "Throughput (GB/s) 10.00 5.00");
   EXPECT_EQ(Row(table, "Throughput (Gb/s)"), "Throughput (Gb/s) 80.0 40.0");
   EXPECT_EQ(Row(table, "Requests per second"), "Requests per second 100 50");
   EXPECT_EQ(Row(table, "CPU cores, whole"),
             "CPU cores, whole machine 3.50 3.50");
+  EXPECT_EQ(Row(table, "  user"), "user 1.00 1.00");
+  EXPECT_EQ(Row(table, "  kernel"), "kernel 2.00 2.00");
+  EXPECT_EQ(Row(table, "  interrupts"), "interrupts 0.50 0.50");
   EXPECT_EQ(Row(table, "CPU cores per 10"), "CPU cores per 10 GB/s 3.50 7.00");
   EXPECT_EQ(Row(table, "Retries"), "Retries 3 3");
   EXPECT_EQ(Row(table, "Different objects"), "Different objects 7 7");
-  EXPECT(Row(table, "Latency p50").find("250.") != std::string::npos ||
-         Row(table, "Latency p50").find("249.") != std::string::npos);
+  EXPECT(IsNear(FirstValue(table, "Latency p50 (ms)"), 100));
+  EXPECT(IsNear(FirstValue(table, "Latency p99 (ms)"), 400));
 }
 
 TEST(WhatIsUnknownIsNotShownAsANumber) {
-  const PhaseResult empty = Measured("TCP PUT", 0);
-  PhaseResult no_cpu = Measured("TCP GET", 10);
+  const PhaseResult empty = MakeResult("TCP PUT", 0);
+  PhaseResult no_cpu = MakeResult("TCP GET", 10);
   no_cpu.cores.reset();
   const std::string table = ResultTable({empty, no_cpu});
   EXPECT_EQ(Row(table, "Throughput (GB/s)"), "Throughput (GB/s) n/a 0.10");
   EXPECT_EQ(Row(table, "Requests per second"), "Requests per second n/a 1");
-  EXPECT_EQ(Row(table, "Latency p99").substr(0, 24),
-            "Latency p99 (ms) n/a 250");
+  EXPECT(Row(table, "Latency p99").starts_with("Latency p99 (ms) n/a "));
   EXPECT_EQ(Row(table, "CPU cores per 10"), "CPU cores per 10 GB/s n/a n/a");
   EXPECT_EQ(Row(table, "CPU cores, verbs3"), "CPU cores, verbs3 only 2.50 n/a");
   for (const char* wrong : {"nan", "inf"}) {
     EXPECT(table.find(wrong) == std::string::npos);
   }
-  EXPECT(table.find("No request of TCP PUT ended in the measured time") !=
-         std::string::npos);
+  EXPECT_CONTAINS(table, "No request of TCP PUT ended in the measured time");
 }
 
 }  // namespace

@@ -29,16 +29,21 @@ uint64_t DivideRoundingUp(uint64_t dividend, uint64_t divisor) {
   return dividend / divisor + (dividend % divisor == 0 ? 0 : 1);
 }
 
+// Returns the size of a buffer for requests of this size.
 uint64_t BufferSizeFor(uint64_t request_size) {
-  return RoundUp(std::max<uint64_t>(request_size, 1), kHugePage);
+  return RoundUp(std::max<uint64_t>(request_size, 1), kHugePageSize);
 }
 
 // How many buffers fit.
 struct Room {
+  // Into 90% of the memory. The rest is for everything that isn't a buffer.
   uint64_t in_memory = UINT64_MAX;
+  // Into half of it. verbs3 doesn't take more on its own, because other
+  // programs may need the memory a moment later.
   uint64_t in_half_of_memory = UINT64_MAX;
   uint64_t in_locked_memory = UINT64_MAX;
 
+  // Returns how many are possible at all.
   uint64_t AtMost() const { return std::min(in_memory, in_locked_memory); }
 };
 
@@ -57,6 +62,7 @@ Room RoomFor(const Job& job, const MemoryLimits& limits) {
   return room;
 }
 
+// Returns how many requests each thread has in flight if nothing limits it.
 uint64_t FastestConcurrency(const Job& job, uint64_t threads) {
   const uint64_t bytes_per_round =
       threads * std::max<uint64_t>(job.request_size, 1);
@@ -81,11 +87,13 @@ int ConcurrencyFor(const Job& job, uint64_t threads, const Room& room) {
   return static_cast<int>(std::max<uint64_t>(1, std::min(concurrency, useful)));
 }
 
+// Returns this limit in words.
 std::string LockLimit(const MemoryLimits& limits) {
   return "`ulimit -l` allows only " + HumanBytes(limits.lockable) +
          " of locked memory";
 }
 
+// Returns this limit in words.
 std::string MemoryLimit(const MemoryLimits& limits) {
   return "only " + HumanBytes(limits.available) + " of memory is available";
 }

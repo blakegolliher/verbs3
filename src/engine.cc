@@ -48,6 +48,8 @@ class ConnectionSource : public Source {
  public:
   ConnectionSource(const std::string& bucket, size_t slot_count)
       : bucket_(bucket), started_(slot_count) {}
+  ConnectionSource(const ConnectionSource&) = delete;
+  ConnectionSource& operator=(const ConnectionSource&) = delete;
 
   bool UsesBuffers() const override { return false; }
 
@@ -57,18 +59,22 @@ class ConnectionSource : public Source {
     }
     task.request.method = "HEAD";
     task.request.bucket = bucket_;
-    task.attempts = 2;
+    task.max_attempts = 2;
     return true;
   }
 
+  // Accepts that the user may not ask for the bucket: the connection is open.
   bool Tolerate(const Task& /*task*/, const S3Response& response,
                 const std::string& /*problem*/) override {
-    return response.status == 403;
+    return response.status == kForbidden;
   }
 
  private:
+  static constexpr int kForbidden = 403;
+
   const std::string bucket_;
-  // By slot.
+  // Whether a slot had its request, by its index. Each belongs to one thread,
+  // but the flags of a std::vector<bool> would share bytes.
   std::vector<std::atomic<bool>> started_;
 };
 
@@ -114,9 +120,10 @@ std::vector<std::jthread> Engine::StartThreads(
   std::vector<std::jthread> threads;
   run_.Contain([&] {
     threads.reserve(workers_.size());
-    for (const auto& worker : workers_) {
-      threads.push_back(StartThread([this, &worker = *worker, function] {
-        run_.Contain([&] { function(worker); });
+    for (const auto& owned_worker : workers_) {
+      Worker* const worker = owned_worker.get();
+      threads.push_back(StartThread([this, worker, function] {
+        run_.Contain([&] { function(*worker); });
       }));
     }
   });
@@ -174,10 +181,11 @@ RunStats Engine::Execute(Source& source,
   const double start = Now();
   double seconds = 0;
   std::atomic<size_t> finished = 0;
-  std::vector<std::jthread> threads = StartThreads([&](Worker& worker) {
-    worker.Work(source, transport_, *io_pool_);
-    ++finished;
-  });
+  std::vector<std::jthread> threads =
+      StartThreads([this, &source, &finished](Worker& worker) {
+        worker.Work(source, transport_, *io_pool_);
+        ++finished;
+      });
   run_.Contain([&] {
     ProgressLine line(progress, start);
     while (finished < threads.size()) {
@@ -188,8 +196,7 @@ RunStats Engine::Execute(Source& source,
     seconds = Now() - start;
     line.Finish(BytesDone(), source.files_done(), seconds);
   });
-  // From here on, nothing uses the source any more.
-  JoinAll(threads);
+  JoinAll(threads);  // From here on, no thread uses the source any more.
   try {
     run_.ThrowFailure();
   } catch (const Interrupted&) {

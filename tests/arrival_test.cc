@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// What the samples in a download buffer notice, and what they don't.
+// What the stamps in a download buffer notice, and what they don't.
 #include "arrival.h"
 
 #include <cstdint>
@@ -29,6 +29,8 @@ class Download {
     }
   }
 
+  // Returns true if the stamps say that data is missing when these bytes don't
+  // arrive.
   bool Notices(size_t gap_start, size_t gap_size) {
     char* const gap = received_.data() + misalignment_ + gap_start;
     std::memcpy(gap, stamped_.data() + misalignment_ + gap_start, gap_size);
@@ -40,6 +42,7 @@ class Download {
     return noticed;
   }
 
+  // Tries a gap of this size at every place. Returns how many go unnoticed.
   size_t CountUnnoticedGaps(size_t gap_size) {
     size_t unnoticed = 0;
     for (size_t start = 0; start + gap_size <= size_; ++start) {
@@ -65,7 +68,7 @@ TEST(EveryGapOfAPacketIsNoticed) {
   }
 }
 
-// The distance to the last sample depends on the size of the download.
+// The distance to the last stamp depends on the size of the download.
 TEST(EveryGapIsNoticedInDownloadsOfAnySize) {
   size_t unnoticed = 0;
   for (size_t size = 1024; size <= 3 * 1024 + 64;
@@ -100,14 +103,16 @@ TEST(MissingTailsOfLessThan8BytesAreNotNoticed) {
   }
 }
 
-// Random data instead of data that always differs
+// Here random data arrives, and not data that always differs from the stamps.
 TEST(RandomDataIsNotMistakenForMissingData) {
-  std::vector<char> data(1 << 20);
+  constexpr size_t kDownloads = 300'000;
+  std::vector<char> data(kMib);
   std::vector<char> buffer(data.size());
   FillRandom(data.data(), data.size());
   size_t missed = 0;
   size_t false_alarms = 0;
-  for (size_t i = 0; i < 300000; ++i) {
+  for (size_t i = 0; i < kDownloads; ++i) {
+    // All sizes from 8 to 31 and from 1000 to 1047 bytes take turns.
     const size_t size = i % 2 == 0 ? 8 + i % 24 : 1000 + i % 48;
     const size_t start = i * 8 % (data.size() - size);
     const uint64_t seed = StampBuffer(buffer.data(), size);
@@ -119,6 +124,7 @@ TEST(RandomDataIsNotMistakenForMissingData) {
       ++false_alarms;
     }
   }
+  // Lost packets at aligned and at other places.
   for (const size_t packet : {1024U, 2048U, 4096U}) {
     for (size_t start = 0; start + packet <= data.size();
          start += start % 3 == 0 ? 4096U : 7912U) {
