@@ -279,8 +279,8 @@ TEST(CtrlCEndsARunInEveryState) {
   }
 }
 
-// Uploads some objects, one after the other, and notes which of them the engine
-// leaves in doubt.
+// Uploads some objects from one worker thread, and notes which of them the
+// engine leaves in doubt.
 class DoubtfulUploads : public Source {
  public:
   explicit DoubtfulUploads(size_t tasks) : tasks_(tasks) {}
@@ -293,20 +293,31 @@ class DoubtfulUploads : public Source {
     task.len = kSize;
     return task.item < tasks_;
   }
+  FinishAction Finish(Task&, const S3Response&, char*) override {
+    if (on_success) {
+      on_success();
+    }
+    return FinishAction::kComplete;
+  }
   void Abandoned(const Task& task) override { doubtful.push_back(task.item); }
 
   std::vector<size_t> doubtful;
+  std::function<void()> on_success;
 
  private:
   const size_t tasks_;
   size_t next_ = 0;
 };
 
-EngineConfig OneSlot(double (*retry_delay)(int)) {
+EngineConfig OneThread(int requests, double (*retry_delay)(int)) {
   EngineConfig config = Config(retry_delay);
   config.buffers.threads = 1;
-  config.buffers.concurrency = 1;
+  config.buffers.concurrency = requests;
   return config;
+}
+
+EngineConfig OneSlot(double (*retry_delay)(int)) {
+  return OneThread(1, retry_delay);
 }
 
 double InterruptAndWait(int) {
@@ -375,18 +386,91 @@ TEST(RequestsThatNeverLeftAreNotAbandoned) {
   EXPECT(source.doubtful.empty());
 }
 
+// Two uploads that get no answer until the run is over
+struct RunningUploads {
+  std::atomic<bool> over{false};
+  FakeNic nic;
+  FakeStore store{&nic};
+  const S3Config s3 = store.Config();
+  Engine engine{s3, OneThread(2, [](int) { return kForever; }), &nic};
+  DoubtfulUploads source{2};
+
+  RunningUploads() {
+    store.set_faults([this](const StoreRequest&) {
+      while (!over) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      return Fault{};
+    });
+  }
+  ~RunningUploads() { over = true; }
+
+  void RunAndInterrupt() {
+    const InterruptWhen interrupt([&] { return store.Count("PUT") == 2; });
+    EXPECT_ERROR(engine.Run(source), "interrupted");
+  }
+};
+
 TEST(RunningRequestsAreAbandoned) {
-  Fault slow;
-  slow.delay = std::chrono::milliseconds(300);
+  RunningUploads uploads;
+  uploads.RunAndInterrupt();
+  EXPECT(uploads.source.doubtful == (std::vector<size_t>{0, 1}));
+}
+
+TEST(RequestsAreAbandonedAlsoIfTheirBufferCannotBeRevoked) {
+  RunningUploads uploads;
+  uploads.nic.revocations_until_failure = 0;
+  uploads.RunAndInterrupt();
+  EXPECT_EQ(uploads.nic.revocations_until_failure, -1);  // it did fail
+  EXPECT(uploads.source.doubtful == (std::vector<size_t>{0, 1}));
+}
+
+TEST(TasksAreAbandonedToTheirOwnSourceOnly) {
+  class BrokenSource : public Source {
+   public:
+    bool Next(Task&, char*) override { throw Error("no task"); }
+    void Abandoned(const Task&) override { ++abandoned; }
+    int abandoned = 0;
+  };
+  RunningUploads uploads;
+  uploads.RunAndInterrupt();
+  BrokenSource next;
+  EXPECT_ERROR(uploads.engine.Run(next), "no task");
+  EXPECT_EQ(next.abandoned, 0);
+}
+
+// When a refusal ends the run, other answers can be there already.
+TEST(AnswersThatCameTogetherAllCount) {
+  constexpr size_t kUploads = 6;
+  std::atomic<bool> engine_is_busy{false};
   FakeNic nic;
   FakeStore store(&nic);
-  store.set_faults([slow](const StoreRequest&) { return slow; });
+  store.set_faults([&](const StoreRequest& request) {
+    Fault fault;
+    while (request.key != "0" && !engine_is_busy) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (request.key == "1" || request.key == "2" || request.key == "3") {
+      fault.apply = false;
+      fault.reply = StoreReply{403, {}, "", {}};
+    }
+    fault.answer = request.key != "4";
+    return fault;
+  });
   const S3Config s3 = store.Config();
-  Engine engine(s3, OneSlot([](int) { return kForever; }), &nic);
-  DoubtfulUploads source(1);
-  const InterruptWhen interrupt([&] { return store.Count("PUT") == 1; });
-  EXPECT_ERROR(engine.Run(source), "interrupted");
-  EXPECT(source.doubtful == std::vector<size_t>{0});
+  Engine engine(s3, OneThread(kUploads, [](int) { return kForever; }), &nic);
+  DoubtfulUploads source(kUploads);
+  // The first upload keeps the engine from looking at the other answers until
+  // all of them have arrived.
+  source.on_success = [&] {
+    engine_is_busy = true;
+    while (store.answered() < kUploads) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  };
+  EXPECT_ERROR(engine.Run(source), "HTTP 403");
+  EXPECT(source.doubtful == std::vector<size_t>{4});
 }
 
 // Work without payloads needs no buffers, even if a failed run gave them up.

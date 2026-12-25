@@ -256,11 +256,11 @@ void FakeStore::Serve(int connection, const std::string& client) {
       reply = Handle(request, fault);
     }
     std::this_thread::sleep_for(fault.delay);
-    if (!fault.answer) {
-      break;
-    }
-    if (!Send(connection, Serialize(fault.reply.value_or(reply),
-                                    request.method == "HEAD"))) {
+    const bool sent =
+        fault.answer && Send(connection, Serialize(fault.reply.value_or(reply),
+                                                   request.method == "HEAD"));
+    ++answered_;
+    if (!sent) {
       break;
     }
     if (fault.last) {

@@ -286,18 +286,26 @@ void Engine::StartDueRetries(Worker& w) {
 }
 
 bool Engine::HandleFinishedRequests(Worker& w) {
-  int running = 0, left = 0;
+  int running = 0;
   CheckMulti(curl_multi_perform(w.multi.get(), &running), "transfer data");
   bool any = false;
-  while (const CURLMsg* message = curl_multi_info_read(w.multi.get(), &left)) {
-    if (message->msg == CURLMSG_DONE) {
-      // RequestDone() makes the message invalid
-      const CURLcode result = message->data.result;
-      RequestDone(w, *w.slot_of.at(message->easy_handle), result);
-      any = true;
-    }
+  CURLcode result = CURLE_OK;
+  while (Slot* s = NextFinished(w, result)) {
+    RequestDone(w, *s, result);
+    any = true;
   }
   return any;
+}
+
+Engine::Slot* Engine::NextFinished(Worker& w, CURLcode& result) {
+  int left = 0;
+  while (const CURLMsg* message = curl_multi_info_read(w.multi.get(), &left)) {
+    if (message->msg == CURLMSG_DONE) {
+      result = message->data.result;
+      return w.slot_of.at(message->easy_handle);
+    }
+  }
+  return nullptr;
 }
 
 void Engine::Wait(Worker& w) {
@@ -319,6 +327,21 @@ void Engine::Wait(Worker& w) {
 // Ctrl-C, this takes them all back: afterwards nothing uses the source any
 // more, and no server can reach a buffer that is used again.
 void Engine::ShutDown(Worker& w) noexcept {
+  const auto attempt = [this](const auto& step) {
+    try {
+      step();
+    } catch (...) {
+      Fail(std::current_exception());
+    }
+  };
+  // Answers that nobody has looked at yet
+  CURLcode result = CURLE_OK;
+  while (Slot* s = NextFinished(w, result)) {
+    attempt([&] {
+      S3Response unused;
+      TakeAnswer(w, *s, result, unused);
+    });
+  }
   for (auto& s : w.slots) {
     if (s->state != SlotState::kSending) {
       continue;
@@ -340,16 +363,13 @@ void Engine::ShutDown(Worker& w) noexcept {
   }
   for (auto& s : w.slots) {
     Enter(w, *s, SlotState::kIdle);
-    try {
-      if (s->exposed) {
-        RetireBuffer(*s);
-      }
-      if (s->task.unclear) {
-        source_->Abandoned(s->task);
-      }
-    } catch (...) {
-      Fail(std::current_exception());
+    if (s->exposed) {
+      attempt([&] { RetireBuffer(*s); });
     }
+    if (s->task.unclear) {
+      attempt([&] { source_->Abandoned(s->task); });
+    }
+    s->task = {};  // the next run has nothing to do with it
   }
 }
 
@@ -420,11 +440,13 @@ void Engine::StartRequest(Worker& w, Slot& s) {
   Enter(w, s, SlotState::kSending);
 }
 
-void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
+std::string Engine::TakeAnswer(Worker& w, Slot& s, CURLcode result,
+                               S3Response& r) {
+  const bool was_unclear = std::exchange(s.task.unclear, true);
   CheckMulti(curl_multi_remove_handle(w.multi.get(), s.conn->handle()),
              "end a request");
   Enter(w, s, SlotState::kIdle);
-  const S3Response r = s.conn->Finish(result);
+  r = s.conn->Finish(result);
   w.data_seconds += r.seconds;
   const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
 
@@ -436,12 +458,23 @@ void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
     LogRequest(s, r);
   }
   if (!problem.empty()) {
-    return RequestFailed(w, s, r, NameOf(s.task) + ": " + problem);
+    // after a success, only the data didn't arrive completely
+    s.task.unclear =
+        was_unclear || r.HttpSucceeded() || Classify(r) == Answer::kUnclear;
+    return NameOf(s.task) + ": " + problem;
   }
-
   // the server says that it is done, and all of the data is there
   s.exposed = false;
   s.task.unclear = false;
+  return "";
+}
+
+void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
+  S3Response r;
+  if (const std::string problem = TakeAnswer(w, s, result, r);
+      !problem.empty()) {
+    return RequestFailed(w, s, r, problem);
+  }
   switch (source_->Finish(s.task, r, s.data())) {
     case FinishAction::kDrain:
       return Submit(w, s, IoOperation::kDrain);
@@ -455,10 +488,6 @@ void Engine::RequestFailed(Worker& w, Slot& s, const S3Response& r,
                            const std::string& problem) {
   const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
   s.failures++;
-  // after a success, only the data didn't arrive completely
-  if (r.HttpSucceeded() || Classify(r) == Answer::kUnclear) {
-    s.task.unclear = true;
-  }
   if (s.failures < s.task.attempts && Retryable(r, rdma)) {
     return Retry(w, s, problem);
   }

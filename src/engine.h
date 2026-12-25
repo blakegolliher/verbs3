@@ -254,6 +254,8 @@ class Engine {
   void HandleReturnedSlots(Worker& w);
   void StartDueRetries(Worker& w);
   bool HandleFinishedRequests(Worker& w);  // false: there were none
+  // Of a request that has ended, or null. Sets how it ended.
+  static Slot* NextFinished(Worker& w, CURLcode& result);
   void Wait(Worker& w);
   void ShutDown(Worker& w) noexcept;
 
@@ -265,6 +267,9 @@ class Engine {
              S3Conn& control) noexcept;
   Payload PayloadFor(const Slot& s) const;
   void StartRequest(Worker& w, Slot& s);
+  // Notes what the answer says about the task and its buffer, sets `r`, and
+  // returns what went wrong, or nothing. The task stays unclear if this throws.
+  std::string TakeAnswer(Worker& w, Slot& s, CURLcode result, S3Response& r);
   void RequestDone(Worker& w, Slot& s, CURLcode result);
   void RequestFailed(Worker& w, Slot& s, const S3Response& r,
                      const std::string& problem);

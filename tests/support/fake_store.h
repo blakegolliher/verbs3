@@ -8,6 +8,7 @@
 #ifndef VERBS3_TESTS_SUPPORT_FAKE_STORE_H_
 #define VERBS3_TESTS_SUPPORT_FAKE_STORE_H_
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -82,6 +83,8 @@ class FakeStore {
   size_t open_uploads() const;
   std::vector<StoreRequest> log() const;
   size_t Count(const std::string& method) const;  // in the log
+  // Requests that it is done with: the reply is sent, or there will be none
+  size_t answered() const { return answered_; }
 
  private:
   struct Upload {
@@ -99,6 +102,7 @@ class FakeStore {
   FakeNic* const nic_;
   int listener_ = -1;
   int port_ = 0;
+  std::atomic<size_t> answered_{0};
   std::thread acceptor_;
 
   mutable std::mutex mutex_;  // guards everything below
