@@ -19,10 +19,10 @@
 #include <vector>
 
 #include "commands.h"
+#include "memory_limits.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/fake_system.h"
-#include "support/lock_limit.h"
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -53,6 +53,10 @@ std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>&, const RdmaSettings&) {
 }
 void RequireRdmaLibraries() {}
 
+// The same on every machine
+static MemoryLimits memory_limits;
+MemoryLimits CurrentMemoryLimits() { return memory_limits; }
+
 namespace {
 
 std::string ReadFile(const fs::path& path) {
@@ -75,6 +79,7 @@ class Fixture {
   explicit Fixture(bool store_has_rdma = true)
       : store_(store_has_rdma ? &nic : nullptr) {
     fake_nic = &nic;
+    memory_limits = {uint64_t{8} << 30, UINT64_MAX};
     system_.AddGid("mlx5_0", 1, 3, "127.0.0.1", "ens0");
     system_.AddGid("mlx5_1", 1, 3, "127.0.0.2", "ens1");
     char name[] = "/tmp/verbs3-test-XXXXXX";
@@ -346,8 +351,8 @@ Fault Slowly(const StoreRequest&) {
 // W14.03: the plan has to suit both transports, and the memory that is there.
 TEST(ComparisonFitsIntoTheLockedMemory) {
   constexpr uint64_t kLimit = 16 << 20;
-  LimitLockedMemory(kLimit);
   Fixture f;
+  memory_limits.lockable = kLimit;
   f.nic.lock_limit = kLimit;
   f.store().set_faults(Slowly);
   Options options = f.Arguments({"s3://bucket/x/"});

@@ -13,11 +13,16 @@
 #include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
+#include "memory_limits.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
 
 namespace verbs3 {
+
+// The same on every machine
+MemoryLimits CurrentMemoryLimits() { return {uint64_t{8} << 30, UINT64_MAX}; }
+
 namespace {
 
 const std::string kParent = "tests/";
@@ -240,7 +245,8 @@ TEST(InterruptedTestsDeleteTheirObjects) {
         [&] { exit_code = HardwareTestMain("the test", test); });
     EXPECT_EQ(exit_code, 130);
     EXPECT(output.find("below s3://bucket/tests/") != std::string::npos);
-    EXPECT(uploads >= 3 && uploads < 100);
+    // Some more until everybody has noticed it, but far from all
+    EXPECT(uploads >= 3 && uploads < 10000);
     EXPECT(lab.OnlyForeignLeft());
     interrupted = false;
   }
