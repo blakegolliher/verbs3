@@ -106,6 +106,18 @@ def run(name, tests):
     return problems
 
 
+def separate_cleanups(tests):
+    """Makes cls.addClassCleanup() work although classes run at the same time.
+
+    In older versions of Python, such as 3.9, all classes share one list. Then
+    the first class that ends runs the cleanups of the others.
+    """
+    for test_class in {type(test) for test in tests}:
+        # Newer versions do just this.
+        # pylint: disable-next=protected-access
+        test_class._class_cleanups = []
+
+
 def main(names):
     """Runs the tests with these names, or all, and returns the exit code."""
     problems = wrong_modules()
@@ -113,6 +125,7 @@ def main(names):
     tests = list(tests_in(loader.loadTestsFromNames(names or MODULES)))
     if not tests:
         problems.append("there are no tests")
+    separate_cleanups(tests)
     groups = groups_of(tests)
     # They mostly wait, and each has a store and a directory of its own.
     with futures.ThreadPoolExecutor(min(8, 2 * (os.cpu_count() or 1))) as pool:
