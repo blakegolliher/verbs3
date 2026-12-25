@@ -366,6 +366,45 @@ class Bench(InterruptTest):
         self.assertRegex(result.err, "this one stays")
         self.assertRegex(" ".join(self.store.objects), "^x/verbs3-bench-[0-9a-f]+/000003$")
 
+    def test_interrupt_during_the_wait_for_late_uploads(self):
+        """It must not end the wait, because then the second deletion comes too early."""
+        late, deleted = [], []
+        stored = threading.Event()
+
+        def store_it():
+            self.store.perform(late[0])
+            stored.set()
+
+        def hook(request):
+            if request.method == "PUT" and not late:
+                late.append(request)
+                return NO_ANSWER
+            if request.method == "PUT" and request.key == late[0].key:
+                return error(403, "AccessDenied")
+            if request.method == "DELETE" and request.key == late[0].key and not deleted:
+                deleted.append(request)
+                self.reached.set()
+                threading.Timer(1, store_it).start()
+            return None
+        self.store.hook = hook
+        result = self.bench(while_running=self.interrupt)
+        self.assertNotEqual(result.code, 0)
+        self.assertTrue(stored.wait(5))
+        self.assertEqual(self.store.objects, {})
+
+    def test_objects_that_are_gone_already(self):
+        """Some servers say so with 404. That is no failure."""
+        def hook(request):
+            if request.method == "DELETE" and request.key not in self.store.objects:
+                return error(404, "NoSuchKey")
+            if request.method == "PUT" and len(self.store.sent("PUT")) == 5:
+                return error(403, "AccessDenied", "the quota is used up")
+            return None
+        self.store.hook = hook
+        result = self.bench()
+        self.assert_failed(result, "the quota is used up")
+        self.assertNotIn("could not delete", result.err)
+
     def test_upload_without_an_answer_is_deleted_too(self):
         """The store has the object, although the program never learned that."""
         lost = []

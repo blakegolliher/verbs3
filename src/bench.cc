@@ -125,9 +125,11 @@ class DeleteSource : public Source {
   }
 
   // the others still have to go
-  bool Tolerate(const Task&, const S3Response&,
+  bool Tolerate(const Task&, const S3Response& r,
                 const std::string& problem) override {
-    Failed(problem);
+    if (r.status != 404) {  // it is gone already
+      Failed(problem);
+    }
     return true;
   }
 
