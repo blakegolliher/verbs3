@@ -10,6 +10,7 @@ import io
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -514,3 +516,12 @@ class Helpers(ScriptTest):
             self.assertEqual((reply.status, bool(reply.headers["ETag"])), (200, True))
         self.assertIn("PUT /bucket/key with a token, 0 bytes\n", self.log.read_text())
         self.assert_ends_cleanly(process)
+
+    def test_server_that_ignores_tokens_reports_its_defects(self):
+        process = self.start("ignores_token.py", "127.0.0.1")
+        with socket.create_connection(("127.0.0.1", urllib.parse.urlsplit(self.url).port), timeout=5) as client:
+            client.sendall(b"PUT /bucket/key HTTP/1.1\r\nContent-Length: many\r\n\r\n")
+            self.assertEqual(client.recv(100), b"")
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(5), 1)
+        self.assertIn("ValueError", self.log.read_text())

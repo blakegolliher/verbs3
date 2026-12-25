@@ -74,14 +74,17 @@ TEST(RangesOverHttpNeedStatus206) {
 TEST(RangesOverRdmaNeedTheSameEvidence) {
   EXPECT_EQ(RangeReply(200, "bytes 5-9/20", "\"a\"").Problem(true), "");
   EXPECT_EQ(RangeReply(206, "bytes 5-9/20", "\"a\"").Problem(true), "");
-  for (const RangeReply& reply :
-       {RangeReply(200, "", "\"a\""), RangeReply(200, "bytes 0-4/20", "\"a\""),
-        RangeReply(200, "bytes 5-10/20", "\"a\""),
-        RangeReply(200, "bytes 5-9/21", "\"a\""),
-        RangeReply(200, "bytes 5-9/20", ""),
-        RangeReply(200, "bytes 5-9/20", "\"b\"")}) {
-    EXPECT(!reply.Problem(true).empty());
-    EXPECT(!reply.Problem(false).empty());
+  struct Case {
+    const char* interval;
+    const char* etag;
+  };
+  for (const auto& [interval, etag] :
+       {Case{"", "\"a\""}, Case{"bytes 0-4/20", "\"a\""},
+        Case{"bytes 5-10/20", "\"a\""}, Case{"bytes 5-9/21", "\"a\""},
+        Case{"bytes 5-9/20", ""}, Case{"bytes 5-9/20", "\"b\""}}) {
+    EXPECT(!RangeReply(200, interval, etag).Problem(true).empty());
+    EXPECT(!RangeReply(206, interval, etag).Problem(true).empty());
+    EXPECT(!RangeReply(206, interval, etag).Problem(false).empty());
   }
 }
 

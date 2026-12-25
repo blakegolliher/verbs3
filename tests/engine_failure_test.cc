@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 
 #include "engine.h"
@@ -171,6 +172,9 @@ void FailEveryCall(Call call, const std::string& reason, bool rdma,
       FailNth(call, n, all_later_ones);
       try {
         fixture.RunAll();
+      } catch (const std::bad_alloc&) {
+        StopFailing();
+        message = "not enough memory";
       } catch (const std::exception& e) {
         StopFailing();
         message = e.what();
@@ -214,8 +218,8 @@ TEST(EveryConnectionCanFail) {
   FailEveryCall(Call::kEasyInit, "libcurl", true);
 }
 TEST(EveryAllocationCanFail) {
-  FailEveryCall(Call::kAllocate, "", true);
-  FailEveryCall(Call::kAllocate, "", false);
+  FailEveryCall(Call::kAllocate, "not enough memory", true);
+  FailEveryCall(Call::kAllocate, "not enough memory", false);
 }
 
 TEST(EveryRegistrationCanFail) {

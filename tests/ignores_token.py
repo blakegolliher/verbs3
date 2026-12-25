@@ -6,7 +6,8 @@
 usage: ignores_token.py <address to listen on>
 
 A client that trusts "200 with an ETag" would report a successful upload here. Needs no NIC itself, but the client
-does. It prints "listening on <port>" when it is ready, and a line for every PUT. SIGTERM ends it.
+does. It prints "listening on <port>" when it is ready, and a line for every PUT. SIGTERM ends it, with exit code 1 if
+an exception happened in it.
 """
 import signal
 import sys
@@ -22,10 +23,15 @@ def log_uploads(request):
         print(f"PUT /bucket/{request.key} {token} a token, {len(request.body)} bytes", flush=True)
 
 
+def stop(server):
+    print("\n".join(server.failures), flush=True)
+    sys.exit(1 if server.failures else 0)
+
+
 def main():
     server = FakeS3(sys.argv[1])
     server.hook = log_uploads
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, lambda *_: stop(server))
     print("listening on", server.server_port, flush=True)
     server.serve_forever()
 
