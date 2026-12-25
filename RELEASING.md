@@ -21,7 +21,8 @@ archive has passed on a real one.
    correctness tests. They need 10 GiB of space in `/tmp`, or in the directory that `TMPDIR` names.
 5. Run what that script leaves out. The first test copies 10 GiB with the binary of the archive, and needs 30 GiB of
    space in the scratch directory. The others are built from the source, so they test the engine, but not the archive.
-   Name all NICs, because each one has to refuse late access to a buffer:
+   For that, the host needs the packages that `scripts/setup.sh` names. Name all NICs, because each one has to refuse
+   late access to a buffer:
    ```bash
    mkdir release && tar -xzf verbs3-0.3.0-linux-x86_64.tar.gz -C release --strip-components=1
    tests/store.sh release/verbs3 s3://mybucket/test /scratch/dir big
@@ -36,4 +37,5 @@ archive has passed on a real one.
 If something fails, delete the draft and the tag, fix it, and start again with a new version number.
 
 The tag holds everything that the GPL requires to rebuild the binary: the source, `packaging/`, and the
-versions and checksums of the libraries that are linked in.
+versions and checksums of OpenSSL and curl. The C++ runtime of GCC comes from the packages of AlmaLinux 8. Their
+versions are in the log of the job `archive`, at the start of the build.

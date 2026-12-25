@@ -281,8 +281,9 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 - **server verb** is inferred from the protocol. The client can't observe which operation the server posts,
   but the counters below show it.
 - **Request slots**: every slot has one request at a time, with a buffer of its own. verbs3 prints on average how many
-  of them moved data, read or wrote files, waited for one of the I/O threads (16 at most), made other S3 requests, or
-  waited before another attempt, or had nothing to do. That says where the time went, but not what would make it faster.
+  of them moved data, read or wrote files, waited for one of the I/O threads (16 at most), made control requests, which
+  are all others, waited before another attempt, or had nothing to do. That says where the time went, but not what
+  would make it faster.
 - **NIC counters** cover the whole port for the duration of the run, so other traffic counts too:
 
 | Counter | Meaning |
@@ -311,6 +312,8 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 | `n/a` for a NIC counter | This NIC or its driver doesn't have the counter, or it was reset. Nothing is wrong with the data. |
 
 ## Build from source
+
+This needs GCC 11 or a later version, CMake 3.20, and the development packages of libcurl, OpenSSL and libibverbs.
 
 ```bash
 scripts/setup.sh                                # lists missing packages; --install installs them

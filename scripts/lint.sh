@@ -8,7 +8,8 @@
 #
 # Usage: scripts/lint.sh [build directory]
 #
-# cmake must have run in the build directory, which is "build" by default.
+# cmake must have run in the build directory. Its name is relative to the
+# repository, and "build" by default.
 #
 # Exit code:
 #   0  Nothing was found.
@@ -18,8 +19,8 @@
 set -uo pipefail
 
 readonly CODE=(packaging scripts src tests)
-
 readonly NEEDED_TOOLS=(cpplint clang-tidy pylint mypy shellcheck)
+
 # 1 as soon as a check fails.
 failed=0
 
@@ -103,12 +104,22 @@ check_scripts() {
   find_files '*.sh' | xargs -0 shellcheck || failed=1
 }
 
+# Runs all checks.
+# Globals:
+#   NEEDED_TOOLS, failed
+# Arguments:
+#   Those of the script.
 main() {
   (($# <= 1)) || die "usage: scripts/lint.sh [build directory]"
   cd "$(dirname "$0")/.." || die "can't enter the directory of the repository"
   local -r build="${1:-build}"
   [[ -f "${build}/compile_commands.json" ]] \
     || die "there is no ${build}/compile_commands.json, so run cmake first"
+  local tool
+  for tool in "${NEEDED_TOOLS[@]}"; do
+    command -v "${tool}" > /dev/null \
+      || die "the command '${tool}' is missing, see scripts/requirements.txt"
+  done
   check_cpp "${build}"
   check_scripts
   exit "${failed}"

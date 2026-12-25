@@ -687,10 +687,24 @@ class SetupScript(ScriptTest):
         self.stub(
             "python3", """
             [[ "$1 $2" == "-c import botocore" && -z "${NO_BOTOCORE:-}" ]]""")
+        self.stub("g++", 'echo "${GCC:-11.5.0}"')
+        self.stub("cmake", 'echo "cmake version ${CMAKE:-3.20.0}"')
 
     def test_everything_is_there(self):
         self.assertEqual(self.run_script("scripts/setup.sh"), 0, self.output)
         self.assertIn("All packages are installed.", self.output)
+
+    def test_old_versions_are_not_enough(self):
+        cases = (("GCC", "8.5.0", "g\\+\\+ 8.5.0, verbs3 needs 11"),
+                 ("CMAKE", "3.9.6", "cmake 3.9.6, verbs3 needs 3.20"))
+        for name, version, reason in cases:
+            with self.subTest(name=name):
+                self.env[name] = version
+                self.assertEqual(self.run_script("scripts/setup.sh"), 1,
+                                 self.output)
+                self.assertRegex(self.output, f"(?m)^TOO OLD  {reason}$")
+                self.assertNotIn("All packages", self.output)
+                del self.env[name]
 
     def test_missing_packages_are_listed(self):
         cases = (
@@ -779,6 +793,17 @@ class DeveloperScripts(ScriptTest):
         code = self.run_script("scripts/lint.sh", self.directory)
         self.assertEqual(code, 2, self.output)
         self.assertIn("run cmake first", self.output)
+
+    def test_lint_needs_its_programs(self):
+        """Tests that a missing program doesn't look like a finding."""
+        (self.directory / "compile_commands.json").touch()
+        for tool in ("bash", "dirname"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.env["PATH"] = str(self.bin)
+        code = self.run_script("scripts/lint.sh", self.directory)
+        self.assertEqual(code, 2, self.output)
+        self.assertIn("'cpplint' is missing", self.output)
+
 
 if __name__ == "__main__":
     unittest.main()

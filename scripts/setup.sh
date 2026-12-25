@@ -11,7 +11,7 @@
 #
 # Exit code:
 #   0  Nothing is missing any more.
-#   1  Something is.
+#   1  Something is, or it is too old.
 #   2  The command line is wrong, or this script doesn't know the system.
 
 set -uo pipefail
@@ -84,6 +84,30 @@ check_packages() {
   fi
 }
 
+# Checks the versions of the compiler and of cmake. The packages of an older
+# system can be there, and still not be enough.
+# Outputs:
+#   Writes the result for each program to stdout.
+# Returns:
+#   0 if both are new enough.
+check_versions() {
+  local code=0
+  local name needed version
+  while read -r name needed version; do
+    if [[ "$(printf '%s\n' "${needed}" "${version}" | sort -V \
+      | head -n 1)" == "${needed}" ]]; then
+      echo "ok       ${name} ${version}"
+    else
+      echo "TOO OLD  ${name} ${version}, verbs3 needs ${needed}"
+      code=1
+    fi
+  done << EOF
+g++ 11 $(g++ -dumpfullversion -dumpversion)
+cmake 3.20 $(cmake --version | sed -n 's/^cmake version //p')
+EOF
+  return "${code}"
+}
+
 # Shows what RDMA needs at run time. It is no error if that is missing, because
 # verbs3 can be built on another computer.
 # Outputs:
@@ -130,6 +154,12 @@ install_packages() {
   ((! INSTALL)) || "${command[@]}"
 }
 
+# Checks everything, and installs what is missing if the user wants that.
+# Globals:
+#   missing, missing_for_tests
+#   INSTALL: set to 1 or 0
+# Arguments:
+#   Those of the script.
 main() {
   case "$*" in
     --install) readonly INSTALL=1 ;;
@@ -144,6 +174,7 @@ main() {
   check_rdma
   echo
   if ((${#missing[@]} + ${#missing_for_tests[@]} == 0)); then
+    check_versions || exit 1
     echo "All packages are installed."
     exit 0
   fi
@@ -159,7 +190,7 @@ main() {
       "pip install botocore" >&2
     exit 1
   fi
-  ((INSTALL))
+  ((INSTALL)) && check_versions
 }
 
 main "$@"

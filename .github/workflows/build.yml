@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# The default would be a shell without `pipefail`. There, a pipe hides that its first command failed.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -19,10 +24,11 @@ jobs:
           g++ cmake libcurl4-openssl-dev libssl-dev libibverbs-dev python3-botocore
       - run: cmake -S . -B build -DCMAKE_COMPILE_WARNING_AS_ERROR=ON && cmake --build build -j"$(nproc)"
       # With --no-tests, an empty list of tests is a failure.
-      - run: ctest --test-dir build --no-tests=error --output-on-failure -j"$(nproc)"
+      - run: ctest --test-dir build --no-tests=error --output-on-failure -j"$(nproc)" | tee ctest.log
       # Not every system lets a normal user do what this test does, and then ctest shows a part of it as skipped. Root
-      # can always do it, and here a skipped part is a failure.
+      # can always do it, and here a skipped part is a failure. No other test may skip anything.
       - run: sudo build/memory_limits_test
+      - run: "! grep '\\*\\*\\*Skipped' ctest.log | grep -v ' memory_limits_test '"
       # They need a NIC and a bucket, so they are only compiled here.
       - run: cmake --build build -j"$(nproc)" --target faults_test revoked_test soak_test
 
@@ -73,7 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The tag must match the version in CMakeLists.txt
         if: startsWith(github.ref, 'refs/tags/v')
-        run: grep -q "^project(verbs3 VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+        run: grep -qF "project(verbs3 VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
       - run: packaging/build.sh
       - run: VERBOSE=1 packaging/verify.sh dist/verbs3-*.tar.gz
       # With the binary that people download. It has other versions of the libraries than the one of the job "test".

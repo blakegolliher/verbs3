@@ -15,6 +15,7 @@
 #   0  Every check ran and passed.
 #   1  Something failed.
 #   2  The checks could not run.
+#   130  Ctrl-C or SIGTERM ended them. The containers end by themselves soon.
 
 set -uo pipefail
 
@@ -106,7 +107,7 @@ check() {
 matches_checksum() {
   local directory line
   directory="$(dirname "${ARCHIVE}")"
-  line="$(cd "${directory}" && sha256sum "$(basename "${ARCHIVE}")")"
+  line="$(cd "${directory}" && sha256sum "$(basename "${ARCHIVE}")")" || return
   [[ -f "${directory}/SHA256SUMS"
     && "${line}" == "$(< "${directory}/SHA256SUMS")" ]]
 }
@@ -133,6 +134,7 @@ unpack() {
   FILES="$(mktemp -d)" || die "can't create a temporary directory"
   readonly FILES
   trap 'rm -rf "${FILES}"' EXIT
+  trap 'exit 130' INT TERM
   tar -xzf "${ARCHIVE}" -C "${FILES}" --strip-components=1 \
     || die "can't unpack ${ARCHIVE}"
 }
@@ -219,7 +221,7 @@ log_of() {
 
 # Starts a container in the background.
 # Globals:
-#   DOCKER, FILES
+#   DOCKER, FILES, CHECK_IN_CONTAINER, EVERYTHING_PASSED
 #   images, pids: get one more element
 # Arguments:
 #   The image.
@@ -233,6 +235,8 @@ start() {
 }
 
 # Checks that a container ran to the end.
+# Globals:
+#   EVERYTHING_PASSED
 # Arguments:
 #   Its exit code.
 #   The file with its output.
@@ -244,8 +248,7 @@ has_passed() {
 
 # Checks the program in clean containers, all at the same time.
 # Globals:
-#   FILES
-#   images, pids
+#   INDENT, VERBOSE, images, pids
 # Outputs:
 #   Writes the results to stdout, and the output of the containers that
 #     failed.
@@ -269,6 +272,11 @@ check_containers() {
   done
 }
 
+# Checks the archive, and prints the verdict.
+# Globals:
+#   failed
+# Arguments:
+#   Those of the script.
 main() {
   unpack "$@"
   check_files

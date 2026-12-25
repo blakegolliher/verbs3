@@ -3,7 +3,7 @@
 #
 # Build environment for the release binary. AlmaLinux 8 has glibc 2.28, so the result runs on RHEL 8 and
 # later and on Ubuntu 20.04 and later. Use packaging/build.sh.
-FROM almalinux:8
+FROM almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
 # Without this, dnf waits forever for a mirror that has stalled.
 RUN printf 'minrate=200k\ntimeout=10\n' >> /etc/dnf/dnf.conf
 RUN dnf install -y gcc-toolset-14-gcc-c++ gcc-toolset-14-libstdc++-devel cmake make perl xz rdma-core-devel \

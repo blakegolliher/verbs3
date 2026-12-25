@@ -49,6 +49,9 @@ find_files() {
   done
 }
 
+# Formats or checks all files.
+# Arguments:
+#   Those of the script.
 main() {
   local -a clang_format=(clang-format -i)
   local -a yapf=(yapf -i)
