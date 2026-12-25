@@ -175,6 +175,12 @@ It doesn't follow symlinks below the directory, also not one that takes the plac
 runs, and it lists everything it skipped. At the end it lists the prefix and
 checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
 example because both dates are the same second, it uploads the file.
+- If the target ends in `/` or is only a bucket, the name of the file is added. So is the name of the object, if the
+  target of a download is a directory.
+- A download that replaces a file makes a new one, with the permissions of any new file.
+- The temporary name is the final one with `.verbs3-` and 16 hexadecimal digits behind it. If you end verbs3 with a
+  second Ctrl-C, or the system does, such a file can be left. Nothing uses it any more, so you can delete it.
+
 
 A file that changes while it is being uploaded ends `cp` and `sync` with an error, because the object could be a mix
 of both versions.

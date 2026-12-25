@@ -6,6 +6,7 @@
 // end of a command.
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <chrono>
@@ -141,6 +142,18 @@ TEST(DownloadsWorkWithoutReservedSpace) {
 
 // The name of the temporary file is longer than the final one, but no name can
 // have more than 255 bytes.
+// It can be left from a program that was killed. In a container, the next one
+// may have the same process ID.
+TEST(DownloadsWorkNextToAnOldTemporaryFile) {
+  Fixture fixture;
+  fixture.store().Put("object", "data");
+  const std::string old_name = "file.verbs3-" + std::to_string(getpid());
+  fixture.directory().Write(old_name, "left over");
+  fixture.Download();
+  EXPECT_EQ(fixture.ReadFile(), "data");
+  EXPECT_EQ(fixture.directory().Read(old_name), "left over");
+}
+
 TEST(DownloadsWorkWithTheLongestPossibleName) {
   Fixture fixture;
   fixture.store().Put("object", "data");
