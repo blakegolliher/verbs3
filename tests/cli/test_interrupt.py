@@ -397,7 +397,7 @@ class Bench(InterruptTest):
         def hook(request):
             if request.method == "DELETE" and request.key not in self.store.objects:
                 return error(404, "NoSuchKey")
-            if request.method == "PUT" and len(self.store.sent("PUT")) == 5:
+            if request.method == "PUT" and len(self.store.sent("PUT")) >= 5:
                 return error(403, "AccessDenied", "the quota is used up")
             return None
         self.store.hook = hook
