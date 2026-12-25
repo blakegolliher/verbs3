@@ -86,9 +86,12 @@ std::optional<time_t> ParseTime(std::string_view text) {
   if (!date.ok()) {  // Not every month has 31 days.
     return std::nullopt;
   }
-  return std::chrono::system_clock::to_time_t(
+  // Not system_clock::to_time_t(), which goes through nanoseconds: 64 bits of
+  // them are only enough for the years from 1678 to 2262.
+  const std::chrono::sys_seconds time =
       std::chrono::sys_days(date) + std::chrono::hours(*hour) +
-      std::chrono::minutes(*minute) + std::chrono::seconds(*second));
+      std::chrono::minutes(*minute) + std::chrono::seconds(*second);
+  return time.time_since_epoch().count();
 }
 
 // Returns the text of a child, with all of its spaces, or "" without a child.

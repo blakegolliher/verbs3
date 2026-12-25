@@ -6,14 +6,17 @@
 
 #include <atomic>
 #include <cstddef>
+#include <ctime>
 #include <string>
 
+#include "listing.h"
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
 #include "s3_operations.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
+#include "xml.h"
 
 namespace verbs3 {
 namespace {
@@ -215,6 +218,26 @@ TEST(RdmaNeedsAConfirmation) {
     const std::string description = test_case.description;
     EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
               description + (test_case.is_accepted ? ": yes" : ": no"));
+  }
+}
+
+// Windows starts to count in 1601, which nanoseconds in 64 bits can't express.
+TEST(DatesOfEveryCenturyAreRead) {
+  const struct {
+    const char* date;
+    time_t seconds;
+  } cases[] = {{"0001-01-01T00:00:00Z", -62'135'596'800},
+               {"1601-01-01T00:00:00Z", -11'644'473'600},
+               {"1970-01-01T00:00:00Z", 0},
+               {"9999-12-31T23:59:59Z", 253'402'300'799}};
+  for (const auto& test_case : cases) {
+    const std::string page =
+        std::string(
+            "<ListBucketResult><IsTruncated>false</IsTruncated>"
+            "<Contents><Key>a</Key><Size>1</Size><LastModified>") +
+        test_case.date + "</LastModified></Contents></ListBucketResult>";
+    EXPECT_EQ(ParseListingPage(ParseXml(page).value()).objects.at(0).modified,
+              test_case.seconds);
   }
 }
 
