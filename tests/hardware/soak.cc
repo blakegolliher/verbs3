@@ -8,14 +8,18 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "counters.h"
 #include "engine.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
+#include "nic.h"
+#include "protocol.h"
 #include "run_stats.h"
 #include "s3_connection.h"
 #include "s3_message.h"
@@ -31,10 +35,12 @@ constexpr double kReportSeconds = 60;
 // Decides what happens next, until the time is over or something is wrong.
 class SoakSource : public Source {
  public:
-  // The objects must outlive this.
-  SoakSource(OwnedObjects* owned, const SoakSettings& settings,
-             size_t slot_count)
+  // The first two must outlive this.
+  SoakSource(OwnedObjects* owned, const std::vector<Nic>* nics,
+             const SoakSettings& settings, size_t slot_count)
       : owned_(*owned),
+        nics_(*nics),
+        payloads_(nics->size()),
         largest_(settings.largest_object),
         pool_size_(16 * largest_),
         pool_(pool_size_ + largest_),
@@ -77,8 +83,9 @@ class SoakSource : public Source {
   }
 
   // Comparing takes a while, so it runs on an I/O thread.
-  FinishAction Finish(Task& /*task*/, const S3Response& /*response*/,
+  FinishAction Finish(Task& task, const S3Response& /*response*/,
                       char* /*buffer*/) override {
+    CountNic(task.request);
     return FinishAction::kDrain;
   }
 
@@ -107,6 +114,15 @@ class SoakSource : public Source {
 
   // Returns how many downloads had the right data.
   size_t verified() const { return verified_; }
+  // Throws Error if there is a NIC through which nothing moved.
+  void RequireEveryNic() const {
+    for (size_t i = 0; i < nics_.size(); ++i) {
+      if (payloads_[i] == 0) {
+        throw Error("no payload moved through " + nics_[i].ibdev + " (" +
+                    nics_[i].ipv4 + "), so this run shows nothing about it");
+      }
+    }
+  }
 
  private:
   // What the bucket has under one of the keys.
@@ -140,6 +156,18 @@ class SoakSource : public Source {
                       std::to_string(task.offset + task.size - 1)}};
   }
 
+  // Counts a payload that moved for the NIC that its token names.
+  void CountNic(const S3Request& request) {
+    const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload);
+    const std::optional<TokenInfo> token =
+        rdma == nullptr ? std::nullopt : ParseToken(rdma->token);
+    for (size_t i = 0; token && i < nics_.size(); ++i) {
+      if (token->gid == GidOf(nics_[i].ipv4)) {
+        ++payloads_[i];
+      }
+    }
+  }
+
   // Throws Error if a download isn't what was uploaded.
   void Verify(const Task& task, const char* buffer) {
     const char* const expected = Contents(objects_[task.item]) + task.offset;
@@ -162,6 +190,9 @@ class SoakSource : public Source {
   }
 
   OwnedObjects& owned_;
+  const std::vector<Nic>& nics_;
+  // How many payloads moved through each of them.
+  std::vector<std::atomic<size_t>> payloads_;
   const size_t largest_;
   const size_t pool_size_;
   std::vector<char> pool_;
@@ -192,7 +223,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
       target.rdma);
   engine.OpenConnections(target.parent.bucket);
   OwnedObjects owned(target.s3, target.parent, "soak");
-  SoakSource source(&owned, settings, engine.slots());
+  SoakSource source(&owned, target.nics, settings, engine.slots());
   const std::vector<PortCounters> before = ReadCounters(*target.nics);
   const auto report = [&] {
     source.Report();
@@ -212,6 +243,7 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
     if (source.verified() == 0) {
       throw Error("no download was verified, so this run shows nothing");
     }
+    source.RequireEveryNic();
     return true;
   });
 }

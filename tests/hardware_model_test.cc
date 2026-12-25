@@ -273,6 +273,25 @@ TEST(SoakWithoutVerifiedDownloadsFails) {
   EXPECT_EQ(lab.store().Count("DELETE"), 0U);
 }
 
+// The second path goes through the first NIC again.
+TEST(SoakWithoutOneOfTheNicsFails) {
+  Lab lab;
+  lab.UseTwoNics(/*nic_of_second_path=*/0);
+  bool has_passed = true;
+  const std::string output = testing::OutputOf(
+      [&] { has_passed = RunSoakTest(lab.Target(), kSmallSoak); });
+  EXPECT(!has_passed);
+  EXPECT_CONTAINS(output, "no payload moved through fake_1 (127.0.0.2)");
+  EXPECT(lab.OnlyForeignObjectsLeft());
+}
+
+TEST(SoakUsesEveryNic) {
+  Lab lab;
+  lab.UseTwoNics(/*nic_of_second_path=*/1);
+  EXPECT(RunSoakTest(lab.Target(), kSmallSoak));
+  EXPECT(lab.OnlyForeignObjectsLeft());
+}
+
 TEST(FailedSetupChangesNothing) {
   Lab lab;
   lab.nic().set_registrations_until_failure(3);
