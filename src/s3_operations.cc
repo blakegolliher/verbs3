@@ -294,7 +294,7 @@ std::optional<ObjectInfo> HeadObject(S3Connection& connection,
     throw Error("HEAD " + FormatS3Url(bucket, key) + ": " + operation.error);
   }
   const std::string length = operation.response.Header("content-length");
-  const std::optional<uint64_t> size = ParseByteCount(length);
+  const std::optional<uint64_t> size = ParseUint64(length);
   if (!size) {
     throw Error("HEAD " + FormatS3Url(bucket, key) +
                 ": the server didn't say how long the object is, its "

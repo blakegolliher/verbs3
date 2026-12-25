@@ -54,10 +54,10 @@ std::optional<ContentRange> ParseContentRange(std::string_view text) {
     return std::nullopt;
   }
   const std::optional<uint64_t> first =
-      ParseByteCount(text.substr(kUnit.size(), dash - kUnit.size()));
+      ParseUint64(text.substr(kUnit.size(), dash - kUnit.size()));
   const std::optional<uint64_t> last =
-      ParseByteCount(text.substr(dash + 1, slash - dash - 1));
-  const std::optional<uint64_t> total = ParseByteCount(text.substr(slash + 1));
+      ParseUint64(text.substr(dash + 1, slash - dash - 1));
+  const std::optional<uint64_t> total = ParseUint64(text.substr(slash + 1));
   if (!first || !last || !total || *first > *last || *last >= *total) {
     return std::nullopt;
   }

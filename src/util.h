@@ -36,9 +36,9 @@ class Error : public std::runtime_error {
 // Returns text such as "1.0 MiB" for 1048576.
 std::string HumanBytes(uint64_t bytes);
 
-// Returns a number of bytes as a server states it: nothing but decimal digits,
-// and it must fit. Otherwise returns nothing.
-std::optional<uint64_t> ParseByteCount(std::string_view text);
+// Returns the number that `text` is, or nothing if it is anything but decimal
+// digits or doesn't fit.
+std::optional<uint64_t> ParseUint64(std::string_view text);
 // Returns the number that `text` is, or nothing if it is anything else or isn't
 // from `min` to `max`.
 std::optional<int> ParseInt(std::string_view text, int min, int max);

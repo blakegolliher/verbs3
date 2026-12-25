@@ -54,7 +54,7 @@ std::string HumanBytes(uint64_t bytes) {
   return StrFormat("%.1f %s", number, kUnits[unit]);
 }
 
-std::optional<uint64_t> ParseByteCount(std::string_view text) {
+std::optional<uint64_t> ParseUint64(std::string_view text) {
   uint64_t number = 0;
   const char* const end = text.data() + text.size();
   // This takes no sign and no spaces.

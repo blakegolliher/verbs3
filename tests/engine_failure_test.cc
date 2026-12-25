@@ -175,7 +175,7 @@ void ExpectNothingLeft(const Fixture& fixture, const std::string& after) {
 }
 
 // Returns how often a run without failures calls the function.
-int CountCalls(Call call, Transport transport) {
+int CountCalls(FailingFunction call, Transport transport) {
   Fixture fixture(transport);
   FailNth(call, 0);
   fixture.RunAll();
@@ -210,7 +210,7 @@ std::string RunWithFailures(Transport transport, const std::string& what,
 // Lets many of the calls fail, each in a fresh engine, once alone and once with
 // all later ones. The error then has to contain `reason`. Returns how many runs
 // failed: the engine can live with some failures.
-int FailEveryCall(Call call, const std::string& reason,
+int FailEveryCall(FailingFunction call, const std::string& reason,
                   Transport transport = Transport::kRdma) {
   constexpr int kRuns = 60;
   const int calls = CountCalls(call, transport);
@@ -248,16 +248,19 @@ TEST(ControlWithoutFailures) {
   EXPECT_EQ(LiveResources().reserved_bytes, 0);
 }
 
-TEST(EveryMappingCanFail) { EXPECT(FailEveryCall(Call::kMap, "buffer") > 0); }
+TEST(EveryMappingCanFail) {
+  EXPECT(FailEveryCall(FailingFunction::kMap, "buffer") > 0);
+}
 TEST(EveryThreadCanFailToStart) {
-  EXPECT(FailEveryCall(Call::kStartThread, "thread") > 0);
+  EXPECT(FailEveryCall(FailingFunction::kStartThread, "thread") > 0);
 }
 TEST(EveryConnectionCanFail) {
-  EXPECT(FailEveryCall(Call::kEasyInit, "libcurl") > 0);
+  EXPECT(FailEveryCall(FailingFunction::kEasyInit, "libcurl") > 0);
 }
 TEST(EveryAllocationCanFail) {
   for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
-    EXPECT(FailEveryCall(Call::kAllocate, "not enough memory", transport) > 0);
+    EXPECT(FailEveryCall(FailingFunction::kAllocate, "not enough memory",
+                         transport) > 0);
   }
 }
 
@@ -287,16 +290,18 @@ TEST(FillAndDrainCanFail) {
 }
 
 TEST(EveryCallOfLibcurlCanFail) {
-  for (const Call call :
-       {Call::kMultiInit, Call::kSetOption, Call::kAppendHeader, Call::kAdd,
-        Call::kRemove, Call::kPerform, Call::kPoll}) {
+  for (const FailingFunction call :
+       {FailingFunction::kMultiInit, FailingFunction::kSetOption,
+        FailingFunction::kAppendHeader, FailingFunction::kAdd,
+        FailingFunction::kRemove, FailingFunction::kPerform,
+        FailingFunction::kPoll}) {
     EXPECT(FailEveryCall(call, "libcurl") > 0);
   }
 }
 
 // The worker looks for results by itself now and then.
 TEST(LostWakeupsDelayButLoseNothing) {
-  EXPECT_EQ(FailEveryCall(Call::kWakeup, "no error"), 0);
+  EXPECT_EQ(FailEveryCall(FailingFunction::kWakeup, "no error"), 0);
 }
 
 // Fails the first transfer of every object, but the engine can't know how far
@@ -360,7 +365,7 @@ TEST(FailedReservationEndsTheRun) {
   Fixture fixture(Transport::kRdma);
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
-  FailNth(Call::kReserve, 1);
+  FailNth(FailingFunction::kReserve, 1);
   EXPECT_ERROR(fixture.Run(Direction::kUpload), "reserve");
   StopFailing();
   fixture.DestroyEngine();
@@ -392,7 +397,7 @@ TEST(OneFailureDoesNotKeepOtherUploadsFromBeingAborted) {
       }
     } else if (request.method == "DELETE" && !is_aborting.exchange(true)) {
       // The next request of the client is to look what is left of this upload.
-      FailNth(Call::kAppendHeader, 1);
+      FailNth(FailingFunction::kAppendHeader, 1);
     }
     return fault;
   });

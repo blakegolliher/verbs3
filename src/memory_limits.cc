@@ -96,7 +96,7 @@ std::optional<uint64_t> ParseAvailableMemory(std::istream& meminfo) {
     if (name != "MemAvailable:") {
       continue;
     }
-    const std::optional<uint64_t> kib = ParseByteCount(number);
+    const std::optional<uint64_t> kib = ParseUint64(number);
     if (!kib || unit != "kB" || *kib > UINT64_MAX / kKib) {
       return std::nullopt;
     }

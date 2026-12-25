@@ -419,7 +419,7 @@ TEST(ConnectionsMayCloseAfterEveryTransfer) {
   Lab lab;
   lab.store().set_faults([](const StoreRequest& request) {
     Fault fault;
-    fault.last = request.headers.contains("x-amz-rdma-token");
+    fault.closes_connection = request.headers.contains("x-amz-rdma-token");
     return fault;
   });
   EXPECT(RunRevokedTest(lab.Target()));

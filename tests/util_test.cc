@@ -11,15 +11,15 @@ namespace verbs3 {
 namespace {
 
 TEST(ByteCountsAreDecimalDigitsAndNothingElse) {
-  EXPECT(ParseByteCount("0") == 0U);
-  EXPECT(ParseByteCount("0042") == 42U);
-  EXPECT(ParseByteCount("18446744073709551615") == UINT64_MAX);
+  EXPECT(ParseUint64("0") == 0U);
+  EXPECT(ParseUint64("0042") == 42U);
+  EXPECT(ParseUint64("18446744073709551615") == UINT64_MAX);
   for (const char* text :
        {"", " ", "-1", "-0", "+1", " 1", "1 ", "1\n", "4x", "x4", "0x10", "1e3",
         "1.0", "1,2", "18446744073709551616", "99999999999999999999999"}) {
-    EXPECT(!ParseByteCount(text));
+    EXPECT(!ParseUint64(text));
   }
-  EXPECT(!ParseByteCount(std::string_view("4\0", 2)));
+  EXPECT(!ParseUint64(std::string_view("4\0", 2)));
 }
 
 }  // namespace

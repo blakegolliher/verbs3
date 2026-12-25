@@ -21,7 +21,7 @@ namespace verbs3 {
 namespace {
 
 // The function whose calls are counted.
-std::atomic<Call> failing_call{Call::kNone};
+std::atomic<FailingFunction> failing_call{FailingFunction::kNone};
 // How often it was called.
 std::atomic<int> call_count{0};
 // The first and the last call that has to fail. The first call is 1.
@@ -38,7 +38,7 @@ std::atomic<int> easy_handles{0};
 
 // Counts the call, if it is one of those to count. Returns true if it has to
 // fail.
-bool MustFail(Call call) {
+bool MustFail(FailingFunction call) {
   if (failing_call != call || is_exempt) {
     return false;
   }
@@ -47,8 +47,8 @@ bool MustFail(Call call) {
 }
 
 // Counts the calls of this function from now on, and makes these fail.
-void FailBetween(Call call, int first, int last) {
-  failing_call = Call::kNone;
+void FailBetween(FailingFunction call, int first, int last) {
+  failing_call = FailingFunction::kNone;
   call_count = 0;
   first_failure = first;
   last_failure = last;
@@ -57,47 +57,47 @@ void FailBetween(Call call, int first, int last) {
 
 }  // namespace
 
-const char* NameOf(Call call) {
+const char* NameOf(FailingFunction call) {
   switch (call) {
-    case Call::kNone:
+    case FailingFunction::kNone:
       return "none";
-    case Call::kMap:
+    case FailingFunction::kMap:
       return "mmap";
-    case Call::kReserve:
+    case FailingFunction::kReserve:
       return "mmap to reserve";
-    case Call::kStartThread:
+    case FailingFunction::kStartThread:
       return "thread start";
-    case Call::kAllocate:
+    case FailingFunction::kAllocate:
       return "operator new";
-    case Call::kMultiInit:
+    case FailingFunction::kMultiInit:
       return "multi_init";
-    case Call::kEasyInit:
+    case FailingFunction::kEasyInit:
       return "easy_init";
-    case Call::kSetOption:
+    case FailingFunction::kSetOption:
       return "easy_setopt";
-    case Call::kAppendHeader:
+    case FailingFunction::kAppendHeader:
       return "slist_append";
-    case Call::kAdd:
+    case FailingFunction::kAdd:
       return "multi_add";
-    case Call::kRemove:
+    case FailingFunction::kRemove:
       return "multi_remove";
-    case Call::kPerform:
+    case FailingFunction::kPerform:
       return "multi_perform";
-    case Call::kPoll:
+    case FailingFunction::kPoll:
       return "multi_poll";
-    case Call::kWakeup:
+    case FailingFunction::kWakeup:
       return "multi_wakeup";
   }
   return "unknown";
 }
 
-void FailNth(Call call, int n) { FailBetween(call, n, n); }
+void FailNth(FailingFunction call, int n) { FailBetween(call, n, n); }
 
-void FailFrom(Call call, int n) { FailBetween(call, n, INT_MAX); }
+void FailFrom(FailingFunction call, int n) { FailBetween(call, n, INT_MAX); }
 
 int CallCount() { return call_count; }
 
-void StopFailing() { failing_call = Call::kNone; }
+void StopFailing() { failing_call = FailingFunction::kNone; }
 
 void ExemptThread() { is_exempt = true; }
 
@@ -107,7 +107,7 @@ Resources LiveResources() {
 
 }  // namespace verbs3
 
-using verbs3::Call;
+using verbs3::FailingFunction;
 using verbs3::MustFail;
 
 // The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
@@ -134,7 +134,7 @@ void* __wrap_mmap(void* address, size_t size, int protection, int flags, int fd,
   const bool reserve = (flags & MAP_FIXED) != 0;
   // A failure for want of huge pages is normal and has a fallback.
   if ((flags & MAP_HUGETLB) == 0 &&
-      MustFail(reserve ? Call::kReserve : Call::kMap)) {
+      MustFail(reserve ? FailingFunction::kReserve : FailingFunction::kMap)) {
     errno = ENOMEM;
     return MAP_FAILED;
   }
@@ -158,7 +158,7 @@ int __wrap_munmap(void* address, size_t size) {
 }
 
 CURLM* __wrap_curl_multi_init() {
-  if (MustFail(Call::kMultiInit)) {
+  if (MustFail(FailingFunction::kMultiInit)) {
     return nullptr;
   }
   ++verbs3::multi_handles;
@@ -171,7 +171,7 @@ CURLMcode __wrap_curl_multi_cleanup(CURLM* handle) {
 }
 
 CURL* __wrap_curl_easy_init() {
-  if (MustFail(Call::kEasyInit)) {
+  if (MustFail(FailingFunction::kEasyInit)) {
     return nullptr;
   }
   ++verbs3::easy_handles;
@@ -189,41 +189,45 @@ CURLcode __wrap_curl_easy_setopt(CURL* handle, CURLoption option, ...) {
   va_start(arguments, option);
   void* const value = va_arg(arguments, void*);
   va_end(arguments);
-  return MustFail(Call::kSetOption)
+  return MustFail(FailingFunction::kSetOption)
              ? CURLE_OUT_OF_MEMORY
              : __real_curl_easy_setopt(handle, option, value);
 }
 
 curl_slist* __wrap_curl_slist_append(curl_slist* list, const char* line) {
-  return MustFail(Call::kAppendHeader) ? nullptr
-                                       : __real_curl_slist_append(list, line);
+  return MustFail(FailingFunction::kAppendHeader)
+             ? nullptr
+             : __real_curl_slist_append(list, line);
 }
 
 CURLMcode __wrap_curl_multi_add_handle(CURLM* multi, CURL* easy) {
-  return MustFail(Call::kAdd) ? CURLM_OUT_OF_MEMORY
-                              : __real_curl_multi_add_handle(multi, easy);
+  return MustFail(FailingFunction::kAdd)
+             ? CURLM_OUT_OF_MEMORY
+             : __real_curl_multi_add_handle(multi, easy);
 }
 
 CURLMcode __wrap_curl_multi_remove_handle(CURLM* multi, CURL* easy) {
-  return MustFail(Call::kRemove) ? CURLM_BAD_EASY_HANDLE
-                                 : __real_curl_multi_remove_handle(multi, easy);
+  return MustFail(FailingFunction::kRemove)
+             ? CURLM_BAD_EASY_HANDLE
+             : __real_curl_multi_remove_handle(multi, easy);
 }
 
 CURLMcode __wrap_curl_multi_perform(CURLM* multi, int* running) {
-  return MustFail(Call::kPerform) ? CURLM_INTERNAL_ERROR
-                                  : __real_curl_multi_perform(multi, running);
+  return MustFail(FailingFunction::kPerform)
+             ? CURLM_INTERNAL_ERROR
+             : __real_curl_multi_perform(multi, running);
 }
 
 CURLMcode __wrap_curl_multi_poll(CURLM* multi, curl_waitfd* extra,
                                  unsigned count, int milliseconds, int* ready) {
-  return MustFail(Call::kPoll)
+  return MustFail(FailingFunction::kPoll)
              ? CURLM_OUT_OF_MEMORY
              : __real_curl_multi_poll(multi, extra, count, milliseconds, ready);
 }
 
 CURLMcode __wrap_curl_multi_wakeup(CURLM* multi) {
-  return MustFail(Call::kWakeup) ? CURLM_WAKEUP_FAILURE
-                                 : __real_curl_multi_wakeup(multi);
+  return MustFail(FailingFunction::kWakeup) ? CURLM_WAKEUP_FAILURE
+                                            : __real_curl_multi_wakeup(multi);
 }
 
 // std::thread::_M_start_thread(std::unique_ptr<_State>, void (*)()), which
@@ -238,7 +242,7 @@ void wrap_start_thread(std::thread* self, void* state, void (*depend)()) __asm__
     "StateESt14default_deleteIS1_EEPFvvE");
 
 void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
-  if (MustFail(Call::kStartThread)) {
+  if (MustFail(FailingFunction::kStartThread)) {
     throw std::system_error(EAGAIN, std::generic_category(),
                             "injected thread failure");
   }
@@ -251,7 +255,8 @@ void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
 // All other forms of new and delete end up in these two, except those for types
 // with a special alignment. Nothing here uses them.
 void* operator new(size_t size) {
-  void* const memory = MustFail(Call::kAllocate) ? nullptr : std::malloc(size);
+  void* const memory =
+      MustFail(FailingFunction::kAllocate) ? nullptr : std::malloc(size);
   if (memory == nullptr) {
     throw std::bad_alloc();
   }

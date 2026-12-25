@@ -30,7 +30,7 @@ namespace verbs3 {
 namespace {
 
 // The size of the test object.
-constexpr size_t kSize = kMib;
+constexpr size_t kTestObjectSize = kMib;
 
 // What a buffer has in it before a download.
 constexpr char kPattern = '\xa5';
@@ -48,14 +48,15 @@ const char* MethodOf(Direction direction) {
   return direction == Direction::kUpload ? "PUT" : "GET";
 }
 
-// Returns what is wrong with a download of kSize bytes, or an empty string.
+// Returns what is wrong with a download of kTestObjectSize bytes, or an empty
+// string.
 std::string Compare(const char* received, const char* expected) {
-  const char* const end = received + kSize;
+  const char* const end = received + kTestObjectSize;
   const char* const difference = std::mismatch(received, end, expected).first;
   if (difference == end) {
     return "";
   }
-  if (std::count(received, end, kPattern) == std::ptrdiff_t{kSize}) {
+  if (std::count(received, end, kPattern) == std::ptrdiff_t{kTestObjectSize}) {
     return "NO DATA ARRIVED: the server reported success but never wrote to "
            "our buffer. Check that client and server use the same RoCE MTU.";
   }
@@ -114,7 +115,7 @@ class PathCheck {
                        int attempt);
   // Does the same as Send(), and notes what an upload means for the object.
   S3Response SendAndNote(const S3Request& request, Direction direction);
-  // Checks that the NIC moved about kSize bytes in this direction.
+  // Checks that the NIC moved about kTestObjectSize bytes in this direction.
   void CheckCounters(Direction direction,
                      const std::vector<PortCounters>& before);
 
@@ -151,7 +152,7 @@ PathCheck::PathCheck(const CheckTarget* target, size_t path_index)
     : target_(*target),
       connection_(target->s3, path_index),
       nics_{target->nics->at(connection_.path().nic)},
-      data_(kSize) {
+      data_(kTestObjectSize) {
   connection_.CancelOn(&interrupted);
   uint64_t name = 0;
   FillRandom(&name, sizeof(name));
@@ -193,7 +194,7 @@ bool PathCheck::UploadByRdma() {
 void PathCheck::CheckStoredSize() {
   const S3Response response = SendUntilClear(MakeRequest("HEAD", NoPayload{}));
   const std::string length = response.Header("content-length");
-  AddStep(response.HttpSucceeded() && length == std::to_string(kSize),
+  AddStep(response.HttpSucceeded() && length == std::to_string(kTestObjectSize),
           "HEAD shows the full size",
           response.HttpSucceeded() ? length + " bytes" : response.ErrorText());
 }
@@ -213,9 +214,9 @@ void PathCheck::DownloadByRdma() {
 
 void PathCheck::DownloadByHttp() {
   const std::string step = "Plain HTTP download matches";
-  std::vector<char> buffer(kSize, kPattern);
+  std::vector<char> buffer(kTestObjectSize, kPattern);
   const S3Request request =
-      MakeRequest("GET", HttpDownload{buffer.data(), kSize});
+      MakeRequest("GET", HttpDownload{buffer.data(), kTestObjectSize});
   const std::string problem = PayloadProblem(request, SendUntilClear(request));
   if (problem.empty()) {
     CheckData(step, buffer.data());
@@ -289,12 +290,12 @@ void PathCheck::CheckCounters(Direction direction,
     ++result_.unconfirmed;
     return;
   }
-  AddStep(
-      *bytes >= kSize && *requests > 0, step,
-      StrFormat(
-          "%s +%s, %s +%" PRIu64 "%s", data_name, HumanBytes(*bytes).c_str(),
-          request_name, *requests,
-          *bytes > 2 * kSize ? "  (includes other traffic on this port)" : ""));
+  AddStep(*bytes >= kTestObjectSize && *requests > 0, step,
+          StrFormat("%s +%s, %s +%" PRIu64 "%s", data_name,
+                    HumanBytes(*bytes).c_str(), request_name, *requests,
+                    *bytes > 2 * kTestObjectSize
+                        ? "  (includes other traffic on this port)"
+                        : ""));
 }
 
 // ---- Requests ---------------------------------------------------------------
@@ -312,10 +313,11 @@ S3Request PathCheck::MakeRequest(const std::string& method,
 std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(Direction direction) {
   for (int attempt = 1;; ++attempt) {
     std::unique_ptr<TransferBuffer> buffer = MakeBuffer(direction);
-    const std::string token = buffer->Token(kSize, connection_.path().nic);
+    const std::string token =
+        buffer->Token(kTestObjectSize, connection_.path().nic);
     LogToken(token, direction);
     const S3Request request =
-        MakeRequest(MethodOf(direction), RdmaTransfer{token, kSize});
+        MakeRequest(MethodOf(direction), RdmaTransfer{token, kTestObjectSize});
     S3Response response;
     std::string problem;
     try {
@@ -348,9 +350,9 @@ std::unique_ptr<TransferBuffer> PathCheck::MakeBuffer(
     Direction direction) const {
   auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
   if (direction == Direction::kUpload) {
-    std::memcpy(buffer->data(), data_.data(), kSize);
+    std::memcpy(buffer->data(), data_.data(), kTestObjectSize);
   } else {
-    std::memset(buffer->data(), kPattern, kSize);
+    std::memset(buffer->data(), kPattern, kTestObjectSize);
   }
   return buffer;
 }

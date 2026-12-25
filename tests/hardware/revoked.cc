@@ -28,7 +28,7 @@
 namespace verbs3 {
 namespace {
 
-constexpr size_t kSize = 4 * kMib;
+constexpr size_t kTestObjectSize = 4 * kMib;
 constexpr size_t kAlignment = 4096;
 constexpr char kUntouched = 0x5a;
 constexpr int kRounds = 5;
@@ -60,7 +60,7 @@ class RevokedTest {
   char* NewBuffer();
   // Returns a token for the whole buffer. Throws Error.
   std::string TokenFor(RdmaBuffer& registration) const {
-    return registration.Token(/*offset=*/0, kSize,
+    return registration.Token(/*offset=*/0, kTestObjectSize,
                               config_.paths[path_index_].nic);
   }
   // Registers the buffer, and ends that again. Returns the key that it had.
@@ -100,8 +100,9 @@ class RevokedTest {
 
 // Returns how much isn't as NewBuffer() left it, or an empty string.
 std::string Changes(const char* buffer) {
-  const auto unchanged = std::count(buffer, buffer + kSize, kUntouched);
-  const size_t changed = kSize - static_cast<size_t>(unchanged);
+  const auto unchanged =
+      std::count(buffer, buffer + kTestObjectSize, kUntouched);
+  const size_t changed = kTestObjectSize - static_cast<size_t>(unchanged);
   return changed > 0 ? std::to_string(changed) + " bytes changed" : "";
 }
 
@@ -127,26 +128,26 @@ std::string Describe(const S3Response& response, double seconds) {
 
 bool RevokedTest::Run() {
   char* const data = NewBuffer();
-  FillRandom(data, kSize);
+  FillRandom(data, kTestObjectSize);
   const std::unique_ptr<RdmaBuffer> data_registration =
-      rdma_.RegisterBuffer(data, kSize);
+      rdma_.RegisterBuffer(data, kTestObjectSize);
   Upload(TokenFor(*data_registration));
   PrintKeyReuse();
 
   char* old_buffer = NewBuffer();
   std::unique_ptr<RdmaBuffer> old_registration =
-      rdma_.RegisterBuffer(old_buffer, kSize);
+      rdma_.RegisterBuffer(old_buffer, kTestObjectSize);
   for (int round = 1; round <= kRounds; ++round) {
     ThrowIfInterrupted();
     std::printf("round %d\n", round);
     const std::string stale = TokenFor(*old_registration);
     char* const new_buffer = NewBuffer();
     std::unique_ptr<RdmaBuffer> new_registration =
-        rdma_.RegisterBuffer(new_buffer, kSize);
+        rdma_.RegisterBuffer(new_buffer, kTestObjectSize);
     old_registration.reset();
     UseStaleToken(stale, old_buffer, new_buffer);
     CheckNextDownload(TokenFor(*new_registration), new_buffer, data);
-    std::memset(new_buffer, kUntouched, kSize);
+    std::memset(new_buffer, kUntouched, kTestObjectSize);
     old_buffer = new_buffer;
     old_registration = std::move(new_registration);
   }
@@ -155,18 +156,18 @@ bool RevokedTest::Run() {
 
 char* RevokedTest::NewBuffer() {
   memory_.emplace_back(
-      static_cast<char*>(std::aligned_alloc(kAlignment, kSize)));
+      static_cast<char*>(std::aligned_alloc(kAlignment, kTestObjectSize)));
   char* const buffer = memory_.back().get();
   if (buffer == nullptr) {
     throw Error("no memory for another buffer");
   }
-  std::memset(buffer, kUntouched, kSize);
+  std::memset(buffer, kUntouched, kTestObjectSize);
   return buffer;
 }
 
 uint32_t RevokedTest::KeyOfNewRegistration(char* buffer) {
   const std::unique_ptr<RdmaBuffer> registration =
-      rdma_.RegisterBuffer(buffer, kSize);
+      rdma_.RegisterBuffer(buffer, kTestObjectSize);
   return ParseToken(TokenFor(*registration)).value().rkey;
 }
 
@@ -176,7 +177,7 @@ S3Response RevokedTest::Send(Direction direction, const std::string& key,
   request.method = direction == Direction::kUpload ? "PUT" : "GET";
   request.bucket = owned_.bucket();
   request.key = key;
-  request.payload = RdmaTransfer{token, kSize};
+  request.payload = RdmaTransfer{token, kTestObjectSize};
   return S3Connection(&config_, path_index_).Run(request);
 }
 
@@ -191,7 +192,8 @@ void RevokedTest::Check(bool passed, const char* step,
 void RevokedTest::Upload(const std::string& token) {
   object_ = owned_.Claim("object");
   const S3Response response = Send(Direction::kUpload, object_, token);
-  const std::string problem = RdmaProblem(response, Direction::kUpload, kSize);
+  const std::string problem =
+      RdmaProblem(response, Direction::kUpload, kTestObjectSize);
   Check(problem.empty(), "upload", problem);
 }
 
@@ -220,7 +222,7 @@ void RevokedTest::UseStaleToken(const std::string& stale,
   const S3Response upload =
       Send(Direction::kUpload, owned_.Claim("failed-upload"), stale);
   const bool has_failed =
-      !RdmaProblem(upload, Direction::kUpload, kSize).empty();
+      !RdmaProblem(upload, Direction::kUpload, kTestObjectSize).empty();
   Check(TriedRdma(upload) && has_failed,
         "the server tried to upload with it, and failed:",
         Describe(upload, Now() - start));
@@ -231,8 +233,9 @@ void RevokedTest::CheckNextDownload(const std::string& token,
   const double start = Now();
   const S3Response response = Send(Direction::kDownload, object_, token);
   const double seconds = Now() - start;
-  std::string problem = RdmaProblem(response, Direction::kDownload, kSize);
-  if (problem.empty() && std::memcmp(expected, buffer, kSize) != 0) {
+  std::string problem =
+      RdmaProblem(response, Direction::kDownload, kTestObjectSize);
+  if (problem.empty() && std::memcmp(expected, buffer, kTestObjectSize) != 0) {
     problem = "WRONG DATA";
   }
   Check(problem.empty(), "the next download works",

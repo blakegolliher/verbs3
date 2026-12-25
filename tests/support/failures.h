@@ -12,7 +12,7 @@
 namespace verbs3 {
 
 // The functions that can fail.
-enum class Call {
+enum class FailingFunction {
   kNone,
   // mmap() for a new buffer.
   kMap,
@@ -43,13 +43,13 @@ enum class Call {
 };
 
 // Returns a name for messages.
-const char* NameOf(Call call);
+const char* NameOf(FailingFunction call);
 
 // Both count the calls of this function from now on. FailNth() makes the n-th
 // of them fail, and FailFrom() that one and all later ones. The first is 1. So
 // with 0, FailNth() only counts.
-void FailNth(Call call, int n);
-void FailFrom(Call call, int n);
+void FailNth(FailingFunction call, int n);
+void FailFrom(FailingFunction call, int n);
 // Returns how many calls were counted.
 int CallCount();
 // Lets every call work again.

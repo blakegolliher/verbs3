@@ -56,7 +56,7 @@ std::string PortDirectoryOf(const std::string& sysfs, const Nic& nic) {
 
 // Returns the number in the file, or nothing if there is none.
 std::optional<uint64_t> ReadNumber(const std::string& path) {
-  return ParseByteCount(ReadLine(path));
+  return ParseUint64(ReadLine(path));
 }
 
 // Waits until the driver reads the counters from the NIC again. After each time

@@ -181,8 +181,8 @@ StoreReply ReplyWithRange(const StoreReply& whole, const std::string& range) {
   std::optional<uint64_t> last;
   const std::vector<std::string> ends = Split(range, '-');
   if (ends.size() == 2 && ends[0].starts_with(kUnit)) {
-    first = ParseByteCount(ends[0].substr(kUnit.size()));
-    last = ParseByteCount(ends[1]);
+    first = ParseUint64(ends[0].substr(kUnit.size()));
+    last = ParseUint64(ends[1]);
   }
   if (!first || !last || *first >= whole.body.size()) {
     return ErrorReply(416, "InvalidRange");
@@ -353,10 +353,10 @@ bool FakeStore::ServeRequest(int connection, StoreRequest& request,
            ? Send(connection, text)
            : SendSlowly(connection, text, fault.pause_between_pieces));
   ++answered_;
-  if (is_sent && fault.last) {
+  if (is_sent && fault.closes_connection) {
     ReadRequest(connection, buffer);
   }
-  return is_sent && !fault.last;
+  return is_sent && !fault.closes_connection;
 }
 
 // ---- For tests --------------------------------------------------------------

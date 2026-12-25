@@ -100,7 +100,7 @@ std::optional<int> ShiftOf(const std::string& unit) {
 
 // Returns number * 2^shift, exactly. Returns nothing if that is too large.
 std::optional<uint64_t> ShiftInteger(const std::string& number, int shift) {
-  const std::optional<uint64_t> value = ParseByteCount(number);
+  const std::optional<uint64_t> value = ParseUint64(number);
   if (!value || *value > std::numeric_limits<uint64_t>::max() >> shift) {
     return std::nullopt;
   }

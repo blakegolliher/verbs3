@@ -110,7 +110,7 @@ ListedObject ParseListedObject(const XmlElement& item, bool is_encoded) {
   object.key = is_encoded ? UrlDecode(name) : name;
 
   const std::string stated_size = RawValue(item, "Size");
-  const std::optional<uint64_t> size = ParseByteCount(stated_size);
+  const std::optional<uint64_t> size = ParseUint64(stated_size);
   if (!size) {
     throw Error("the size of " + object.key + " is '" + stated_size + "'");
   }
