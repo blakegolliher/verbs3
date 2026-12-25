@@ -310,19 +310,20 @@ class LostAnswers(MultipartTest):
         tree.mkdir()
         for name in ("a", "b"):
             (tree / name).write_bytes(DATA)
-        lost = threading.Event()
+        aborted = threading.Event()
 
         def hook(request):
             if request.method == "POST" and "uploadId" in request.query and request.key == "p/a":
                 first = sum(r.key == "p/a" for r in self.store.commits()) == 1
                 self.store.perform(request)
-                lost.set()
                 return NO_ANSWER if first else error(404, "NoSuchUpload")
             if request.method == "PUT" and request.key == "p/b" and request.query["partNumber"] == "2":
-                self.assertTrue(lost.wait(10))
+                aborted.wait(10)  # so that this upload can't be complete before the other one fails
+            if request.method == "DELETE":
+                aborted.set()
             return None
         self.store.hook = hook
         result = self.tcp("sync", tree, "s3://bucket/p/", "--part-size", "5M", "--concurrency", 4)
         self.assertEqual(result.code, 1, self.describe(result))
         self.assertRegex(result.err, "unknown whether.*s3://bucket/p/a")
-        self.assertNotIn("p/a", [r.key for r in self.store.sent("DELETE")])
+        self.assertEqual({r.key for r in self.store.sent("DELETE")}, {"p/b"})

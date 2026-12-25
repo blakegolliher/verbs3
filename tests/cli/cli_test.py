@@ -19,6 +19,10 @@ BINARY = Path(os.environ["VERBS3"]).resolve()
 KIB = 1024
 MIB = 1024 * KIB
 
+# A sanitizer's report must not look like an ordinary failure, which is 1.
+SANITIZERS = {name: os.environ.get(name, "") + " exitcode=99"
+              for name in ("ASAN_OPTIONS", "LSAN_OPTIONS", "TSAN_OPTIONS", "UBSAN_OPTIONS")}
+
 Result = collections.namedtuple("Result", "code out err")
 
 
@@ -37,8 +41,8 @@ class CliTest(unittest.TestCase):
         self.addCleanup(self.store.shutdown)
 
     def environment(self):
-        # Nothing from the user's own environment, so that no test can reach a real store
-        return {"PATH": os.defpath, "HOME": str(self.directory), "AWS_REGION": "us-east-1",
+        # Nothing else from the user's own environment, so that no test can reach a real store
+        return {**SANITIZERS, "PATH": os.defpath, "HOME": str(self.directory), "AWS_REGION": "us-east-1",
                 "AWS_ACCESS_KEY_ID": "fake", "AWS_SECRET_ACCESS_KEY": "fake",
                 "AWS_ENDPOINT_URL": self.store.endpoint, "AWS_ENDPOINT_URL_S3": self.store.endpoint}
 
@@ -59,6 +63,7 @@ class CliTest(unittest.TestCase):
                     process.kill()
         self.assertEqual(self.store.failures, [], "the fake store failed")
         self.assertGreaterEqual(process.returncode, 0, f"killed by a signal\n{out}{err}")
+        self.assertNotEqual(process.returncode, 99, f"a sanitizer found something\n{out}{err}")
         return Result(process.returncode, out, err)
 
     def tcp(self, command, *args, **options):

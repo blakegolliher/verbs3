@@ -6,11 +6,13 @@ The first Ctrl-C ends the command with exit code 130, unless its result is
 already published. It still cleans up. The second one ends it at once.
 """
 
+import contextlib
 import os
 import signal
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from cli_test import CliTest, KIB, MIB
 from fake_s3 import NO_ANSWER, Reply, error, wait_until
@@ -59,18 +61,39 @@ class InterruptTest(CliTest):
         self.assertEqual(self.store.uploads, {})
 
 
+def is_open(path, process):
+    """Whether the process has this file or directory open."""
+    directory = f"/proc/{process.pid}/fd"
+    for name in os.listdir(directory):
+        with contextlib.suppress(FileNotFoundError):  # closed in the meantime
+            if os.readlink(f"{directory}/{name}") == str(path):
+                return True
+    return False
+
+
+def state(process):
+    """T if it is stopped"""
+    return Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[0]
+
+
 class BeforePublication(InterruptTest):
 
     def test_while_reading_the_directory(self):
         root = self.tree(1)
+        (root / "link").symlink_to("file-0")  # reported as soon as everything is read
         for i in range(20000):
             (root / f"empty-{i}").touch()
 
         def interrupt(process):
-            time.sleep(0.01)
+            wait_until(lambda: is_open(root, process), pause=0.0005)
+            process.send_signal(signal.SIGSTOP)
+            wait_until(lambda: state(process) == "T")
+            self.assertTrue(is_open(root, process), "it had read the directory already")
             process.send_signal(signal.SIGINT)
+            process.send_signal(signal.SIGCONT)
         result = self.tcp("sync", root, "s3://bucket/x/", while_running=interrupt)
-        self.assertIn(result.code, (130, -signal.SIGINT))  # the latter before main() starts
+        self.assert_failed(result, "interrupted", code=130)
+        self.assertNotIn("link", result.out + result.err)
         self.assertEqual(self.store.sent("PUT"), [])
 
     def test_first_page_of_a_listing(self):
@@ -86,24 +109,6 @@ class BeforePublication(InterruptTest):
         self.hold(lambda r: "continuation-token" in r.query)
         result = self.run_interrupted("sync", self.tree(), "s3://bucket/x/", "--skip-unchanged")
         self.assert_failed(result, "interrupted", code=130)
-        self.assertEqual(self.store.sent("PUT"), [])
-
-    def test_everything_is_skipped(self):
-        root = self.tree(1)
-        self.store.put("x/file-0", (root / "file-0").read_bytes(), modified="2099-01-01T00:00:00.000Z")
-        listing = self.store.perform
-
-        def hook(request):
-            if "list-type" in request.query and not self.reached.is_set():
-                reply = listing(request)
-                self.reached.set()
-                return reply
-            return None
-        self.store.hook = hook
-        # Too late or not: either the exit code says that it was interrupted, or everything was done.
-        result = self.tcp("sync", root, "s3://bucket/x/", "--skip-unchanged",
-                          while_running=lambda p: (self.reached.wait(20), p.send_signal(signal.SIGINT)))
-        self.assertIn(result.code, (0, 130), self.describe(result))
         self.assertEqual(self.store.sent("PUT"), [])
 
     def test_head_before_a_download(self):

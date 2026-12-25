@@ -281,10 +281,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(reply.body)
 
 
-def wait_until(condition, seconds=10):
+def wait_until(condition, seconds=10, pause=0.005):
     end = time.monotonic() + seconds
     while not condition():
         if time.monotonic() > end:
             return False
-        time.sleep(0.005)
+        time.sleep(pause)
     return True
