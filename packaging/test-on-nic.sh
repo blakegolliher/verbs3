@@ -26,17 +26,26 @@ wait_for_groups() {
     done
 }
 
+# A child of this shell has these handlers too, until its program starts. There they must not do anything.
+clean_up() { [ $BASHPID != $$ ] || rm -rf "$TMP"; }
+
 stop() {
+    [ $BASHPID = $$ ] || exit 130
     trap '' INT TERM
     echo "stopped, waiting until the test objects are deleted"
-    [ ${#PIDS[@]} = 0 ] || kill -TERM "${PIDS[@]}" 2> /dev/null # some can have ended already
+    local running
+    while running=$(jobs -pr); [ -n "$running" ]; do
+        # shellcheck disable=SC2086 # one word for each process
+        kill -TERM $running 2> /dev/null # again and again, because one that has only just started can miss it
+        sleep 0.2
+    done
     wait_for_groups
     echo "FAILED"
     exit 130
 }
 
 TMP=$(mktemp -d) || exit 2
-trap 'rm -rf "$TMP"' EXIT
+trap clean_up EXIT
 trap stop INT TERM
 sha256sum "$ARCHIVE"
 tar -xzf "$ARCHIVE" -C "$TMP" --strip-components=1 || exit 2

@@ -72,6 +72,7 @@ delete_objects() {
 
 finish() {
     local code=$? g
+    [ $BASHPID = $$ ] || exit "$code" # a child has this handler too, until its program starts
     failed() { [ -z "${1:-}" ] || echo "  FAIL  $1"; [ $code != 0 ] || code=1; }
     trap - EXIT
     trap '' INT TERM

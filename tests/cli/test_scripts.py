@@ -343,7 +343,13 @@ exec "${@/#\\/v\\//$files/}"
 FAKE_STORE_SH = """#!/bin/bash
 # <verbs3> <prefix> <scratch directory> <group>
 echo "store.sh $*" >> "$CALLS"
-trap 'sleep 0.2; echo "deleted $4" >> "$CALLS"; echo "FAILED: $4"; exit 130' INT TERM
+stop() { trap '' INT TERM; sleep 0.2; echo "deleted $4" >> "$CALLS"; echo "FAILED: $4"; exit 130; }
+if [ "$4" = "${MISSES:-}" ]; then
+    trap 'MISSED=1' TERM
+    echo "starting" >> "$CALLS"
+    until [ -n "${MISSED:-}" ]; do sleep 0.1; done
+fi
+trap 'stop "$@"' INT TERM
 [ "$4" != "${HANGS:-}" ] || { echo "hangs" >> "$CALLS"; sleep 30 & wait; }
 [ -z "${WARNS:-}" ] || echo "warning: something about $4"
 [ "$4" != "${FAILS:-}" ] || { echo "  FAIL  reason"; echo "FAILED: $4"; exit 1; }
@@ -412,6 +418,17 @@ class NicScript(ScriptTest):
         self.env["WARNS"] = "1"
         self.assertEqual(self.run_on_nic(), 0, self.output)
         self.assertIn("warning: something about tls", self.output)
+
+    def test_group_that_misses_the_first_signal(self):
+        """As one can that is only just starting. It must not run to its end."""
+        self.env["HANGS"] = self.env["MISSES"] = "sync"
+        with subprocess.Popen(["bash", str(self.script), str(self.archive), "s3://bucket/x/"], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as script:
+            self.assertTrue(wait_until(lambda: "starting" in self.calls.read_text()))
+            script.send_signal(signal.SIGTERM)
+            self.output = script.communicate(timeout=20)[0]
+        self.assert_failed(script.returncode, 130, "FAILED: sync\n(.*\n)*FAILED$")
+        self.assertIn("deleted sync", self.calls.read_text())
 
     def test_stop_waits_until_all_objects_are_deleted(self):
         for number in (signal.SIGINT, signal.SIGTERM):
