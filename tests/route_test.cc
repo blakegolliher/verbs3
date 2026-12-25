@@ -281,11 +281,12 @@ TEST(AddressThatIsGoneFailsAtOnce) {
   EXPECT(store.log().empty());
 }
 
-// Downloads one object by "RDMA".
-class OneDownload : public Source {
+// Downloads one object by "RDMA", as often as asked.
+class Downloads : public Source {
  public:
+  explicit Downloads(int count) : left_(count) {}
   bool Next(Task& task, char*) override {
-    if (done_.exchange(true)) {
+    if (left_-- <= 0) {
       return false;
     }
     task.req.method = "GET";
@@ -297,8 +298,29 @@ class OneDownload : public Source {
   }
 
  private:
-  std::atomic<bool> done_{false};
+  std::atomic<int> left_;
 };
+
+// W15.01: the slots of a thread share their connections. Those of another NIC
+// must not be among them.
+TEST(NicsCanShareAServer) {
+  FakeNic nic;
+  FakeStore store(&nic);
+  store.Put("key", std::string(100, 'x'));
+  const S3Config config = From(store, {"127.0.0.2", "127.0.0.3"});
+  EngineConfig engine_config;
+  engine_config.buffers.threads = 1;
+  engine_config.buffers.concurrency = 8;
+  Engine engine(config, engine_config, &nic);
+  Downloads source(200);
+  engine.Run(source);
+  std::map<std::string, int> requests;
+  for (const StoreRequest& request : store.log()) {
+    ++requests[request.client];
+  }
+  EXPECT_EQ(requests.size(), 2u);
+  EXPECT(requests["127.0.0.2"] > 0 && requests["127.0.0.3"] > 0);
+}
 
 TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
   FakeNic nic;
@@ -308,7 +330,7 @@ TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
   EngineConfig engine_config;
   for (const bool other_address : {false, true}) {
     Engine engine(config, engine_config, &nic);
-    OneDownload source;
+    Downloads source(1);
     bind_does_nothing = other_address;
     if (other_address) {
       EXPECT_ERROR(engine.Run(source), "127.0.0.1 instead of 127.0.0.2");

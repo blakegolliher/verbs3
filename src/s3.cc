@@ -173,8 +173,10 @@ void S3Conn::ConfigureConnection() {
   // Host and TLS keep the host name.
   Append(connect_to_, "::" + route_.ip + ":");
   Set(CURLOPT_CONNECT_TO, connect_to_.get());
+  // Without "host!" in front of it: with that, libcurl 8.9 and some later
+  // versions reuse connections that have another local address
   if (!route_.source.empty()) {
-    Set(CURLOPT_INTERFACE, ("host!" + route_.source).c_str());
+    Set(CURLOPT_INTERFACE, route_.source.c_str());
   }
   if (!cfg_.ca_file.empty()) {
     Set(CURLOPT_CAINFO, cfg_.ca_file.c_str());
