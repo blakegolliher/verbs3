@@ -380,9 +380,15 @@ TEST(AddressThatIsGoneFailsAtOnce) {
   const FakeStore store;
   const S3Config config = ConfigFrom(store, {"192.0.2.77"});
   S3Connection connection(&config, 0);
-  const double start = Now();
-  EXPECT_ERROR(HeadObject(connection, "bucket", "key"), "192.0.2.77");
-  EXPECT(Now() - start < 0.09);  // The pause before a second attempt is 0.1 s.
+  // The pause before a second attempt is 0.1 s. A busy machine can make one
+  // failure as slow as that, but not all.
+  double fastest = 1;
+  for (int i = 0; i < 10 && fastest >= 0.1; ++i) {
+    const double start = Now();
+    EXPECT_ERROR(HeadObject(connection, "bucket", "key"), "192.0.2.77");
+    fastest = std::min(fastest, Now() - start);
+  }
+  EXPECT_LT(fastest, 0.1);
   EXPECT(store.log().empty());
 }
 

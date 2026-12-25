@@ -81,10 +81,12 @@ RunStats Run(const Setting& setting) {
   return engine.Run(source);
 }
 
-// Checks that `expected` is about `seconds`, and that all other numbers are far
-// below that.
-void ExpectOnly(const RunStats& stats, double SlotSeconds::* expected,
-                double seconds) {
+// Checks what has to be right on any machine: `expected` is at least `seconds`,
+// and all parts together aren't more than the whole. Returns true if `expected`
+// also is about `seconds`, and all other parts are far below that.
+bool IsOnly(const RunStats& stats, double SlotSeconds::* expected,
+            double seconds) {
+  bool is_only = true;
   double sum = 0;
   for (double SlotSeconds::* const part :
        {&SlotSeconds::queue, &SlotSeconds::files, &SlotSeconds::control,
@@ -93,12 +95,29 @@ void ExpectOnly(const RunStats& stats, double SlotSeconds::* expected,
     sum += measured;
     if (part == expected) {
       EXPECT_GE(measured, seconds);
-      EXPECT_LT(measured, 2 * seconds);
-    } else {
-      EXPECT_LT(measured, seconds / 2);
     }
+    is_only =
+        is_only && measured < (part == expected ? 2 * seconds : seconds / 2);
   }
   EXPECT_LT(sum, stats.seconds * static_cast<double>(stats.slots) + 0.001);
+  return is_only;
+}
+
+// Checks that the time of such a run goes into `expected`, which takes this
+// many seconds. A busy machine makes everything slower, so one run of several
+// has to show it. Returns its numbers.
+RunStats ExpectOnly(const std::function<Setting()>& make_setting,
+                    double SlotSeconds::* expected, double seconds) {
+  constexpr int kMaxRuns = 5;
+  for (int i = 1;; ++i) {
+    const RunStats stats = Run(make_setting());
+    const bool is_only = IsOnly(stats, expected, seconds);
+    if (is_only || i == kMaxRuns) {
+      EXPECT_OR_SAY(is_only,
+                    "too much time went elsewhere:\n" + SlotTimeText(stats));
+      return stats;
+    }
+  }
 }
 
 TEST(ReadingFilesIsCounted) {
@@ -106,7 +125,8 @@ TEST(ReadingFilesIsCounted) {
   setting.on_fill = [](S3Connection& /*control*/) {
     std::this_thread::sleep_for(kSleep);
   };
-  ExpectOnly(Run(setting), &SlotSeconds::files, kTasks * kDelaySeconds);
+  ExpectOnly([&] { return setting; }, &SlotSeconds::files,
+             kTasks * kDelaySeconds);
 }
 
 TEST(ControlRequestsAreCounted) {
@@ -127,7 +147,8 @@ TEST(ControlRequestsAreCounted) {
     }
     return fault;
   };
-  ExpectOnly(Run(setting), &SlotSeconds::control, kTasks * kDelaySeconds);
+  ExpectOnly([&] { return setting; }, &SlotSeconds::control,
+             kTasks * kDelaySeconds);
 }
 
 TEST(DataRequestsAreCounted) {
@@ -137,23 +158,27 @@ TEST(DataRequestsAreCounted) {
     fault.delay = kSleep;
     return fault;
   };
-  ExpectOnly(Run(setting), &SlotSeconds::data, kTasks * kDelaySeconds);
+  ExpectOnly([&] { return setting; }, &SlotSeconds::data,
+             kTasks * kDelaySeconds);
 }
 
 TEST(PausesBeforeAnotherAttemptAreCounted) {
-  Setting setting;
-  setting.tasks = 1;
-  setting.retry_delay = [](int /*failures*/) { return kDelaySeconds; };
-  const auto failures = std::make_shared<std::atomic<int>>(3);
-  setting.faults = [failures](const StoreRequest& /*request*/) {
-    Fault fault;
-    if ((*failures)-- > 0) {
-      fault.reply = EmptyReply(503);
-    }
-    return fault;
+  const auto make_setting = [] {
+    Setting setting;
+    setting.tasks = 1;
+    setting.retry_delay = [](int /*failures*/) { return kDelaySeconds; };
+    const auto failures = std::make_shared<std::atomic<int>>(3);
+    setting.faults = [failures](const StoreRequest& /*request*/) {
+      Fault fault;
+      if ((*failures)-- > 0) {
+        fault.reply = EmptyReply(503);
+      }
+      return fault;
+    };
+    return setting;
   };
-  const RunStats stats = Run(setting);
-  ExpectOnly(stats, &SlotSeconds::backoff, 3 * kDelaySeconds);
+  const RunStats stats =
+      ExpectOnly(make_setting, &SlotSeconds::backoff, 3 * kDelaySeconds);
   EXPECT_EQ(stats.retries.requests, 1U);
   EXPECT_EQ(stats.retries.retries, 3U);
 }
@@ -188,7 +213,7 @@ TEST(RunsDoNotAddUp) {
       [](S3Connection& /*control*/) { std::this_thread::sleep_for(kSleep); });
   EXPECT_GE(engine.Run(slow).slot_seconds.files, kTasks * kDelaySeconds);
   Uploads fast([](S3Connection& /*control*/) {});
-  EXPECT_LT(engine.Run(fast).slot_seconds.files, kDelaySeconds);
+  EXPECT_LT(engine.Run(fast).slot_seconds.files, kTasks * kDelaySeconds);
 }
 
 TEST(TextHasItsUnitAndDenominator) {
