@@ -314,9 +314,10 @@ class LostAnswers(MultipartTest):
 
         def hook(request):
             if request.method == "POST" and "uploadId" in request.query and request.key == "p/a":
-                lost.set()
+                first = sum(r.key == "p/a" for r in self.store.commits()) == 1
                 self.store.perform(request)
-                return NO_ANSWER if len(self.store.commits()) == 1 else error(404, "NoSuchUpload")
+                lost.set()
+                return NO_ANSWER if first else error(404, "NoSuchUpload")
             if request.method == "PUT" and request.key == "p/b" and request.query["partNumber"] == "2":
                 self.assertTrue(lost.wait(10))
             return None
