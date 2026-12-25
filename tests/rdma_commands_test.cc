@@ -278,12 +278,12 @@ class SecondPartFails {
 };
 
 // Copies a file while its second part fails once.
-void ExpectSecondAttempt(Transfer transfer, const Fault& fault) {
+void ExpectSecondAttempt(Direction direction, const Fault& fault) {
   Fixture fixture;
   const std::string data = MakeData(kSize, /*seed=*/1);
   const std::string file = fixture.directory().PathOf("file");
   Options options;
-  if (transfer == Transfer::kUpload) {
+  if (direction == Direction::kUpload) {
     fixture.directory().Write("file", data);
     options = fixture.MakeOptions({file, kObject});
   } else {
@@ -310,9 +310,9 @@ TEST(LostPartsAreMovedAgain) {
   no_answer.answer = false;
   Fault last_packet_lost;
   last_packet_lost.rdma_bytes = kPart - 4096;
-  ExpectSecondAttempt(Transfer::kUpload, no_answer);
-  ExpectSecondAttempt(Transfer::kDownload, no_answer);
-  ExpectSecondAttempt(Transfer::kDownload, last_packet_lost);
+  ExpectSecondAttempt(Direction::kUpload, no_answer);
+  ExpectSecondAttempt(Direction::kDownload, no_answer);
+  ExpectSecondAttempt(Direction::kDownload, last_packet_lost);
 }
 
 // No command goes on over HTTP by itself.

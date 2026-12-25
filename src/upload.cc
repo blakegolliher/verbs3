@@ -304,7 +304,7 @@ bool UploadSource::Next(Task& task, char* /*buffer*/) {
   task.part = next_part_;
   task.offset = task.part * part_size_;
   task.size = std::min(part_size_, file.state.size - task.offset);
-  task.transfer = Transfer::kUpload;
+  task.direction = Direction::kUpload;
   task.request.method = "PUT";
   task.request.bucket = to_.bucket;
   task.request.key = uploads_[next_file_]->key();

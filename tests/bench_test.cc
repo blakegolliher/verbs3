@@ -26,8 +26,8 @@ constexpr size_t kSize = 4096;
 constexpr double kWarmup = 3;
 constexpr double kDuration = 10;
 constexpr size_t kSlots = 4;
-constexpr Transfer kUpload = Transfer::kUpload;
-constexpr Transfer kDownload = Transfer::kDownload;
+constexpr Direction kUpload = Direction::kUpload;
+constexpr Direction kDownload = Direction::kDownload;
 
 // The clock of all benchmarks, in seconds.
 double fake_time = 0;
@@ -46,7 +46,7 @@ class Bench {
 
   BenchSource& source() { return source_; }
 
-  void Start(Transfer direction) {
+  void Start(Direction direction) {
     source_.StartPhase(direction, kWarmup, kDuration);
   }
   // Sets the time in the phase: 0 is its start, 3 the start of the measurement.
@@ -76,7 +76,7 @@ class Bench {
   }
   // Ends the request with a success. A download gets what was uploaded.
   void End(size_t slot = 0, double latency = 0.001) {
-    if (tasks_[slot].transfer == kDownload) {
+    if (tasks_[slot].direction == kDownload) {
       BenchSource::PutMark(buffers_[slot].data(), kSize,
                            source_.MarkOf(tasks_[slot].item));
     }
@@ -241,7 +241,7 @@ TEST(OnlyWhatEndsInTheWindowCounts) {
   } cases[] = {{0, 1, false},  {0, 2.999, false}, {0, 3, true},
                {2.9, 5, true}, {3, 12.999, true}, {12.9, 13, false},
                {4, 13, false}, {12.99, 60, false}};
-  for (const Transfer direction : {kUpload, kDownload}) {
+  for (const Direction direction : {kUpload, kDownload}) {
     for (const auto& test_case : cases) {
       Bench bench(4);
       bench.Start(kUpload);

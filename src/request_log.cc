@@ -42,7 +42,7 @@ void LogRequest(const Task& task, const S3Response& response,
     }
     text += "\n    " + DescribeToken(rdma->token) +
             "; server verb (inferred): RDMA " +
-            (task.transfer == Transfer::kUpload ? "READ" : "WRITE");
+            (task.direction == Direction::kUpload ? "READ" : "WRITE");
   }
   if (with_headers) {
     text +=

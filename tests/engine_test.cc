@@ -33,8 +33,8 @@ using Objects = std::map<std::string, std::string>;
 class ListSource : public Source {
  public:
   // The objects must outlive this.
-  ListSource(Transfer transfer, const Objects* objects)
-      : transfer_(transfer), objects_(*objects) {
+  ListSource(Direction direction, const Objects* objects)
+      : direction_(direction), objects_(*objects) {
     for (const auto& [key, data] : objects_) {
       keys_.push_back(key);
     }
@@ -47,12 +47,12 @@ class ListSource : public Source {
     }
     const std::string& key = keys_[index];
     const std::string& data = objects_.at(key);
-    task.request.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.request.method = direction_ == Direction::kUpload ? "PUT" : "GET";
     task.request.bucket = "bucket";
     task.request.key = key;
-    task.transfer = transfer_;
+    task.direction = direction_;
     task.size = data.size();
-    if (transfer_ == Transfer::kUpload) {
+    if (direction_ == Direction::kUpload) {
       std::copy(data.begin(), data.end(), buffer);
     }
     return true;
@@ -60,7 +60,7 @@ class ListSource : public Source {
 
   FinishAction Finish(Task& task, const S3Response& /*response*/,
                       char* buffer) override {
-    if (transfer_ == Transfer::kDownload) {
+    if (direction_ == Direction::kDownload) {
       EXPECT(std::string(buffer, task.size) == objects_.at(task.request.key));
     }
     ++finished_;
@@ -70,7 +70,7 @@ class ListSource : public Source {
   size_t finished() const { return finished_; }
 
  private:
-  const Transfer transfer_;
+  const Direction direction_;
   const Objects& objects_;
   std::vector<std::string> keys_;
   std::atomic<size_t> next_{0};
@@ -94,8 +94,8 @@ TEST(EmptyObjectsNeedNoToken) {
   const Objects objects = {{"empty", ""}, {"full", "some data here"}};
   const S3Config config = store.Config();
   Engine engine(&config, MakeSmallConfig(), &nic);
-  for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
-    ListSource source(transfer, &objects);
+  for (const Direction direction : {Direction::kUpload, Direction::kDownload}) {
+    ListSource source(direction, &objects);
     engine.Run(source);
     EXPECT_EQ(source.finished(), 2U);
   }
@@ -115,14 +115,14 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
   const S3Config config = store.Config();
   Engine engine(&config, MakeSmallConfig(), &nic);
 
-  ListSource upload(Transfer::kUpload, &objects);
+  ListSource upload(Direction::kUpload, &objects);
   EXPECT_ERROR(engine.Run(upload), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("PUT"), 1U);
   EXPECT_EQ(store.log().front().headers.count("x-amz-rdma-token"), 1U);
   EXPECT_EQ(store.objects().at("object"), "");
 
   store.Put("object", "some data");
-  ListSource download(Transfer::kDownload, &objects);
+  ListSource download(Direction::kDownload, &objects);
   EXPECT_ERROR(engine.Run(download), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("GET"), 1U);
   EXPECT_EQ(upload.finished() + download.finished(), 0U);
@@ -133,8 +133,8 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
 class LateServer {
  public:
   // The NIC must outlive this.
-  LateServer(Transfer transfer, FakeNic* nic)
-      : transfer_(transfer), nic_(*nic) {}
+  LateServer(Direction direction, FakeNic* nic)
+      : direction_(direction), nic_(*nic) {}
   LateServer(const LateServer&) = delete;
   LateServer& operator=(const LateServer&) = delete;
 
@@ -148,8 +148,9 @@ class LateServer {
       fault.apply = false;
       fault.answer = false;
     } else if (request.key == "3" && lost_) {
-      late_bytes_ = transfer_ == Transfer::kUpload ? nic_.Read(*lost_).size()
-                                                   : nic_.Write(*lost_, "late");
+      late_bytes_ = direction_ == Direction::kUpload
+                        ? nic_.Read(*lost_).size()
+                        : nic_.Write(*lost_, "late");
     }
     return fault;
   }
@@ -162,7 +163,7 @@ class LateServer {
   }
 
  private:
-  const Transfer transfer_;
+  const Direction direction_;
   FakeNic& nic_;
   // Guards everything below.
   mutable std::mutex mutex_;
@@ -178,19 +179,19 @@ TEST(LateRdmaReachesNoOtherObject) {
   EngineConfig one_slot = MakeSmallConfig();
   one_slot.buffers.concurrency = 1;
   one_slot.retry_delay = [](int /*failures*/) { return 0.001; };
-  for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
+  for (const Direction direction : {Direction::kUpload, Direction::kDownload}) {
     FakeNic nic;
-    LateServer server(transfer, &nic);
+    LateServer server(direction, &nic);
     FakeStore store(&nic);
     for (const auto& [key, data] : objects) {
-      store.Put(key, transfer == Transfer::kUpload ? "older" : data);
+      store.Put(key, direction == Direction::kUpload ? "older" : data);
     }
     store.set_faults([&server](const StoreRequest& request) {
       return server.Serve(request);
     });
     const S3Config config = store.Config();
     Engine engine(&config, one_slot, &nic);
-    ListSource source(transfer, &objects);
+    ListSource source(direction, &objects);
     EXPECT_EQ(engine.Run(source).retries.requests, 1U);
     EXPECT_EQ(source.finished(), 3U);
     EXPECT_EQ(server.late_bytes(), 0U);
@@ -204,7 +205,7 @@ TEST(DownloadOfAnEmptyObjectRefusesData) {
   const Objects expected = {{"object", ""}};
   const S3Config config = store.Config();
   Engine engine(&config, MakeSmallConfig(), nullptr);
-  ListSource source(Transfer::kDownload, &expected);
+  ListSource source(Direction::kDownload, &expected);
   EXPECT_ERROR(engine.Run(source), "more than the expected 0 bytes");
   EXPECT_EQ(source.finished(), 0U);
 }
@@ -220,7 +221,7 @@ TEST(RdmaNeedsRegisteredBuffers) {
   EXPECT(store.log().empty());
 
   engine.SetTransport(Transport::kTcp);
-  ListSource source(Transfer::kUpload, &objects);
+  ListSource source(Direction::kUpload, &objects);
   engine.Run(source);
   EXPECT_EQ(source.finished(), 1U);
   EXPECT(store.objects() == objects);
@@ -232,13 +233,13 @@ TEST(TransportCanChangeBetweenRuns) {
   const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
   Engine engine(&config, MakeSmallConfig(), &nic);  // Starts with RDMA.
-  ListSource first(Transfer::kUpload, &objects);
+  ListSource first(Direction::kUpload, &objects);
   engine.Run(first);
   engine.SetTransport(Transport::kTcp);
-  ListSource second(Transfer::kUpload, &objects);
+  ListSource second(Direction::kUpload, &objects);
   engine.Run(second);
   engine.SetTransport(Transport::kRdma);
-  ListSource third(Transfer::kDownload, &objects);
+  ListSource third(Direction::kDownload, &objects);
   engine.Run(third);
 
   const std::vector<StoreRequest> log = store.log();
@@ -272,8 +273,8 @@ TEST(BenchmarksCanMeasureTheTransportsInAnyOrder) {
         first == Transport::kRdma ? Transport::kTcp : Transport::kRdma;
     size_t logged = 0;
     for (const Transport transport : {first, second}) {
-      for (const Transfer direction :
-           {Transfer::kUpload, Transfer::kDownload}) {
+      for (const Direction direction :
+           {Direction::kUpload, Direction::kDownload}) {
         engine.SetTransport(transport);
         source.StartPhase(direction, /*warmup_seconds=*/0,
                           /*measured_seconds=*/0.2);
@@ -286,7 +287,7 @@ TEST(BenchmarksCanMeasureTheTransportsInAnyOrder) {
         EXPECT(log.size() >= logged + counts.requests);
         for (; logged < log.size(); ++logged) {
           EXPECT_EQ(log[logged].method,
-                    direction == Transfer::kUpload ? "PUT" : "GET");
+                    direction == Direction::kUpload ? "PUT" : "GET");
           EXPECT_EQ(log[logged].headers.count("x-amz-rdma-token"),
                     transport == Transport::kRdma ? 1U : 0U);
         }
@@ -298,20 +299,20 @@ TEST(BenchmarksCanMeasureTheTransportsInAnyOrder) {
 // Hands out one task that no slot can do.
 class ImpossibleSource : public Source {
  public:
-  ImpossibleSource(Transfer transfer, size_t size)
-      : transfer_(transfer), size_(size) {}
+  ImpossibleSource(Direction direction, size_t size)
+      : direction_(direction), size_(size) {}
 
   bool Next(Task& task, char* /*buffer*/) override {
     task.request.method = "GET";
     task.request.bucket = "bucket";
     task.request.key = "object";
-    task.transfer = transfer_;
+    task.direction = direction_;
     task.size = size_;
     return true;
   }
 
  private:
-  const Transfer transfer_;
+  const Direction direction_;
   const size_t size_;
 };
 
@@ -321,14 +322,14 @@ TEST(TasksHaveToFitIntoTheBuffer) {
   Engine engine(&config, MakeSmallConfig(), nullptr);
   const size_t size = engine.buffers().BufferSize();
   store.Put("object", std::string(size, 'x'));
-  ImpossibleSource too_long(Transfer::kDownload, size + 1);
+  ImpossibleSource too_long(Direction::kDownload, size + 1);
   EXPECT_ERROR(engine.Run(too_long), "doesn't fit");
-  ImpossibleSource without_transfer(Transfer::kNone, 1);
+  ImpossibleSource without_transfer(Direction::kNone, 1);
   EXPECT_ERROR(engine.Run(without_transfer), "doesn't fit");
   EXPECT(store.log().empty());
 
   const Objects objects = store.objects();
-  ListSource largest(Transfer::kDownload, &objects);
+  ListSource largest(Direction::kDownload, &objects);
   engine.Run(largest);
   EXPECT_EQ(largest.finished(), 1U);
 }

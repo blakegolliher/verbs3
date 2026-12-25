@@ -34,8 +34,8 @@ constexpr int kRequestsPerFault = 5;
 constexpr int kAttempts = 20;
 
 // Returns the HTTP method that moves data in this direction.
-const char* MethodOf(Transfer direction) {
-  return direction == Transfer::kUpload ? "PUT" : "GET";
+const char* MethodOf(Direction direction) {
+  return direction == Direction::kUpload ? "PUT" : "GET";
 }
 
 // Knows for every buffer whether the token of its latest request was a bad one.
@@ -82,7 +82,7 @@ class Sabotage {
 
   // Prints the result of a phase. Returns true if there were faults on every
   // NIC and none was taken for a success.
-  bool Passed(Transfer direction, size_t nic_count) const {
+  bool Passed(Direction direction, size_t nic_count) const {
     const std::lock_guard lock(mutex_);
     size_t nics_with_faults = 0;
     for (const auto& [nic, requests] : requests_) {
@@ -222,7 +222,7 @@ class ObjectSource : public Source {
   }
 
   // Has to be called before each run.
-  void Start(Transfer direction) {
+  void Start(Direction direction) {
     direction_ = direction;
     next_object_ = 0;
     accepted_ = 0;
@@ -236,11 +236,11 @@ class ObjectSource : public Source {
     task.request.method = MethodOf(direction_);
     task.request.bucket = owned_.bucket();
     task.request.key = owned_.Claim(std::to_string(index));
-    task.transfer = direction_;
+    task.direction = direction_;
     task.size = settings_.object_size;
     task.item = index;
     task.max_attempts = kAttempts;
-    if (direction_ == Transfer::kUpload) {
+    if (direction_ == Direction::kUpload) {
       std::memcpy(buffer, Contents(index), task.size);
     }
     return true;
@@ -250,7 +250,7 @@ class ObjectSource : public Source {
                       char* buffer) override {
     ++accepted_;
     sabotage_.Accepted(buffer);
-    if (direction_ == Transfer::kDownload &&
+    if (direction_ == Direction::kDownload &&
         std::memcmp(buffer, Contents(task.item), task.size) != 0) {
       ++wrong_;
     }
@@ -273,7 +273,7 @@ class ObjectSource : public Source {
   Sabotage& sabotage_;
   const FaultsSettings settings_;
   std::vector<char> data_;
-  Transfer direction_ = Transfer::kUpload;
+  Direction direction_ = Direction::kUpload;
   std::atomic<size_t> next_object_{0};
   std::atomic<size_t> accepted_{0};
   std::atomic<size_t> wrong_{0};
@@ -294,7 +294,8 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
   ObjectSource source(&owned, &sabotage, settings);
   return RunAndDelete(owned, [&] {
     bool has_passed = true;
-    for (const Transfer direction : {Transfer::kUpload, Transfer::kDownload}) {
+    for (const Direction direction :
+         {Direction::kUpload, Direction::kDownload}) {
       sabotage.Reset();
       source.Start(direction);
       engine.Run(source);

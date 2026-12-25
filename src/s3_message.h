@@ -22,7 +22,7 @@ inline constexpr char kObjectChanged[] =
     "the object changed while it was being downloaded";
 
 // Which way a payload goes.
-enum class Transfer { kNone, kUpload, kDownload };
+enum class Direction { kNone, kUpload, kDownload };
 
 // For a request that only has headers, and whose answer isn't known in advance.
 struct NoPayload {};
@@ -138,7 +138,7 @@ struct S3Response {
 std::string PayloadProblem(const S3Request& request,
                            const S3Response& response);
 // Does the same for a payload of `size` bytes that had to move by RDMA.
-std::string RdmaProblem(const S3Response& response, Transfer transfer,
+std::string RdmaProblem(const S3Response& response, Direction direction,
                         uint64_t size);
 
 }  // namespace verbs3

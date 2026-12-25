@@ -42,7 +42,7 @@ class Uploads : public Source {
     task.request.method = "PUT";
     task.request.bucket = "bucket";
     task.request.key = "data" + std::to_string(index);
-    task.transfer = Transfer::kUpload;
+    task.direction = Direction::kUpload;
     task.size = 100;
     return index < tasks_;
   }

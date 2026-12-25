@@ -55,9 +55,9 @@ enum class Step { kNone, kFilling, kRequest, kDraining };
 // of the steps can take until somebody cancels it.
 class StrictSource : public Source {
  public:
-  StrictSource(Transfer transfer, size_t tasks, size_t slots,
+  StrictSource(Direction direction, size_t tasks, size_t slots,
                Step endless_step = Step::kNone)
-      : transfer_(transfer),
+      : direction_(direction),
         endless_step_(endless_step),
         completed_(tasks),
         slots_(slots) {}
@@ -73,10 +73,10 @@ class StrictSource : public Source {
       return false;
     }
     EXPECT(buffer != nullptr);
-    task.request.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.request.method = direction_ == Direction::kUpload ? "PUT" : "GET";
     task.request.bucket = "bucket";
     task.request.key = std::to_string(index);
-    task.transfer = transfer_;
+    task.direction = direction_;
     task.size = kSize;
     task.item = index;
     ChangeStep(task.slot, Step::kNone,
@@ -136,7 +136,7 @@ class StrictSource : public Source {
 
   // Every third upload has no Fill().
   bool NeedsFill(size_t index) const {
-    return transfer_ == Transfer::kUpload &&
+    return direction_ == Direction::kUpload &&
            (endless_step_ == Step::kFilling || index % 3 != 0);
   }
   // Notes the next step of the slot. The one before it must have been `from`.
@@ -152,7 +152,7 @@ class StrictSource : public Source {
     WaitUntil([&control] { return control.Cancelled(); });
   }
 
-  const Transfer transfer_;
+  const Direction direction_;
   const Step endless_step_;
   // How often each task was completed.
   std::vector<std::atomic<int>> completed_;
@@ -197,8 +197,8 @@ class InterruptWhen {
 };
 
 // Runs so many tasks, and checks that each is done once.
-void ExpectCompleteRun(Engine& engine, Transfer transfer, size_t tasks) {
-  StrictSource source(transfer, tasks, engine.slots());
+void ExpectCompleteRun(Engine& engine, Direction direction, size_t tasks) {
+  StrictSource source(direction, tasks, engine.slots());
   const RunStats stats = engine.Run(source);
   EXPECT(source.EachCompletedOnce());
   EXPECT_EQ(stats.bytes, tasks * kSize);
@@ -236,13 +236,14 @@ TEST(NoStepIsLostOrRepeated) {
   engine.OpenConnections("bucket");
   for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
     engine.SetTransport(transport);
-    for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
+    for (const Direction direction :
+         {Direction::kUpload, Direction::kDownload}) {
       auto attempts = std::make_shared<std::vector<std::atomic<int>>>(kTasks);
       store.set_faults([attempts](const StoreRequest& request) {
         const int task = std::stoi(request.key);
         return FaultFor(task, ++(*attempts)[static_cast<size_t>(task)]);
       });
-      ExpectCompleteRun(engine, transfer, kTasks);
+      ExpectCompleteRun(engine, direction, kTasks);
     }
   }
   EXPECT_EQ(nic.live_registrations(), engine.slots());
@@ -251,7 +252,7 @@ TEST(NoStepIsLostOrRepeated) {
 // A state in which Ctrl-C comes.
 struct Cancellation {
   const char* state = "";
-  Transfer transfer = Transfer::kNone;
+  Direction direction = Direction::kNone;
   Step endless_step = Step::kNone;
   // Of every request.
   Fault fault;
@@ -278,12 +279,12 @@ std::vector<Cancellation> Cancellations() {
     return store.log().size() >= 24;
   };
   return {
-      {"before anything", Transfer::kUpload, Step::kNone, Fault{}, nullptr},
-      {"filling", Transfer::kUpload, Step::kFilling, Fault{}, stuck},
-      {"sending", Transfer::kUpload, Step::kNone, slow, requested},
-      {"receiving", Transfer::kDownload, Step::kNone, slow, requested},
-      {"draining", Transfer::kDownload, Step::kDraining, Fault{}, stuck},
-      {"backoff", Transfer::kDownload, Step::kNone, broken, requested},
+      {"before anything", Direction::kUpload, Step::kNone, Fault{}, nullptr},
+      {"filling", Direction::kUpload, Step::kFilling, Fault{}, stuck},
+      {"sending", Direction::kUpload, Step::kNone, slow, requested},
+      {"receiving", Direction::kDownload, Step::kNone, slow, requested},
+      {"draining", Direction::kDownload, Step::kDraining, Fault{}, stuck},
+      {"backoff", Direction::kDownload, Step::kNone, broken, requested},
   };
 }
 
@@ -294,7 +295,7 @@ void ExpectInterruption(const Cancellation& cancellation, Engine& engine,
   store.set_faults([&cancellation](const StoreRequest& /*request*/) {
     return cancellation.fault;
   });
-  StrictSource source(cancellation.transfer, /*tasks=*/1000, engine.slots(),
+  StrictSource source(cancellation.direction, /*tasks=*/1000, engine.slots(),
                       cancellation.endless_step);
   const InterruptWhen interrupt([&] {
     return !cancellation.is_reached || cancellation.is_reached(source, store);
@@ -333,8 +334,8 @@ void ExpectCancellation(const Cancellation& cancellation, Transport transport) {
 
   // The engine is as good as new.
   store.set_faults(nullptr);
-  ExpectCompleteRun(engine, Transfer::kUpload, 100);
-  ExpectCompleteRun(engine, Transfer::kDownload, 100);
+  ExpectCompleteRun(engine, Direction::kUpload, 100);
+  ExpectCompleteRun(engine, Direction::kDownload, 100);
   EXPECT_EQ(nic.live_registrations(), uses_rdma ? engine.slots() : 0U);
 }
 
@@ -360,7 +361,7 @@ class DoubtfulUploads : public Source {
     task.request.method = "PUT";
     task.request.bucket = "bucket";
     task.request.key = std::to_string(task.item);
-    task.transfer = Transfer::kUpload;
+    task.direction = Direction::kUpload;
     task.size = kSize;
     return task.item < tasks_;
   }
@@ -626,7 +627,7 @@ TEST(CleaningUpNeedsNoBuffersAndIgnoresCtrlC) {
   const S3Config config = store.Config();
   Engine engine(&config, MakeConfig(RetryDelay), &nic);
   {
-    StrictSource source(Transfer::kUpload, 1000, engine.slots());
+    StrictSource source(Direction::kUpload, 1000, engine.slots());
     EXPECT_ERROR(engine.Run(source), "HTTP 403");
   }
   EXPECT(nic.live_registrations() < engine.slots());

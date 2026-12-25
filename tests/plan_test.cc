@@ -363,19 +363,19 @@ TEST(ThePlannedBuffersCanBeLocked) {
 // Uploads and downloads whose first attempts all fail.
 class FailingJob : public Source {
  public:
-  explicit FailingJob(Transfer transfer) : transfer_(transfer) {}
+  explicit FailingJob(Direction direction) : direction_(direction) {}
 
   bool Next(Task& task, char* buffer) override {
     const size_t index = next_++;
     if (index >= kObjects) {
       return false;
     }
-    task.request.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.request.method = direction_ == Direction::kUpload ? "PUT" : "GET";
     task.request.bucket = "bucket";
     task.request.key = std::to_string(index);
-    task.transfer = transfer_;
+    task.direction = direction_;
     task.size = 4096;
-    if (transfer_ == Transfer::kUpload) {
+    if (direction_ == Direction::kUpload) {
       std::memset(buffer, 'x', task.size);
     }
     return true;
@@ -390,7 +390,7 @@ class FailingJob : public Source {
  private:
   static constexpr size_t kObjects = 60;
 
-  const Transfer transfer_;
+  const Direction direction_;
   std::atomic<size_t> next_{0};
   std::atomic<size_t> finished_{0};
 };
@@ -420,8 +420,8 @@ void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
   const S3Config s3 = store.Config();
   Engine engine(&s3, config, &nic);
   EXPECT_EQ(engine.slots(), config.buffers.slots());
-  for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
-    FailingJob source(transfer);
+  for (const Direction direction : {Direction::kUpload, Direction::kDownload}) {
+    FailingJob source(direction);
     EXPECT(engine.Run(source).retries.requests > 0);
   }
 }

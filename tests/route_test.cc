@@ -398,7 +398,7 @@ class Downloads : public Source {
     task.request.method = "GET";
     task.request.bucket = "bucket";
     task.request.key = "key";
-    task.transfer = Transfer::kDownload;
+    task.direction = Direction::kDownload;
     task.size = 100;
     return true;
   }

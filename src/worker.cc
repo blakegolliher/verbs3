@@ -42,7 +42,8 @@ void CheckMulti(CURLMcode code, const std::string& action) {
 // Throws Error if the payload doesn't fit. A source that asks for the
 // impossible would overwrite other memory.
 void CheckSize(const Task& task, const SlotBuffer& buffer) {
-  const size_t space = task.transfer == Transfer::kNone ? 0 : buffer.capacity();
+  const size_t space =
+      task.direction == Direction::kNone ? 0 : buffer.capacity();
   if (task.size > space) {
     throw Error(
         StrFormat("%s of %zu bytes doesn't fit into the buffer of %zu bytes",
@@ -367,10 +368,10 @@ Worker::Outcome Worker::TakeAnswer(const FinishedRequest& finished) {
 
   outcome.problem = PayloadProblem(task.request, response);
   if (outcome.problem.empty() && UsesRdma(task.request) &&
-      task.transfer == Transfer::kDownload) {
+      task.direction == Direction::kDownload) {
     outcome.problem = slot.buffer.MissingDataProblem(task.size);
   }
-  if (config_.s3->verbosity > 0 && task.transfer != Transfer::kNone) {
+  if (config_.s3->verbosity > 0 && task.direction != Direction::kNone) {
     LogRequest(task, response, /*with_headers=*/config_.s3->verbosity > 1);
   }
   if (outcome.problem.empty()) {
@@ -419,8 +420,8 @@ void Worker::HandleFailure(Slot& slot, const Outcome& outcome) {
 void Worker::Retry(Slot& slot, const std::string& problem) {
   const Task& task = slot.task;
   try {
-    slot.buffer.ReplaceIfExposed(task.transfer == Transfer::kUpload ? task.size
-                                                                    : 0);
+    slot.buffer.ReplaceIfExposed(
+        task.direction == Direction::kUpload ? task.size : 0);
   } catch (const Error& e) {
     throw Error(problem + ". It can't be repeated: " + e.what());
   }

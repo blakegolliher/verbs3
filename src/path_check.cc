@@ -44,8 +44,8 @@ bool IsBusy(const S3Response& response) {
 // How long deleting the test object may take.
 constexpr double kDeleteSeconds = 30;
 
-const char* MethodOf(Transfer direction) {
-  return direction == Transfer::kUpload ? "PUT" : "GET";
+const char* MethodOf(Direction direction) {
+  return direction == Direction::kUpload ? "PUT" : "GET";
 }
 
 // Returns what is wrong with a download of kSize bytes, or an empty string.
@@ -97,9 +97,9 @@ class PathCheck {
   // Moves the test object from or to a new buffer, and adds the step. Returns
   // the buffer if the server says that it did so, otherwise null. Throws Error
   // or Interrupted.
-  std::unique_ptr<TransferBuffer> MoveByRdma(Transfer direction);
+  std::unique_ptr<TransferBuffer> MoveByRdma(Direction direction);
   // Returns a buffer with what it needs before the request.
-  std::unique_ptr<TransferBuffer> MakeBuffer(Transfer direction) const;
+  std::unique_ptr<TransferBuffer> MakeBuffer(Direction direction) const;
   // Returns a request for the test object.
   S3Request MakeRequest(const std::string& method,
                         const Payload& payload) const;
@@ -113,15 +113,15 @@ class PathCheck {
   void WaitBeforeRetry(const S3Request& request, const S3Response& response,
                        int attempt);
   // Does the same as Send(), and notes what an upload means for the object.
-  S3Response SendAndNote(const S3Request& request, Transfer direction);
+  S3Response SendAndNote(const S3Request& request, Direction direction);
   // Checks that the NIC moved about kSize bytes in this direction.
-  void CheckCounters(Transfer direction,
+  void CheckCounters(Direction direction,
                      const std::vector<PortCounters>& before);
 
   // ---- What the user gets to see ----
 
   // These two print more with -v, and nothing without it.
-  void LogToken(const std::string& token, Transfer direction) const;
+  void LogToken(const std::string& token, Direction direction) const;
   void LogResponse(const S3Request& request, const S3Response& response) const;
   // Prints one line about a step.
   static void PrintStep(const char* verdict, const std::string& step,
@@ -179,9 +179,9 @@ CheckResult PathCheck::Run() {
 
 bool PathCheck::UploadByRdma() {
   const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
-  const bool has_moved = MoveByRdma(Transfer::kUpload) != nullptr;
+  const bool has_moved = MoveByRdma(Direction::kUpload) != nullptr;
   if (has_moved) {
-    CheckCounters(Transfer::kUpload, before);
+    CheckCounters(Direction::kUpload, before);
   }
   if (!is_stored_) {
     return false;
@@ -200,11 +200,11 @@ void PathCheck::CheckStoredSize() {
 
 void PathCheck::DownloadByRdma() {
   const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
-  std::unique_ptr<TransferBuffer> buffer = MoveByRdma(Transfer::kDownload);
+  std::unique_ptr<TransferBuffer> buffer = MoveByRdma(Direction::kDownload);
   if (!buffer) {
     return;
   }
-  CheckCounters(Transfer::kDownload, before);
+  CheckCounters(Direction::kDownload, before);
   if (!CheckData("RDMA download matches", buffer->data())) {
     // The data may still be on its way.
     TransferBuffer::Retire(std::move(buffer));
@@ -260,9 +260,9 @@ bool PathCheck::DeleteTestObject() noexcept {
   return problem.empty();
 }
 
-void PathCheck::CheckCounters(Transfer direction,
+void PathCheck::CheckCounters(Direction direction,
                               const std::vector<PortCounters>& before) {
-  const bool is_upload = direction == Transfer::kUpload;
+  const bool is_upload = direction == Direction::kUpload;
   const std::vector<PortChanges> changes =
       ChangesBetween(before, ReadCounters(nics_, target_.sysfs));
   const PortChanges& port = changes.front();  // There is only one NIC.
@@ -309,7 +309,7 @@ S3Request PathCheck::MakeRequest(const std::string& method,
   return request;
 }
 
-std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(Transfer direction) {
+std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(Direction direction) {
   for (int attempt = 1;; ++attempt) {
     std::unique_ptr<TransferBuffer> buffer = MakeBuffer(direction);
     const std::string token = buffer->Token(kSize, connection_.path().nic);
@@ -345,9 +345,9 @@ std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(Transfer direction) {
 }
 
 std::unique_ptr<TransferBuffer> PathCheck::MakeBuffer(
-    Transfer direction) const {
+    Direction direction) const {
   auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
-  if (direction == Transfer::kUpload) {
+  if (direction == Direction::kUpload) {
     std::memcpy(buffer->data(), data_.data(), kSize);
   } else {
     std::memset(buffer->data(), kPattern, kSize);
@@ -356,8 +356,8 @@ std::unique_ptr<TransferBuffer> PathCheck::MakeBuffer(
 }
 
 S3Response PathCheck::SendAndNote(const S3Request& request,
-                                  Transfer direction) {
-  if (direction == Transfer::kDownload) {
+                                  Direction direction) {
+  if (direction == Direction::kDownload) {
     return Send(request);
   }
   // Both stay true if there is never an answer.
@@ -400,7 +400,7 @@ void PathCheck::WaitBeforeRetry(const S3Request& request,
 
 // ---- What the user gets to see ----------------------------------------------
 
-void PathCheck::LogToken(const std::string& token, Transfer direction) const {
+void PathCheck::LogToken(const std::string& token, Direction direction) const {
   if (target_.s3->verbosity == 0) {
     return;
   }
@@ -408,8 +408,8 @@ void PathCheck::LogToken(const std::string& token, Transfer direction) const {
   std::printf(
       "        the server is expected to issue RDMA %s (inferred from the "
       "protocol)\n",
-      direction == Transfer::kUpload ? "READ, pulling from our buffer"
-                                     : "WRITE, pushing into our buffer");
+      direction == Direction::kUpload ? "READ, pulling from our buffer"
+                                      : "WRITE, pushing into our buffer");
 }
 
 void PathCheck::LogResponse(const S3Request& request,

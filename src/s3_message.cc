@@ -76,9 +76,9 @@ std::string S3Response::ErrorText() const {
   return text;
 }
 
-std::string RdmaProblem(const S3Response& response, Transfer transfer,
+std::string RdmaProblem(const S3Response& response, Direction direction,
                         uint64_t size) {
-  const bool is_upload = transfer == Transfer::kUpload;
+  const bool is_upload = direction == Direction::kUpload;
   const bool is_2xx = IsSuccessStatus(response.status);
   const std::string reply = response.Header(kRdmaReplyHeader);
   const RdmaReply meaning = ClassifyReply(reply);
@@ -119,7 +119,7 @@ std::string PayloadProblem(const S3Request& request,
   if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
     return RdmaProblem(
         response,
-        request.method == "PUT" ? Transfer::kUpload : Transfer::kDownload,
+        request.method == "PUT" ? Direction::kUpload : Direction::kDownload,
         rdma->size);
   }
   if (!response.HttpSucceeded()) {

@@ -69,7 +69,7 @@ class RevokedTest {
   // Sends a request on a connection of its own, because a server may close one
   // after a transfer that failed. The next request on it would fail, too,
   // whatever the NIC does. Throws Error if the request can't be started.
-  S3Response Send(Transfer direction, const std::string& key,
+  S3Response Send(Direction direction, const std::string& key,
                   const std::string& token) const;
 
   // Prints the result of a step, and counts it if it failed.
@@ -170,10 +170,10 @@ uint32_t RevokedTest::KeyOfNewRegistration(char* buffer) {
   return ParseToken(TokenFor(*registration)).value().rkey;
 }
 
-S3Response RevokedTest::Send(Transfer direction, const std::string& key,
+S3Response RevokedTest::Send(Direction direction, const std::string& key,
                              const std::string& token) const {
   S3Request request;
-  request.method = direction == Transfer::kUpload ? "PUT" : "GET";
+  request.method = direction == Direction::kUpload ? "PUT" : "GET";
   request.bucket = owned_.bucket();
   request.key = key;
   request.payload = RdmaTransfer{token, kSize};
@@ -190,8 +190,8 @@ void RevokedTest::Check(bool passed, const char* step,
 
 void RevokedTest::Upload(const std::string& token) {
   object_ = owned_.Claim("object");
-  const S3Response response = Send(Transfer::kUpload, object_, token);
-  const std::string problem = RdmaProblem(response, Transfer::kUpload, kSize);
+  const S3Response response = Send(Direction::kUpload, object_, token);
+  const std::string problem = RdmaProblem(response, Direction::kUpload, kSize);
   Check(problem.empty(), "upload", problem);
 }
 
@@ -208,7 +208,7 @@ void RevokedTest::UseStaleToken(const std::string& stale,
                                 const char* old_buffer,
                                 const char* new_buffer) {
   double start = Now();
-  const S3Response download = Send(Transfer::kDownload, object_, stale);
+  const S3Response download = Send(Direction::kDownload, object_, stale);
   Check(TriedRdma(download), "the server tried to download with it:",
         Describe(download, Now() - start));
   const std::string old_changes = Changes(old_buffer);
@@ -218,9 +218,9 @@ void RevokedTest::UseStaleToken(const std::string& stale,
 
   start = Now();
   const S3Response upload =
-      Send(Transfer::kUpload, owned_.Claim("failed-upload"), stale);
+      Send(Direction::kUpload, owned_.Claim("failed-upload"), stale);
   const bool has_failed =
-      !RdmaProblem(upload, Transfer::kUpload, kSize).empty();
+      !RdmaProblem(upload, Direction::kUpload, kSize).empty();
   Check(TriedRdma(upload) && has_failed,
         "the server tried to upload with it, and failed:",
         Describe(upload, Now() - start));
@@ -229,9 +229,9 @@ void RevokedTest::UseStaleToken(const std::string& stale,
 void RevokedTest::CheckNextDownload(const std::string& token,
                                     const char* buffer, const char* expected) {
   const double start = Now();
-  const S3Response response = Send(Transfer::kDownload, object_, token);
+  const S3Response response = Send(Direction::kDownload, object_, token);
   const double seconds = Now() - start;
-  std::string problem = RdmaProblem(response, Transfer::kDownload, kSize);
+  std::string problem = RdmaProblem(response, Direction::kDownload, kSize);
   if (problem.empty() && std::memcmp(expected, buffer, kSize) != 0) {
     problem = "WRONG DATA";
   }

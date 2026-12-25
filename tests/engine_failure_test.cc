@@ -52,28 +52,28 @@ std::string DataOf(size_t object) {
 class JobSource : public Source {
  public:
   // Fails at the object with this number, if there is one.
-  JobSource(Transfer transfer, size_t failing_object)
-      : failing_object_(failing_object), transfer_(transfer) {}
+  JobSource(Direction direction, size_t failing_object)
+      : failing_object_(failing_object), direction_(direction) {}
   JobSource(const JobSource&) = delete;
   JobSource& operator=(const JobSource&) = delete;
   // An engine that still uses this afterwards then gets tasks that it refuses.
-  ~JobSource() override { transfer_ = Transfer::kNone; }
+  ~JobSource() override { direction_ = Direction::kNone; }
 
   bool Next(Task& task, char* /*buffer*/) override {
     const size_t object = next_++;
     if (object >= kObjects) {
       return false;
     }
-    task.request.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.request.method = direction_ == Direction::kUpload ? "PUT" : "GET";
     task.request.bucket = "bucket";
     task.request.key = std::to_string(object);
-    task.transfer = transfer_;
+    task.direction = direction_;
     task.item = object;
     task.size = DataOf(object).size();
     return true;
   }
   bool NeedsFill(const Task& /*task*/) const override {
-    return transfer_ == Transfer::kUpload;
+    return direction_ == Direction::kUpload;
   }
   void Fill(Task& task, char* buffer, S3Connection& /*control*/) override {
     if (task.item == failing_object_) {
@@ -83,7 +83,7 @@ class JobSource : public Source {
   }
   FinishAction Finish(Task& /*task*/, const S3Response& /*response*/,
                       char* /*buffer*/) override {
-    if (transfer_ == Transfer::kDownload) {
+    if (direction_ == Direction::kDownload) {
       return FinishAction::kDrain;
     }
     ++done_;
@@ -102,7 +102,7 @@ class JobSource : public Source {
 
  private:
   const size_t failing_object_;
-  std::atomic<Transfer> transfer_;
+  std::atomic<Direction> direction_;
   std::atomic<size_t> next_{0};
   std::atomic<size_t> done_{0};
   std::atomic<size_t> wrong_{0};
@@ -135,8 +135,8 @@ class Fixture {
   void DestroyEngine() { engine_.reset(); }
 
   // Runs one complete job. Its source is gone before anything else happens.
-  void Run(Transfer transfer, size_t failing_object = SIZE_MAX) {
-    const auto source = std::make_unique<JobSource>(transfer, failing_object);
+  void Run(Direction direction, size_t failing_object = SIZE_MAX) {
+    const auto source = std::make_unique<JobSource>(direction, failing_object);
     engine_->Run(*source);
     if (!source->AllRight()) {
       throw Error("the engine reported a success that is none");
@@ -146,8 +146,8 @@ class Fixture {
   // Makes an engine, and runs one job in each direction.
   void RunAll() {
     MakeEngine();
-    Run(Transfer::kUpload);
-    Run(Transfer::kDownload);
+    Run(Direction::kUpload);
+    Run(Direction::kDownload);
   }
 
  private:
@@ -274,13 +274,13 @@ TEST(FillAndDrainCanFail) {
   for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
     Fixture fixture(transport);
     fixture.RunAll();
-    EXPECT_ERROR(fixture.Run(Transfer::kUpload, /*failing_object=*/5),
+    EXPECT_ERROR(fixture.Run(Direction::kUpload, /*failing_object=*/5),
                  "injected fill failure");
-    EXPECT_ERROR(fixture.Run(Transfer::kDownload, /*failing_object=*/5),
+    EXPECT_ERROR(fixture.Run(Direction::kDownload, /*failing_object=*/5),
                  "unknown");
     // The engine is as good as new.
-    fixture.Run(Transfer::kUpload);
-    fixture.Run(Transfer::kDownload);
+    fixture.Run(Direction::kUpload);
+    fixture.Run(Direction::kDownload);
     fixture.DestroyEngine();
     ExpectNothingLeft(fixture, "failed disk operations");
   }
@@ -331,8 +331,8 @@ TEST(RetiredAddressesStayReserved) {
   Fixture fixture(Transport::kRdma);
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
-  fixture.Run(Transfer::kUpload);
-  fixture.Run(Transfer::kDownload);
+  fixture.Run(Direction::kUpload);
+  fixture.Run(Direction::kDownload);
   fixture.DestroyEngine();
   EXPECT(LiveResources().reserved_bytes > before);
   ExpectNothingLeft(fixture, "retries");
@@ -344,11 +344,11 @@ TEST(FailedRevocationEndsTheRun) {
   fixture.MakeEngine();
   fixture.nic().set_revocations_until_failure(0);
   const std::string error =
-      testing::ErrorOf([&fixture] { fixture.Run(Transfer::kUpload); });
+      testing::ErrorOf([&fixture] { fixture.Run(Direction::kUpload); });
   EXPECT_CONTAINS(error, "injected revocation failure");
   EXPECT_CONTAINS(error, "HTTP 503");  // Why it was needed.
   fixture.store().set_faults(nullptr);
-  fixture.Run(Transfer::kUpload);  // With other buffers.
+  fixture.Run(Direction::kUpload);  // With other buffers.
   fixture.DestroyEngine();
   // That registration is still alive, so its memory must be too.
   EXPECT_EQ(fixture.nic().live_registrations(), 1U);
@@ -361,7 +361,7 @@ TEST(FailedReservationEndsTheRun) {
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
   FailNth(Call::kReserve, 1);
-  EXPECT_ERROR(fixture.Run(Transfer::kUpload), "reserve");
+  EXPECT_ERROR(fixture.Run(Direction::kUpload), "reserve");
   StopFailing();
   fixture.DestroyEngine();
   EXPECT_EQ(fixture.nic().live_registrations(), 0U);

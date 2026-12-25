@@ -85,11 +85,11 @@ class CpuSampler {
 // Interrupted.
 PhaseResult RunPhase(const Session& session, Engine& engine,
                      BenchSource& source, Transport transport,
-                     Transfer direction) {
+                     Direction direction) {
   const Options& options = session.options();
   PhaseResult result;
   result.name = std::string(NameOf(transport)) +
-                (direction == Transfer::kUpload ? " PUT" : " GET");
+                (direction == Direction::kUpload ? " PUT" : " GET");
   result.seconds = options.duration;
   std::printf("%s for %.0f s...\n", result.name.c_str(), options.duration);
   std::fflush(stdout);
@@ -121,7 +121,8 @@ std::vector<PhaseResult> RunPhases(const Session& session, Engine& engine,
     if (!options.compare && transport != options.transport) {
       continue;
     }
-    for (const Transfer direction : {Transfer::kUpload, Transfer::kDownload}) {
+    for (const Direction direction :
+         {Direction::kUpload, Direction::kDownload}) {
       results.push_back(
           RunPhase(session, engine, source, transport, direction));
     }

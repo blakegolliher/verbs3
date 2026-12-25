@@ -210,7 +210,7 @@ bool DownloadSource::Next(Task& task, char* /*buffer*/) {
   task.part = static_cast<uint32_t>(part);
   task.offset = part * part_size_;
   task.size = std::min(part_size_, object_.size - task.offset);
-  task.transfer = Transfer::kDownload;
+  task.direction = Direction::kDownload;
   task.request.method = "GET";
   task.request.bucket = url_.bucket;
   task.request.key = url_.key;

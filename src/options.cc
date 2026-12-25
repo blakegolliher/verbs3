@@ -49,7 +49,7 @@ Connection:
   --profile NAME     AWS profile for credentials
   --region NAME      signing region (default us-east-1)
   --insecure         skip TLS certificate checks
-Transfer, not for check:
+Direction, not for check:
   --transport T      rdma (default) or tcp. verbs3 never switches to TCP by itself.
   --threads N        worker threads, at most (default %d, or fewer if memory is short)
   --concurrency N    requests in flight per thread, at most (default 8 to 32: more for smaller

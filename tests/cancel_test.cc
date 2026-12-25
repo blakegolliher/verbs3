@@ -147,7 +147,7 @@ class SingleObject : public Source {
     task.request.method = "PUT";
     task.request.bucket = "bucket";
     task.request.key = "key";
-    task.transfer = Transfer::kUpload;
+    task.direction = Direction::kUpload;
     task.size = 10;
     return !started_.exchange(true);
   }

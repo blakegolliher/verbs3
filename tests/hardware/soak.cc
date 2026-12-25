@@ -69,7 +69,7 @@ class SoakSource : public Source {
   }
 
   bool NeedsFill(const Task& task) const override {
-    return task.transfer == Transfer::kUpload;
+    return task.direction == Direction::kUpload;
   }
 
   void Fill(Task& task, char* buffer, S3Connection& /*control*/) override {
@@ -83,7 +83,7 @@ class SoakSource : public Source {
   }
 
   void Drain(Task& task, char* buffer, S3Connection& /*control*/) override {
-    if (task.transfer == Transfer::kUpload) {
+    if (task.direction == Direction::kUpload) {
       ++uploads_;
       uploaded_bytes_ += task.size;
     } else {
@@ -124,7 +124,7 @@ class SoakSource : public Source {
     object.size = 1 + random() % limit;
     object.version = next_version_++;
     task.request.method = "PUT";
-    task.transfer = Transfer::kUpload;
+    task.direction = Direction::kUpload;
     task.size = object.size;
   }
 
@@ -132,7 +132,7 @@ class SoakSource : public Source {
   void PrepareDownload(std::mt19937_64& random, Task& task) {
     const size_t object_size = objects_[task.item].size;
     task.request.method = "GET";
-    task.transfer = Transfer::kDownload;
+    task.direction = Direction::kDownload;
     task.offset = random() % 2 == 0 ? 0 : random() % object_size;
     task.size = 1 + random() % (object_size - task.offset);
     task.request.headers = {

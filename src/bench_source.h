@@ -77,7 +77,7 @@ class BenchSource : public Source {
   // takes `measured_seconds`. Downloads read what the uploads before them
   // wrote. Throws Error if that is nothing, or if an upload of the phase before
   // didn't succeed.
-  void StartPhase(Transfer direction, double warmup_seconds,
+  void StartPhase(Direction direction, double warmup_seconds,
                   double measured_seconds);
   // Returns what was measured in the last phase.
   PhaseCounts Counts() const;
@@ -139,7 +139,7 @@ class BenchSource : public Source {
   };
 
   // Returns true if the current phase uploads.
-  bool IsUpload() const { return direction_ == Transfer::kUpload; }
+  bool IsUpload() const { return direction_ == Direction::kUpload; }
   // Returns how many requests of the phase succeeded.
   uint64_t Ended() const;
 
@@ -151,7 +151,7 @@ class BenchSource : public Source {
 
   // ---- The current phase ----
 
-  Transfer direction_ = Transfer::kUpload;
+  Direction direction_ = Direction::kUpload;
   // How many objects it uses at most.
   size_t in_use_ = 0;
   // How many requests it has started.

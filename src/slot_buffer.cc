@@ -25,17 +25,17 @@ void SlotBuffer::Allocate() {
 
 Payload SlotBuffer::PayloadFor(const Task& task, Transport transport,
                                size_t nic_index) {
-  if (task.transfer == Transfer::kNone) {
+  if (task.direction == Direction::kNone) {
     return NoPayload{};
   }
   // There is nothing to move in an empty object.
   if (transport == Transport::kRdma && task.size > 0) {
-    if (task.transfer == Transfer::kDownload) {
+    if (task.direction == Direction::kDownload) {
       stamp_seed_ = StampBuffer(data(), task.size);
     }
     return RdmaTransfer{buffer_->Token(task.size, nic_index), task.size};
   }
-  if (task.transfer == Transfer::kUpload) {
+  if (task.direction == Direction::kUpload) {
     return HttpUpload{data(), task.size};
   }
   return HttpDownload{data(), task.size};

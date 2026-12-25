@@ -19,7 +19,7 @@ namespace verbs3 {
 struct Task {
   // The engine sets its payload.
   S3Request request;
-  Transfer transfer = Transfer::kNone;
+  Direction direction = Direction::kNone;
   // Bytes of the payload. Also 0 for an empty object.
   size_t size = 0;
   // Where the payload starts in the object.

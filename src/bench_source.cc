@@ -46,7 +46,7 @@ std::string BenchSource::KeyOf(size_t object) const {
   return prefix() + StrFormat("%06zu", object);
 }
 
-void BenchSource::StartPhase(Transfer direction, double warmup_seconds,
+void BenchSource::StartPhase(Direction direction, double warmup_seconds,
                              double measured_seconds) {
   if (IsUpload()) {  // This is still the phase before.
     if (issued_ != Ended()) {
@@ -55,7 +55,7 @@ void BenchSource::StartPhase(Transfer direction, double warmup_seconds,
     }
     written_ = std::min<size_t>(issued_, capacity_);
   }
-  if (direction == Transfer::kDownload && written_ == 0) {
+  if (direction == Direction::kDownload && written_ == 0) {
     throw Error(
         "there is nothing to read, because the phase before uploaded nothing");
   }
@@ -123,7 +123,7 @@ bool BenchSource::Next(Task& task, char* buffer) {
   task.request.method = IsUpload() ? "PUT" : "GET";
   task.request.bucket = url_.bucket;
   task.request.key = KeyOf(object);
-  task.transfer = direction_;
+  task.direction = direction_;
   task.size = object_size_;
   task.item = object;
   // Before a download the buffer has a mark that is certainly wrong.

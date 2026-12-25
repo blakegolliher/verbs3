@@ -186,15 +186,15 @@ TEST(HeaderNamesHaveNoCase) {
 TEST(RdmaNeedsAConfirmation) {
   struct Case {
     const char* description;
-    Transfer direction;
+    Direction direction;
     int status;
     // Of the headers for RDMA. Empty if there is no such header.
     const char* reply;
     const char* bytes;
     bool is_accepted;
   };
-  constexpr Transfer kUpload = Transfer::kUpload;
-  constexpr Transfer kDownload = Transfer::kDownload;
+  constexpr Direction kUpload = Direction::kUpload;
+  constexpr Direction kDownload = Direction::kDownload;
   const Case cases[] = {
       {"GET confirmed", kDownload, 200, "200", "4096", true},
       {"GET without a byte count", kDownload, 200, "200", "", false},
