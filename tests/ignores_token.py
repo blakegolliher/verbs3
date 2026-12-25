@@ -13,6 +13,7 @@ ready, and a line for every PUT. SIGTERM ends it, with exit code 1 if an
 exception happened in it.
 """
 
+import os
 import pathlib
 import signal
 import sys
@@ -23,7 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent / "cli"))
 import fake_s3
 
 
-def log_upload(request):
+def log_upload(request: fake_s3.Request) -> None:
     """Prints the request if it is a PUT, and leaves the answer to the store."""
     if request.method == "PUT":
         token = "with" if "x-amz-rdma-token" in request.headers else "without"
@@ -33,13 +34,17 @@ def log_upload(request):
             flush=True)
 
 
-def stop(server):
-    """Ends the program."""
+def stop(server: fake_s3.FakeS3) -> None:
+    """Ends the program. This is for a signal handler.
+
+    An exception, such as that of sys.exit(), could come up in a place where
+    Python ignores it.
+    """
     print("\n".join(server.failures), flush=True)
-    sys.exit(1 if server.failures else 0)
+    os._exit(1 if server.failures else 0)
 
 
-def main():
+def main() -> None:
     server = fake_s3.FakeS3(sys.argv[1])
     server.hook = log_upload
     signal.signal(signal.SIGTERM, lambda *_: stop(server))

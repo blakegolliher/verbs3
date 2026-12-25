@@ -98,7 +98,7 @@ class Fixtures(RunnerTest):
     def test_every_fixture_is_used_once_and_in_order(self):
         result = self.run_module(self.MODULE_FIXTURE + self.CLASSES)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("3 tests, 0 problems", result.stdout)
+        self.assertIn("Tests: 3, problems: 0", result.stdout)
         self.assertEqual(self.log(), [
             "module", "class", "1", "2", "class-end", "class-cleanup", "3",
             "module-end", "module-cleanup"
@@ -146,7 +146,7 @@ class Outcomes(RunnerTest):
         result = self.run_test("pass")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("ok    example.Example.test", result.stdout)
-        self.assertIn("1 tests, 0 problems", result.stdout)
+        self.assertIn("Tests: 1, problems: 0", result.stdout)
 
     def test_failures(self):
         self.assert_failed(self.run_test("self.fail('no good')"), "no good")

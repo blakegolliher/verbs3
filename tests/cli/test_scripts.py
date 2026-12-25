@@ -6,23 +6,16 @@ Stand-ins replace the program, the aws command and docker. Nothing here says
 anything about a real store or a real archive.
 """
 
-import functools
 import hashlib
 import io
 import os
 import pathlib
 import shutil
 import signal
-import socket
 import subprocess
-import sys
 import tarfile
 import tempfile
-import threading
 import unittest
-import urllib.error
-import urllib.parse
-import urllib.request
 
 import fake_s3
 
@@ -66,11 +59,27 @@ case "$1 $2" in
 esac
 """
 
+# A benchmark that logs its signals, and needs a second to end.
+BENCH_WITH_SIGNALS = """#!/usr/bin/env python3
+import os, pathlib, signal, sys, time
 
-def answer_with(reply, request):
-    """Answers every request like this. With a reply, it is a hook."""
-    del request  # They all get the same answer.
-    return reply
+if "--compare" in sys.argv:
+    sys.exit()
+log = open(os.environ["CALLS"], "a")
+
+def handle(*_):
+    print("signal", file=log, flush=True)
+
+signal.signal(signal.SIGINT, handle)
+signal.signal(signal.SIGTERM, handle)
+prefix = pathlib.Path(os.environ["STORE"], sys.argv[2].removeprefix("s3://"))
+prefix.mkdir(parents=True)
+(prefix / "object").touch()
+print("started", file=log, flush=True)
+signal.pause()
+time.sleep(1)
+sys.exit(130)
+"""
 
 
 def pack(path, files):
@@ -770,93 +779,6 @@ class DeveloperScripts(ScriptTest):
         code = self.run_script("scripts/lint.sh", self.directory)
         self.assertEqual(code, 2, self.output)
         self.assertIn("run cmake first", self.output)
-
-
-class Helpers(ScriptTest):
-    """The servers that tests/store.sh starts."""
-
-    def setUp(self):
-        super().setUp()
-        # What the server under test prints.
-        self.log = self.directory / "log"
-        self.store = fake_s3.FakeS3()
-        threading.Thread(target=self.store.serve_forever,
-                         args=(0.02,),
-                         daemon=True).start()
-        self.addCleanup(self.store.server_close)
-        self.addCleanup(self.store.shutdown)
-
-    def logged(self):
-        """Returns what the server has printed so far."""
-        return self.log.read_text(encoding="utf-8")
-
-    def start(self, script, *args):
-        """Starts a server, and returns its process and the URL of an object."""
-        with self.log.open("w", encoding="utf-8") as log:
-            process = subprocess.Popen(
-                [sys.executable, ROOT / "tests" / script, *args],
-                stdout=log,
-                stderr=subprocess.STDOUT)
-        self.addCleanup(process.wait)
-        self.addCleanup(process.kill)
-        self.assertTrue(
-            fake_s3.wait_until(lambda: "listening on" in self.logged()))
-        port = self.logged().split()[2]
-        return process, f"http://127.0.0.1:{port}/bucket/key"
-
-    def assert_ends_cleanly(self, process):
-        process.send_signal(signal.SIGTERM)
-        self.assertEqual(process.wait(5), 0, self.logged())
-        self.assertNotIn("Traceback", self.logged())
-
-    def test_proxy_forwards(self):
-        self.store.put("key", b"data")
-        process, url = self.start("flaky_proxy.py", self.store.endpoint,
-                                  "127.0.0.1")
-        with urllib.request.urlopen(url, timeout=5) as reply:
-            self.assertEqual(reply.read(), b"data")
-        self.assert_ends_cleanly(process)
-
-    def test_proxy_closes_when_a_reply_ends_too_early(self):
-        for headers in ({}, {"Transfer-Encoding": "chunked"}):
-            with self.subTest(headers=headers):
-                reply = fake_s3.Reply(body=b"4\r\ndata",
-                                      headers=headers,
-                                      length=None if headers else 100)
-                self.store.hook = functools.partial(answer_with, reply)
-                process, url = self.start("flaky_proxy.py", self.store.endpoint,
-                                          "127.0.0.1")
-                errors = (urllib.error.URLError, ConnectionError)
-                with self.assertRaises(errors):
-                    urllib.request.urlopen(url, timeout=5)
-                self.assertTrue(
-                    fake_s3.wait_until(
-                        lambda: "middle of a message" in self.logged()))
-                self.assert_ends_cleanly(process)
-
-    def test_server_that_ignores_tokens(self):
-        process, url = self.start("ignores_token.py", "127.0.0.1")
-        upload = urllib.request.Request(url,
-                                        method="PUT",
-                                        headers={"x-amz-rdma-token": "token"},
-                                        data=b"")
-        with urllib.request.urlopen(upload, timeout=5) as reply:
-            self.assertEqual(reply.status, 200)
-            self.assertTrue(reply.headers["ETag"])
-        self.assertIn("PUT /bucket/key with a token, 0 bytes\n", self.logged())
-        self.assert_ends_cleanly(process)
-
-    def test_server_that_ignores_tokens_reports_its_defects(self):
-        process, url = self.start("ignores_token.py", "127.0.0.1")
-        address = ("127.0.0.1", urllib.parse.urlsplit(url).port)
-        with socket.create_connection(address, timeout=5) as client:
-            client.sendall(
-                b"PUT /bucket/key HTTP/1.1\r\nContent-Length: many\r\n\r\n")
-            self.assertEqual(client.recv(100), b"")
-        process.send_signal(signal.SIGTERM)
-        self.assertEqual(process.wait(5), 1)
-        self.assertIn("ValueError", self.logged())
-
 
 if __name__ == "__main__":
     unittest.main()

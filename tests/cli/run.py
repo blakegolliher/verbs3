@@ -30,6 +30,7 @@ MODULES = [
     "test_rdma_libraries",
     "test_runner",
     "test_scripts",
+    "test_servers",
     "test_signing",
     "test_sync",
     "test_versioning",
@@ -119,7 +120,7 @@ def main(names):
             problems += found
     for problem in problems:
         print(f"\n{problem}")
-    print(f"{len(tests)} tests, {len(problems)} problems")
+    print(f"Tests: {len(tests)}, problems: {len(problems)}")
     return 1 if problems else 0
 
 
