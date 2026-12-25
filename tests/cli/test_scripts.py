@@ -425,6 +425,44 @@ class NicScript(ScriptTest):
                 self.assertIn("deleted sync", self.calls.read_text())
 
 
+class SetupScript(ScriptTest):
+    """scripts/setup.sh, on a system with dnf where these commands are stand-ins"""
+
+    def setUp(self):
+        super().setUp()
+        self.stub("id", "echo 0")
+        self.stub("rpm", 'for name; do :; done; [[ " ${LACKS:-} " != *" $name "* ]]')
+        self.stub("dnf", 'echo "dnf $*" >> "$CALLS"; [[ "$*" != *" ${UNKNOWN:-no such package}"* ]]')
+        self.stub("python3", '[ "$1 $2" = "-c import botocore" ] && [ -z "${NO_BOTOCORE:-}" ]')
+
+    def test_everything_is_there(self):
+        self.assertEqual(self.run_script("scripts/setup.sh"), 0, self.output)
+        self.assertIn("All packages are installed.", self.output)
+
+    def test_missing_packages_are_listed(self):
+        for name, value, package in (("LACKS", "cmake", "cmake"), ("LACKS", "python3", "python3"),
+                                     ("NO_BOTOCORE", "1", "python3-botocore")):
+            with self.subTest(package=package):
+                self.env[name] = value
+                self.assertEqual(self.run_script("scripts/setup.sh"), 1, self.output)
+                self.assertRegex(self.output, f"(?m)^MISSING  {package}\\b")
+                self.assertRegex(self.output, f"dnf install -y {package}\n")
+                self.assertNotIn("All packages", self.output)
+                self.assertEqual(self.calls.read_text(), "")
+                del self.env[name]
+
+    def test_install(self):
+        self.env.update(LACKS="cmake make", NO_BOTOCORE="1")
+        self.assertEqual(self.run_script("scripts/setup.sh", "--install"), 0, self.output)
+        self.assertEqual(self.calls.read_text(), "dnf install -y cmake make\ndnf install -y python3-botocore\n")
+
+    def test_failed_install(self):
+        self.env.update(LACKS="cmake", NO_BOTOCORE="1", UNKNOWN="python3-botocore")
+        self.assertEqual(self.run_script("scripts/setup.sh", "--install"), 1, self.output)
+        self.assertIn("dnf install -y cmake\n", self.calls.read_text())  # nevertheless
+        self.assertIn("Only the tests need python3-botocore", self.output)
+
+
 class Helpers(ScriptTest):
     """The servers that tests/store.sh starts"""
 

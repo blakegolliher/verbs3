@@ -17,23 +17,23 @@ PKGS=()
 if command -v dnf > /dev/null; then
     have() { rpm -q --whatprovides "$1" > /dev/null 2>&1; }
     INSTALL_CMD="dnf install -y"
-    BASE=(gcc-c++ cmake make libcurl-devel openssl-devel rdma-core-devel)
+    BASE=(gcc-c++ cmake make python3 libcurl-devel openssl-devel rdma-core-devel)
 elif command -v apt-get > /dev/null; then
     have() { dpkg-query -W -f='${Status}' "$1" 2> /dev/null | grep -q 'ok installed'; }
     INSTALL_CMD="apt-get install -y"
-    BASE=(g++ cmake make libcurl4-openssl-dev libssl-dev libibverbs-dev ibverbs-providers)
+    BASE=(g++ cmake make python3 libcurl4-openssl-dev libssl-dev libibverbs-dev ibverbs-providers)
 else
-    echo "Neither dnf nor apt-get found. Install by hand: a C++20 compiler, cmake 3.20+, and the development"
-    echo "packages of libcurl, OpenSSL and libibverbs."
+    echo "Neither dnf nor apt-get found. Install by hand: a C++20 compiler, cmake 3.20+, python3 with"
+    echo "botocore, and the development packages of libcurl, OpenSSL and libibverbs."
     exit 1
 fi
 
 for p in "${BASE[@]}"; do
     if have "$p"; then echo "ok       $p"; else echo "MISSING  $p"; PKGS+=("$p"); fi
 done
-# Not in every repository, so it isn't installed together with the others
-if python3 -c 'import botocore' 2> /dev/null; then echo "ok       python3 with botocore"; else
-    echo "MISSING  python3 with botocore. The build needs python3, and the tests need botocore: python3-botocore"
+TEST_PKGS=()
+if python3 -c 'import botocore' 2> /dev/null; then echo "ok       botocore"; else
+    echo "MISSING  python3-botocore (only the tests need it)"; TEST_PKGS=(python3-botocore)
 fi
 
 echo
@@ -48,14 +48,20 @@ for p in /sys/class/infiniband/*/ports/*; do
 done
 [ $FOUND = 1 ] || echo "WARNING  no active RDMA port found"
 
-[ ${#PKGS[@]} -eq 0 ] && { echo; echo "All packages are installed."; exit 0; }
-SUDO=$([ "$(id -u)" = 0 ] || echo sudo)
 echo
-if [ $INSTALL = 1 ]; then
-    set -x
-    $SUDO $INSTALL_CMD "${PKGS[@]}"
-else
-    echo "To install what is missing:  $SUDO $INSTALL_CMD ${PKGS[*]}"
-    echo "or run: $0 --install"
-    exit 1
+MISSING=$((${#PKGS[@]} + ${#TEST_PKGS[@]}))
+[ $MISSING -gt 0 ] || { echo "All packages are installed."; exit 0; }
+[ "$(id -u)" = 0 ] || INSTALL_CMD="sudo $INSTALL_CMD"
+if [ $INSTALL = 0 ]; then
+    echo "To install what is missing, run: $0 --install"
+    echo "It runs:"
 fi
+install_() {
+    [ $# -gt 0 ] || return 0
+    echo "$INSTALL_CMD $*"
+    [ $INSTALL = 0 ] || $INSTALL_CMD "$@"
+}
+install_ "${PKGS[@]}" || exit 1
+# On its own, because not every repository has it
+install_ "${TEST_PKGS[@]}" || { echo "Only the tests need python3-botocore. Another way to get it: pip install botocore"; exit 1; }
+[ $INSTALL = 1 ]

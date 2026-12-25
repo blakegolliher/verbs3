@@ -280,6 +280,7 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 scripts/setup.sh                                # lists missing packages; --install installs them
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure -j8  # needs python3 with botocore, but no NIC and no bucket
+scripts/format.sh                               # formats the C++ code; --check only looks
 packaging/build.sh                              # the release archive, in a container
 ```
 

@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^# For clang-format \([0-9.]*[0-9]\)\..*/\1/p' .clang-format)
-if ! clang-format --version | grep -qF "version $VERSION"; then
+if ! grep -qF "version $VERSION" <<< "$(clang-format --version)"; then
     echo "this needs clang-format $VERSION, for example: pip install clang-format==$VERSION" >&2
     exit 1
 fi
