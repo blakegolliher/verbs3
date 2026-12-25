@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "util.h"
 
-#include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -80,23 +79,6 @@ std::string ReadLine(const std::string& path) {
   std::string line;
   std::getline(f, line);
   return Trim(line);
-}
-
-uint64_t AvailableMemory() {
-  std::ifstream f("/proc/meminfo");
-  std::string name;
-  uint64_t kb = 0;
-  while (f >> name >> kb && name != "MemAvailable:") {
-    f.ignore(100, '\n');
-  }
-  return kb * 1024;
-}
-
-uint64_t LockableMemory() {
-  rlimit rl{};
-  getrlimit(RLIMIT_MEMLOCK, &rl);
-  return geteuid() == 0 || rl.rlim_cur == RLIM_INFINITY ? UINT64_MAX
-                                                        : rl.rlim_cur;
 }
 
 void FillRandom(void* buf, size_t len) {

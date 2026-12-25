@@ -39,10 +39,6 @@ uint32_t PartCount(uint64_t file_size, uint64_t part_size) {
       std::max<uint64_t>(1, DivideUp(file_size, part_size)));
 }
 
-MemoryLimits CurrentMemoryLimits() {
-  return {AvailableMemory(), LockableMemory()};
-}
-
 static size_t BufferSizeFor(uint64_t request_size) {
   return RoundUp(std::max<uint64_t>(request_size, 1), kHugePage);
 }

@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <string>
 
+#include "memory_limits.h"
+
 namespace verbs3 {
 
 inline constexpr int kDefaultThreads = 8;
@@ -25,12 +27,6 @@ uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file);
 
 // 1 for an empty file, because that takes a request too
 uint32_t PartCount(uint64_t file_size, uint64_t part_size);
-
-struct MemoryLimits {
-  uint64_t available = 0;  // bytes that programs can still get
-  uint64_t lockable = 0;   // bytes, UINT64_MAX if there is no limit
-};
-MemoryLimits CurrentMemoryLimits();  // of this process, now
 
 struct Job {
   uint64_t request_size = 0;       // the most payload of a single request

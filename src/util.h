@@ -34,8 +34,6 @@ std::string Trim(const std::string& s);
 std::string FirstNonEmpty(std::initializer_list<std::string> choices);
 // first line of a small file, "" if unreadable
 std::string ReadLine(const std::string& path);
-uint64_t AvailableMemory();  // MemAvailable, in bytes
-uint64_t LockableMemory();   // the memlock limit, UINT64_MAX if there is none
 void FillRandom(void* buf, size_t len);
 
 inline constexpr uint64_t kMib = 1024 * 1024;
