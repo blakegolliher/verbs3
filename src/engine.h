@@ -35,47 +35,47 @@ struct Task {
     uint64_t offset = 0; // in the object
     size_t item = 0;     // which file or object this is a part of. Only the source knows what the number means.
     uint32_t part = 0;   // from 0
-    size_t slot = 0;     // where the engine runs it, and only it. Known in next() already.
+    size_t slot = 0;     // where the engine runs it, and only it. Known in Next() already.
     int attempts = 4;
 };
 
 // What has to happen after a request that succeeded
 enum class FinishAction {
     kComplete, // nothing, the task is done
-    kDrain,    // drain(), and then the task is done
+    kDrain,    // Drain(), and then the task is done
 };
 
-// Where the engine gets its work from. next() and finish() run on worker threads and must not block.
-// fill() and drain() run on I/O threads and may, but return soon after control.cancelled().
-// All can be called from several threads at once, but only by one for the same task. None is called after run().
+// Where the engine gets its work from. Next() and Finish() run on worker threads and must not block.
+// Fill() and Drain() run on I/O threads and may, but return soon after control.Cancelled().
+// All can be called from several threads at once, but only by one for the same task. None is called after Run().
 class Source {
 public:
     virtual ~Source() = default;
     // False: no task has a payload, and `buf` may be null. Such work can be done even if memory is short.
-    virtual bool usesBuffers() const { return true; }
-    virtual bool next(Task& t, char* buf) = 0; // false: nothing left to do
-    virtual bool needsFill(const Task&) { return false; }
-    virtual void fill(Task&, char* /*buf*/, S3Conn& /*control*/) {} // before the request
-    virtual FinishAction finish(Task&, const S3Response&, char* /*buf*/) { return FinishAction::kComplete; }
-    virtual void drain(Task&, char* /*buf*/, S3Conn& /*control*/) {} // after the request
+    virtual bool UsesBuffers() const { return true; }
+    virtual bool Next(Task& t, char* buf) = 0; // false: nothing left to do
+    virtual bool NeedsFill(const Task&) { return false; }
+    virtual void Fill(Task&, char* /*buf*/, S3Conn& /*control*/) {} // before the request
+    virtual FinishAction Finish(Task&, const S3Response&, char* /*buf*/) { return FinishAction::kComplete; }
+    virtual void Drain(Task&, char* /*buf*/, S3Conn& /*control*/) {} // after the request
     // The request of this task failed for good. False: that ends the run.
-    virtual bool tolerate(const Task&, const S3Response&, const std::string& /*problem*/) { return false; }
+    virtual bool Tolerate(const Task&, const S3Response&, const std::string& /*problem*/) { return false; }
     // For the progress, while the run goes on
     virtual size_t files_done() const { return 0; }
-    virtual bool isComplete() const { return false; } // everything was transferred and finished
+    virtual bool IsComplete() const { return false; } // everything was transferred and finished
 };
 
 struct EngineConfig {
     BufferPlan buffers;
     int verbose = 0;
-    double (*retryDelay)(int failures) = ::retryDelay; // seconds
+    double (*retry_delay)(int failures) = ::RetryDelay; // seconds
 };
 
 // What a run shows of its progress. The source counts the files.
 struct Progress {
     std::string verb; // "Uploading"
-    uint64_t totalBytes = 0;
-    size_t totalFiles = 0;
+    uint64_t total_bytes = 0;
+    size_t total_files = 0;
 };
 
 struct RetryStats {
@@ -83,13 +83,13 @@ struct RetryStats {
     uint64_t retries = 0;  // how often in all
     std::vector<std::string> reasons; // of the first few
 };
-void printRetries(const RetryStats& stats); // nothing if there were none
+void PrintRetries(const RetryStats& stats); // nothing if there were none
 
 // What the slots did, in seconds, added up over all of them. What is missing to slots x time had nothing to do.
 struct SlotSeconds {
     double queue = 0;   // waited for an I/O thread
-    double files = 0;   // was in fill() or drain(), but not in a control request there
-    double control = 0; // control requests of fill() and drain(), with the pauses between their attempts
+    double files = 0;   // was in Fill() or Drain(), but not in a control request there
+    double control = 0; // control requests of Fill() and Drain(), with the pauses between their attempts
     double data = 0;    // requests of the engine, every attempt from its start to its complete reply
     double backoff = 0; // waited before another attempt
 };
@@ -98,11 +98,11 @@ struct RunStats {
     uint64_t bytes = 0;
     double seconds = 0;
     size_t slots = 0;
-    SlotSeconds slotSeconds; // incomplete if the run failed
+    SlotSeconds slot_seconds; // incomplete if the run failed
     RetryStats retries;
 };
 // Several lines for the user, or nothing if nothing was measured
-std::string slotTimeText(const RunStats& stats);
+std::string SlotTimeText(const RunStats& stats);
 
 class Engine {
 public:
@@ -115,20 +115,20 @@ public:
 
     // Opens the connections before the first run, so that a measurement doesn't include it. It takes a request for the
     // bucket on each of them. Not being allowed to make it is no error, because runs need permissions only for objects.
-    void openConnections(const std::string& bucket);
+    void OpenConnections(const std::string& bucket);
     // Runs until the source has no more work. Throws the first error, or Interrupted after Ctrl-C. The engine can be
     // used again in every case.
-    RunStats run(Source& source, const Progress* progress = nullptr);
+    RunStats Run(Source& source, const Progress* progress = nullptr);
     // The same for work that has to be done even after Ctrl-C, but with an end: gives up after `seconds`.
-    void cleanUp(Source& source, double seconds);
+    void CleanUp(Source& source, double seconds);
 
-    void fillBuffers(); // with random data
+    void FillBuffers(); // with random data
     // For the next runs. At first it is RDMA if the buffers are registered, and they stay so in any case. Throws Error if
     // RDMA is asked for without them.
-    void setTransport(Transport transport);
+    void SetTransport(Transport transport);
     const BufferPlan& buffers() const { return cfg_.buffers; }
     size_t slots() const { return cfg_.buffers.slots(); }
-    bool hasHugePages() const; // for all buffers
+    bool HasHugePages() const; // for all buffers
 
 private:
     // Where a slot is, and so who may touch it: the I/O thread while it fills or drains, otherwise only the worker.
@@ -138,20 +138,20 @@ private:
     //                          v   |
     //                        kBackoff
     //
-    // Without a need to fill or drain, those are left out. enter() is the only place that changes the state.
+    // Without a need to fill or drain, those are left out. Enter() is the only place that changes the state.
     enum class SlotState {
         kIdle, // no task, or the worker is just deciding what comes next
         kFilling,
         kSending,  // libcurl has the request
         kDraining,
-        kBackoff, // waits until retryAt
+        kBackoff, // waits until retry_at
     };
-    static constexpr size_t SLOT_STATES = 5;
+    static constexpr size_t kSlotStates = 5;
     enum class IoOperation { kFill, kDrain };
 
     struct Slot {
         size_t index = 0;
-        std::unique_ptr<S3Conn> conn;           // null: prepare() makes one, like for the buffer
+        std::unique_ptr<S3Conn> conn;           // null: Prepare() makes one, like for the buffer
         std::unique_ptr<TransferBuffer> buffer;
         // A server got a token for the buffer, and there is no sign that it is done with it.
         bool exposed = false;
@@ -159,7 +159,7 @@ private:
         Task task;
         SlotState state = SlotState::kIdle;
         int failures = 0; // of the task's request
-        double backoffSince = 0, retryAt = 0;
+        double backoff_since = 0, retry_at = 0;
 
         char* data() const { return buffer ? buffer->data() : nullptr; }
     };
@@ -170,61 +170,61 @@ private:
     struct Worker {
         std::unique_ptr<CURLM, MultiCleanup> multi; // above the slots, so that their connections end first
         std::vector<std::unique_ptr<Slot>> slots;
-        std::unordered_map<CURL*, Slot*> slotOf;
-        std::array<size_t, SLOT_STATES> slotsIn{};
-        double dataSeconds = 0, backoffSeconds = 0; // see SlotSeconds
+        std::unordered_map<CURL*, Slot*> slot_of;
+        std::array<size_t, kSlotStates> slots_in{};
+        double data_seconds = 0, backoff_seconds = 0; // see SlotSeconds
         std::atomic<uint64_t> bytes{0};             // only the worker changes it, others may read it
 
         // The slots whose fill or drain ended. An I/O thread that puts one here is done with it.
         std::mutex mutex;
-        std::condition_variable slotReturned;
+        std::condition_variable slot_returned;
         std::vector<Slot*> returned; // guarded by mutex; has room for all slots, so adding one can't fail
-        SlotSeconds ioSeconds;       // guarded by mutex
+        SlotSeconds io_seconds;       // guarded by mutex
 
-        size_t count(SlotState state) const { return slotsIn[size_t(state)]; }
-        size_t slotsInIo() const { return count(SlotState::kFilling) + count(SlotState::kDraining); }
-        size_t slotsWithTask() const { return slots.size() - count(SlotState::kIdle); }
+        size_t count(SlotState state) const { return slots_in[size_t(state)]; }
+        size_t SlotsInIo() const { return count(SlotState::kFilling) + count(SlotState::kDraining); }
+        size_t SlotsWithTask() const { return slots.size() - count(SlotState::kIdle); }
     };
 
     // Calls the function for each worker, on a thread of its own. If a thread can't start, that counts as a failure of
     // the run, so the others end soon. Destroying the result waits for them.
-    std::vector<std::jthread> startThreads(const std::function<void(Worker&)>& function);
-    void prepare(Worker& w, Slot& s, bool buffer);
-    RunStats execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline);
+    std::vector<std::jthread> StartThreads(const std::function<void(Worker&)>& function);
+    void Prepare(Worker& w, Slot& s, bool buffer);
+    RunStats Execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline);
 
-    uint64_t bytesDone() const;
-    SlotSeconds sumSlotSeconds();
+    uint64_t BytesDone() const;
+    SlotSeconds SumSlotSeconds();
 
-    void work(Worker& w) noexcept;
-    void handleReturnedSlots(Worker& w);
-    void startDueRetries(Worker& w);
-    bool handleFinishedRequests(Worker& w); // false: there were none
-    void wait(Worker& w);
-    void shutDown(Worker& w) noexcept;
+    void Work(Worker& w) noexcept;
+    void HandleReturnedSlots(Worker& w);
+    void StartDueRetries(Worker& w);
+    bool HandleFinishedRequests(Worker& w); // false: there were none
+    void Wait(Worker& w);
+    void ShutDown(Worker& w) noexcept;
 
-    static void enter(Worker& w, Slot& s, SlotState state);
-    void begin(Worker& w, Slot& s);
-    void checkTask(const Slot& s) const;
-    void submit(Worker& w, Slot& s, IoOperation operation);
-    void runIo(Slot& s, IoOperation operation, S3Conn& control) noexcept;
-    Payload payloadFor(const Slot& s) const;
-    void startRequest(Worker& w, Slot& s);
-    void requestDone(Worker& w, Slot& s, CURLcode result);
-    void retry(Worker& w, Slot& s, const std::string& problem);
-    void retireBuffer(Slot& s);
-    void replaceBuffer(Slot& s);
-    void taskDone(Worker& w, Slot& s);
-    void logRequest(const Slot& s, const S3Response& r);
+    static void Enter(Worker& w, Slot& s, SlotState state);
+    void Begin(Worker& w, Slot& s);
+    void CheckTask(const Slot& s) const;
+    void Submit(Worker& w, Slot& s, IoOperation operation);
+    void RunIo(Slot& s, IoOperation operation, S3Conn& control) noexcept;
+    Payload PayloadFor(const Slot& s) const;
+    void StartRequest(Worker& w, Slot& s);
+    void RequestDone(Worker& w, Slot& s, CURLcode result);
+    void Retry(Worker& w, Slot& s, const std::string& problem);
+    void RetireBuffer(Slot& s);
+    void ReplaceBuffer(Slot& s);
+    void TaskDone(Worker& w, Slot& s);
+    void LogRequest(const Slot& s, const S3Response& r);
 
     // Ends the run. Only the first failure is kept.
-    void fail(std::exception_ptr reason) noexcept;
-    void throwFailure(); // if there is one, and forgets it
+    void Fail(std::exception_ptr reason) noexcept;
+    void ThrowFailure(); // if there is one, and forgets it
 
     const S3Config& s3_;
     const EngineConfig cfg_;
     Rdma* const rdma_; // buffers are registered with this one
     Transport transport_;
-    const size_t bufSize_;
+    const size_t buf_size_;
     std::vector<std::unique_ptr<Worker>> workers_;
 
     Source* source_ = nullptr; // only during a run

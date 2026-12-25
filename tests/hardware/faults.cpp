@@ -79,28 +79,28 @@ class FaultyBuffer : public RdmaBuffer {
                size_t payload, size_t nics)
       : sabotage_(sabotage),
         buffer_(buffer),
-        good_(real.registerBuffer(buffer, size)) {
+        good_(real.RegisterBuffer(buffer, size)) {
     // All but the last page, one half, a single page
     for (const uint64_t part : {payload - kPage, payload / 2, kPage}) {
-      partial_.push_back({part, real.registerBuffer(buffer, part)});
+      partial_.push_back({part, real.RegisterBuffer(buffer, part)});
     }
-    const auto revoked = real.registerBuffer(buffer, kPage);
+    const auto revoked = real.RegisterBuffer(buffer, kPage);
     for (size_t nic = 0; nic < nics; ++nic) {
-      revoked_.push_back(revoked->token(0, kPage, nic));
+      revoked_.push_back(revoked->Token(0, kPage, nic));
     }
   }
 
-  void revoke() override {
-    good_->revoke();
+  void Revoke() override {
+    good_->Revoke();
     for (const auto& [size, registration] : partial_) {
-      registration->revoke();
+      registration->Revoke();
     }
   }
 
-  std::string token(uint64_t offset, uint64_t size, size_t nic) override {
+  std::string Token(uint64_t offset, uint64_t size, size_t nic) override {
     const bool bad = sabotage_.Next();
     sabotage_.Record(buffer_, nic, bad);
-    return bad ? BadToken(size, nic) : good_->token(offset, size, nic);
+    return bad ? BadToken(size, nic) : good_->Token(offset, size, nic);
   }
 
  private:
@@ -110,15 +110,15 @@ class FaultyBuffer : public RdmaBuffer {
     std::string text = revoked_[nic];
     if (kind < partial_.size()) {
       const auto& [size, registration] = partial_[kind];
-      text = registration->token(0, size, nic);
+      text = registration->Token(0, size, nic);
     }
     TokenInfo info;
-    decodeToken(text, info);
+    DecodeToken(text, info);
     uint8_t gid[16];
     for (int i = 0; i < 16; ++i) {
       sscanf(info.gid.c_str() + 2 * i, "%2hhx", gid + i);
     }
-    return formatToken(info.addr, static_cast<uint32_t>(claimed_size),
+    return FormatToken(info.addr, static_cast<uint32_t>(claimed_size),
                        info.rkey, info.lid, info.dctn, gid);
   }
 
@@ -135,12 +135,12 @@ class FaultyRdma : public Rdma {
  public:
   FaultyRdma(Rdma& real, Sabotage& sabotage, size_t payload, size_t nics)
       : real_(real), sabotage_(sabotage), payload_(payload), nics_(nics) {}
-  std::unique_ptr<RdmaBuffer> registerBuffer(void* buf,
+  std::unique_ptr<RdmaBuffer> RegisterBuffer(void* buf,
                                              uint64_t size) override {
     return std::make_unique<FaultyBuffer>(
         real_, sabotage_, static_cast<char*>(buf), size, payload_, nics_);
   }
-  std::string describe() const override { return "faulty " + real_.describe(); }
+  std::string Describe() const override { return "faulty " + real_.Describe(); }
 
  private:
   Rdma& real_;
@@ -158,7 +158,7 @@ class ObjectSource : public Source {
         sabotage_(sabotage),
         settings_(settings),
         data_(settings.object_size + 8 * settings.objects) {
-    fillRandom(data_.data(), data_.size());
+    FillRandom(data_.data(), data_.size());
   }
 
   void Start(const std::string& method) {
@@ -167,7 +167,7 @@ class ObjectSource : public Source {
     accepted_ = 0;
   }
 
-  bool next(Task& task, char* buffer) override {
+  bool Next(Task& task, char* buffer) override {
     const size_t index = next_object_++;
     if (index >= settings_.objects) {
       return false;
@@ -185,7 +185,7 @@ class ObjectSource : public Source {
     return true;
   }
 
-  FinishAction finish(Task& task, const S3Response&, char* buffer) override {
+  FinishAction Finish(Task& task, const S3Response&, char* buffer) override {
     ++accepted_;
     sabotage_.Accepted(buffer);
     if (method_ == "GET" &&
@@ -229,7 +229,7 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
     for (const char* method : {"PUT", "GET"}) {
       sabotage.Reset();
       source.Start(method);
-      engine.run(source);
+      engine.Run(source);
       ok = sabotage.Passed(method, nics) && source.AllAccepted() && ok;
     }
     std::printf("  %s  %zu of %zu objects are wrong\n",

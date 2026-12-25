@@ -8,8 +8,8 @@ namespace verbs3 {
 namespace {
 
 std::string Value(const std::string& document, const char* child) {
-  const auto root = parseXml(document);
-  return root ? root->value(child) : "(broken)";
+  const auto root = ParseXml(document);
+  return root ? root->Value(child) : "(broken)";
 }
 
 // W04.03
@@ -22,7 +22,7 @@ TEST(ElementsAreFoundWhateverTheirPrefix) {
   EXPECT_EQ(Value("<A><KeyCount>1</KeyCount><Key>k</Key></A>", "Key"), "k");
   EXPECT_EQ(Value("<A><B><Code>inner</Code></B></A>", "Code"), "");
   EXPECT_EQ(Value("<A><Code/><Code>second</Code></A>", "Code"), "");
-  EXPECT_EQ(parseXml("<x:Name/>")->name, "Name");
+  EXPECT_EQ(ParseXml("<x:Name/>")->name, "Name");
 }
 
 TEST(WhatSurroundsTheRootIsSkipped) {
@@ -51,16 +51,16 @@ TEST(BrokenDocumentsHaveNoRoot) {
         "<A>&#;</A>", "<A>&#0;</A>", "<A>&#xD800;</A>", "<A>&#x110000;</A>",
         "<A>&#99999999999;</A>", "<A>&#12x;</A>", "<!DOCTYPE A><A/>",
         "<a:A></b:A>"}) {
-    if (parseXml(text)) {
+    if (ParseXml(text)) {
       EXPECT_EQ(std::string(text), "refused");
     } else {
       EXPECT(true);
     }
   }
   const std::string whole = "<?xml version='1.0'?><A x='1'><B>&lt;</B><C/></A>";
-  EXPECT(parseXml(whole).has_value());
+  EXPECT(ParseXml(whole).has_value());
   for (size_t size = 0; size < whole.size(); ++size) {
-    EXPECT(!parseXml(whole.substr(0, size)));
+    EXPECT(!ParseXml(whole.substr(0, size)));
   }
 }
 
@@ -74,13 +74,13 @@ TEST(NestingIsLimited) {
     }
     return start + end;
   };
-  EXPECT(parseXml(nested(10)).has_value());
-  EXPECT(!parseXml(nested(100000)));
+  EXPECT(ParseXml(nested(10)).has_value());
+  EXPECT(!ParseXml(nested(100000)));
 }
 
 TEST(EscapedTextComesBack) {
   const std::string text = "\"<&>'é ]]>&amp;\"";
-  EXPECT_EQ(parseXml("<A>" + xmlEscape(text) + "</A>")->text, text);
+  EXPECT_EQ(ParseXml("<A>" + XmlEscape(text) + "</A>")->text, text);
 }
 
 }  // namespace

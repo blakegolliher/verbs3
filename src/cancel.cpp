@@ -7,28 +7,28 @@
 
 CancelFlag interrupted{false};
 
-static void onSignal(int)
+static void OnSignal(int)
 {
     if(interrupted.exchange(true))
         _exit(130);
 }
 
-void installSignalHandlers()
+void InstallSignalHandlers()
 {
     struct sigaction action{};
-    action.sa_handler = onSignal;
+    action.sa_handler = OnSignal;
     sigaction(SIGINT, &action, nullptr);
     sigaction(SIGTERM, &action, nullptr);
     signal(SIGPIPE, SIG_IGN);
 }
 
-void throwIfInterrupted()
+void ThrowIfInterrupted()
 {
     if(interrupted)
         throw Interrupted();
 }
 
-double retryDelay(int failures)
+double RetryDelay(int failures)
 {
     switch(failures) {
         case 1: return 0.1;

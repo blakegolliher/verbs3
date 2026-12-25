@@ -51,8 +51,8 @@ class Fixture {
     options.transport = Transport::kTcp;
     options.threads = 1;
     options.concurrency = 3;
-    options.partSize = kPart;
-    runCp(options);
+    options.part_size = kPart;
+    RunCp(options);
   }
   void Upload() { Copy(file(), "s3://bucket/object"); }
   void Download() { Copy("s3://bucket/object", file()); }

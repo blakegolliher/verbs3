@@ -10,88 +10,88 @@
 #include "counters.h"
 #include "util.h"
 
-int openDirect(const std::string& path, int flags, mode_t mode)
+int OpenDirect(const std::string& path, int flags, mode_t mode)
 {
     int fd = open(path.c_str(), flags | O_DIRECT | O_CLOEXEC, mode);
     if(fd < 0 && errno == EINVAL) // e.g. tmpfs
         fd = open(path.c_str(), flags | O_CLOEXEC, mode);
     if(fd < 0)
-        throwSystemError(errno, "cannot open " + path);
+        ThrowSystemError(errno, "cannot open " + path);
     return fd;
 }
 
-void add(Totals& t, uint64_t fileSize, uint64_t partSize)
+void Add(Totals& t, uint64_t file_size, uint64_t part_size)
 {
-    t.bytes += fileSize;
-    t.parts += partCount(fileSize, partSize);
-    t.largest = std::max(t.largest, fileSize);
+    t.bytes += file_size;
+    t.parts += PartCount(file_size, part_size);
+    t.largest = std::max(t.largest, file_size);
 }
 
-uint64_t choosePartSize(const Options& opt, uint64_t largest)
+uint64_t ChoosePartSize(const Options& opt, uint64_t largest)
 {
-    const uint64_t part = partSizeFor(opt.partSize, largest);
-    if(part > roundUp(opt.partSize, DISK_BLOCK))
-        printf("Part size raised to %s, because S3 allows at most 10,000 parts per object.\n", humanBytes(part).c_str());
+    const uint64_t part = PartSizeFor(opt.part_size, largest);
+    if(part > RoundUp(opt.part_size, kDiskBlock))
+        printf("Part size raised to %s, because S3 allows at most 10,000 parts per object.\n", HumanBytes(part).c_str());
     return part;
 }
 
-EngineConfig engineConfigFor(const Options& opt, const Session& s, const Totals& t, uint64_t partSize)
+EngineConfig EngineConfigFor(const Options& opt, const Session& s, const Totals& t, uint64_t part_size)
 {
     EngineConfig c;
-    c.buffers = s.plan(opt, std::min(partSize, t.largest), t.parts);
+    c.buffers = s.Plan(opt, std::min(part_size, t.largest), t.parts);
     c.verbose = opt.verbose;
     return c;
 }
 
-std::unique_ptr<S3Conn> controlConnection(const Session& s)
+std::unique_ptr<S3Conn> ControlConnection(const Session& s)
 {
     auto c = std::make_unique<S3Conn>(s.s3, 0);
-    c->cancelOn(&interrupted);
+    c->CancelOn(&interrupted);
     return c;
 }
 
-RunStats runTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress* progress,
+RunStats RunTransfer(const Options& opt, const Session& s, Engine& engine, Source& source, const Progress* progress,
                      const char* period)
 {
     if(!opt.verbose)
-        return engine.run(source, progress);
-    const std::vector<PortCounters> before = readCounters(s.nics);
-    RunStats stats = engine.run(source, progress);
-    fputs(slotTimeText(stats).c_str(), stdout);
-    fputs(counterText(changesBetween(before, readCounters(s.nics)), period).c_str(), stdout);
+        return engine.Run(source, progress);
+    const std::vector<PortCounters> before = ReadCounters(s.nics);
+    RunStats stats = engine.Run(source, progress);
+    fputs(SlotTimeText(stats).c_str(), stdout);
+    fputs(CounterText(ChangesBetween(before, ReadCounters(s.nics)), period).c_str(), stdout);
     return stats;
 }
 
-void printLimit(const BufferPlan& plan)
+void PrintLimit(const BufferPlan& plan)
 {
     if(!plan.limit.empty())
         printf("Note: there are only %zu requests at a time, because %s.\n", plan.slots(), plan.limit.c_str());
 }
 
-void printSetup(const Options& opt, const Session& s, const Engine& e, double seconds)
+void PrintSetup(const Options& opt, const Session& s, const Engine& e, double seconds)
 {
     const BufferPlan& plan = e.buffers();
     if(opt.verbose)
-        fputs(s.about().c_str(), stdout);
+        fputs(s.About().c_str(), stdout);
     printf("Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each (%s%s)\n", seconds, plan.slots(),
-        s.rdma ? "registered " : "", humanBytes(plan.requestSize).c_str(), humanBytes(plan.bytes()).c_str(),
-        e.hasHugePages() ? ", huge pages" : "");
-    printLimit(plan);
+        s.rdma ? "registered " : "", HumanBytes(plan.request_size).c_str(), HumanBytes(plan.Bytes()).c_str(),
+        e.HasHugePages() ? ", huge pages" : "");
+    PrintLimit(plan);
 }
 
-void printResult(const char* verb, const RunStats& st, Transport transport, size_t files)
+void PrintResult(const char* verb, const RunStats& st, Transport transport, size_t files)
 {
     const double rate = double(st.bytes) / st.seconds;
-    printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb, humanBytes(st.bytes).c_str(), files,
-        files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, nameOf(transport));
-    printRetries(st.retries);
+    printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb, HumanBytes(st.bytes).c_str(), files,
+        files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, NameOf(transport));
+    PrintRetries(st.retries);
 }
 
-int runCp(const Options& opt)
+int RunCp(const Options& opt)
 {
     const bool from = opt.args[0].starts_with("s3://"), to = opt.args[1].starts_with("s3://");
     if(from == to)
         throw Error("exactly one side of cp must be an s3:// URL");
-    return to ? uploadOne(opt, opt.args[0], parseS3Url(opt.args[1])) :
-                downloadOne(opt, parseS3Url(opt.args[0]), opt.args[1]);
+    return to ? UploadOne(opt, opt.args[0], ParseS3Url(opt.args[1])) :
+                DownloadOne(opt, ParseS3Url(opt.args[0]), opt.args[1]);
 }

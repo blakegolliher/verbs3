@@ -25,7 +25,7 @@ struct Fixture {
   std::string sysfs = "/nothing-here";
 
   CheckResult Check() {
-    return checkPath({config, nics, nic, {"bucket", "test/"}, 0, sysfs}, 0);
+    return CheckPath({config, nics, nic, {"bucket", "test/"}, 0, sysfs}, 0);
   }
 };
 

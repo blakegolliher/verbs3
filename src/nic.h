@@ -12,21 +12,21 @@ struct Nic {
     std::string ibdev;  // mlx5_0
     int port = 1;
     std::string ipv4;
-    int gidIndex = -1;  // RoCE v2 GID of ipv4
+    int gid_index = -1;  // RoCE v2 GID of ipv4
 
     std::string rate;   // "200 Gb/sec (4X HDR)"
-    int activeMtu = 0;  // RDMA MTU in bytes
-    int netMtu = 0;     // Ethernet MTU
+    int active_mtu = 0;  // RDMA MTU in bytes
+    int net_mtu = 0;     // Ethernet MTU
     int numa = -1;
-    int trafficClass = -1; // that the system sets for all RDMA traffic, -1 if none
+    int traffic_class = -1; // that the system sets for all RDMA traffic, -1 if none
 };
 
-std::string localAddressFor(const std::string& serverIp); // the one the kernel would use. Throws Error.
+std::string LocalAddressFor(const std::string& server_ip); // the one the kernel would use. Throws Error.
 
 // Every RoCE v2 IPv4 address of every RDMA NIC, so a port can be there more than once. This is only what identifies them,
-// up to gidIndex above. `sysfs` is for tests.
-std::vector<Nic> roceNics(const std::string& sysfs = "/sys");
-void readDetails(Nic& nic, const std::string& sysfs = "/sys"); // the rest
+// up to gid_index above. `sysfs` is for tests.
+std::vector<Nic> RoceNics(const std::string& sysfs = "/sys");
+void ReadDetails(Nic& nic, const std::string& sysfs = "/sys"); // the rest
 
 // The 16 bytes of the RoCE GID of an IPv4 address
-std::array<uint8_t, 16> gidOf(const std::string& ipv4);
+std::array<uint8_t, 16> GidOf(const std::string& ipv4);

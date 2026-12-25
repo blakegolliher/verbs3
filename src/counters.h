@@ -17,7 +17,7 @@ struct PortCounters {
     std::map<std::string, uint64_t> values; // only those that there are
 };
 // Each port once, even if several addresses of it are used. Takes a few milliseconds. `sysfs` is for tests.
-std::vector<PortCounters> readCounters(const std::vector<Nic>& nics, const std::string& sysfs = "/sys");
+std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics, const std::string& sysfs = "/sys");
 
 struct PortChanges {
     std::string port;
@@ -25,8 +25,8 @@ struct PortChanges {
     // their last number. That is taken into account once, so after more than 4 billion operations, this is too low.
     std::map<std::string, std::optional<uint64_t>> by;
 };
-std::vector<PortChanges> changesBetween(const std::vector<PortCounters>& before,
+std::vector<PortChanges> ChangesBetween(const std::vector<PortCounters>& before,
                                         const std::vector<PortCounters>& after);
 
 // Several lines for the user. `period` is what lies between the two times, such as "this run".
-std::string counterText(const std::vector<PortChanges>& changes, const std::string& period);
+std::string CounterText(const std::vector<PortChanges>& changes, const std::string& period);

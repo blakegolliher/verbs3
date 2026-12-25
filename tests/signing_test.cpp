@@ -15,13 +15,13 @@ namespace {
 TEST(SignatureIsThatOfTheDocumentation) {
   S3Config config;
   config.region = "us-east-1";
-  config.accessKey = "AKIAIOSFODNN7EXAMPLE";
-  config.secretKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+  config.access_key = "AKIAIOSFODNN7EXAMPLE";
+  config.secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
   const std::string hash_of_nothing =
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
   SigningKey cache;
   const std::string value =
-      authorization(config, cache, "GET", "/test.txt", "",
+      Authorization(config, cache, "GET", "/test.txt", "",
                     {{"host", "examplebucket.s3.amazonaws.com"},
                      {"range", "bytes=0-9"},
                      {"x-amz-content-sha256", hash_of_nothing},
@@ -31,8 +31,8 @@ TEST(SignatureIsThatOfTheDocumentation) {
 }
 
 TEST(NamesAreEncodedForUrls) {
-  EXPECT_EQ(uriEncode("a b/\xc3\xbc+%~", true), "a%20b/%C3%BC%2B%25~");
-  EXPECT_EQ(uriEncode("a/b", false), "a%2Fb");
+  EXPECT_EQ(UriEncode("a b/\xc3\xbc+%~", true), "a%20b/%C3%BC%2B%25~");
+  EXPECT_EQ(UriEncode("a/b", false), "a%2Fb");
 }
 
 }  // namespace

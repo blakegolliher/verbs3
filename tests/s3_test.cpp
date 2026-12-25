@@ -34,40 +34,40 @@ TEST(RequestsCarryOnlyWhatTheirMethodCan) {
   const RdmaTransfer rdma{"token", sizeof(data)};
 
   for (const char* method : {"GET", "HEAD", "DELETE"}) {
-    EXPECT_ERROR(connection.run(Request(method, upload)), "can't carry");
+    EXPECT_ERROR(connection.Run(Request(method, upload)), "can't carry");
   }
   for (const char* method : {"PUT", "POST", "HEAD", "DELETE"}) {
-    EXPECT_ERROR(connection.run(Request(method, download)), "can't carry");
+    EXPECT_ERROR(connection.Run(Request(method, download)), "can't carry");
   }
   for (const char* method : {"POST", "HEAD", "DELETE"}) {
-    EXPECT_ERROR(connection.run(Request(method, rdma)), "can't carry");
+    EXPECT_ERROR(connection.Run(Request(method, rdma)), "can't carry");
   }
   // There is nothing to move, or no way to do it.
   for (const char* method : {"GET", "PUT"}) {
-    EXPECT_ERROR(connection.run(Request(method, RdmaTransfer{"token", 0})),
+    EXPECT_ERROR(connection.Run(Request(method, RdmaTransfer{"token", 0})),
                  "can't carry");
-    EXPECT_ERROR(connection.run(Request(method, RdmaTransfer{"", 4})),
+    EXPECT_ERROR(connection.Run(Request(method, RdmaTransfer{"", 4})),
                  "can't carry");
   }
-  EXPECT_ERROR(connection.run(Request("PUT", HttpUpload{nullptr, 4})),
+  EXPECT_ERROR(connection.Run(Request("PUT", HttpUpload{nullptr, 4})),
                "can't carry");
-  EXPECT_ERROR(connection.run(Request("GET", HttpDownload{nullptr, 4})),
+  EXPECT_ERROR(connection.Run(Request("GET", HttpDownload{nullptr, 4})),
                "can't carry");
   EXPECT(store.log().empty());
 
   // The same connection still does everything that makes sense.
-  EXPECT(connection.run(Request("PUT", upload)).httpSucceeded());
+  EXPECT(connection.Run(Request("PUT", upload)).HttpSucceeded());
   EXPECT(store.objects().at("object") == "data");
   data[0] = 'x';
-  EXPECT_EQ(connection.run(Request("GET", download)).downloaded, 4u);
+  EXPECT_EQ(connection.Run(Request("GET", download)).downloaded, 4u);
   EXPECT(std::string(data, 4) == "data");
   EXPECT(
-      connection.run(Request("PUT", HttpUpload{nullptr, 0})).httpSucceeded());
+      connection.Run(Request("PUT", HttpUpload{nullptr, 0})).HttpSucceeded());
   EXPECT(store.objects().at("object").empty());
-  EXPECT_EQ(connection.run(Request("GET", HttpDownload{nullptr, 0})).status,
+  EXPECT_EQ(connection.Run(Request("GET", HttpDownload{nullptr, 0})).status,
             200);
   for (const char* method : {"HEAD", "GET", "DELETE"}) {
-    EXPECT(connection.run(Request(method, NoPayload{})).httpSucceeded());
+    EXPECT(connection.Run(Request(method, NoPayload{})).HttpSucceeded());
   }
 }
 
@@ -81,12 +81,12 @@ TEST(HeaderNamesHaveNoCase) {
   });
   const S3Config config = store.Config();
   S3Conn connection(config, 0);
-  const S3Response response = connection.run(Request("GET", NoPayload{}));
+  const S3Response response = connection.Run(Request("GET", NoPayload{}));
   for (const char* name :
        {"x-amz-mixed-case", "X-AMZ-MIXED-CASE", "X-Amz-Mixed-CASE"}) {
-    EXPECT_EQ(response.header(name), "Value");
+    EXPECT_EQ(response.Header(name), "Value");
   }
-  EXPECT_EQ(response.header("x-amz-mixed"), "");
+  EXPECT_EQ(response.Header("x-amz-mixed"), "");
 }
 
 // When can a transfer by RDMA be trusted?
@@ -118,7 +118,7 @@ TEST(RdmaNeedsAConfirmation) {
     if (*c.bytes != '\0') {
       response.headers["x-amz-rdma-bytes-transferred"] = c.bytes;
     }
-    const bool accepted = rdmaProblem(response, c.put, 4096).empty();
+    const bool accepted = RdmaProblem(response, c.put, 4096).empty();
     EXPECT_EQ(std::string(c.what) + (accepted ? ": yes" : ": no"),
               std::string(c.what) + (c.accepted ? ": yes" : ": no"));
   }

@@ -50,46 +50,46 @@ TEST(PartsAreCountedAtEveryBoundary) {
                {9999 * kPart, 9999},
                {10000 * kPart, 10000}};
   for (const auto& c : cases) {
-    EXPECT_EQ(partSizeFor(kPart, c.file), kPart);
-    EXPECT_EQ(partCount(c.file, kPart), c.parts);
+    EXPECT_EQ(PartSizeFor(kPart, c.file), kPart);
+    EXPECT_EQ(PartCount(c.file, kPart), c.parts);
   }
 }
 
 TEST(PartsGrowWhereS3AllowsNoMoreOfThem) {
   const uint64_t limit = 10000 * kPart;
   for (const uint64_t file : {limit + 1, limit + kPart, 7 * limit}) {
-    const uint64_t part = partSizeFor(kPart, file);
+    const uint64_t part = PartSizeFor(kPart, file);
     EXPECT(part > kPart);
     EXPECT_EQ(part % kMib, 0u);
-    EXPECT(partCount(file, part) <= 10000);
-    EXPECT(partCount(file, part - kMib) > 10000);  // not larger than needed
+    EXPECT(PartCount(file, part) <= 10000);
+    EXPECT(PartCount(file, part - kMib) > 10000);  // not larger than needed
   }
-  EXPECT_EQ(partSizeFor(kPart, limit + 1), kPart + kMib);
+  EXPECT_EQ(PartSizeFor(kPart, limit + 1), kPart + kMib);
 }
 
 TEST(PartsNeverExceedWhatATokenCanDescribe) {
-  const uint64_t largest = 10000 * MAX_TOKEN_BYTES;
-  EXPECT_EQ(partSizeFor(kPart, largest), MAX_TOKEN_BYTES);
-  EXPECT_EQ(partCount(largest, MAX_TOKEN_BYTES), 10000u);
+  const uint64_t largest = 10000 * kMaxTokenBytes;
+  EXPECT_EQ(PartSizeFor(kPart, largest), kMaxTokenBytes);
+  EXPECT_EQ(PartCount(largest, kMaxTokenBytes), 10000u);
   for (const uint64_t file : {largest + 1, UINT64_MAX - 1, UINT64_MAX}) {
-    EXPECT_ERROR(partSizeFor(kPart, file), "too large");
+    EXPECT_ERROR(PartSizeFor(kPart, file), "too large");
   }
-  EXPECT_EQ(partSizeFor(MAX_TOKEN_BYTES, 1), MAX_TOKEN_BYTES);
-  for (const uint64_t wanted : {MAX_TOKEN_BYTES + 1, UINT64_MAX}) {
-    EXPECT_ERROR(partSizeFor(wanted, 1), "--part-size");
+  EXPECT_EQ(PartSizeFor(kMaxTokenBytes, 1), kMaxTokenBytes);
+  for (const uint64_t wanted : {kMaxTokenBytes + 1, UINT64_MAX}) {
+    EXPECT_ERROR(PartSizeFor(wanted, 1), "--part-size");
   }
 }
 
 TEST(PartsAreWholeDiskBlocks) {
-  EXPECT_EQ(partSizeFor(5 * kMib + 1, kGib), 5 * kMib + kPage);
-  EXPECT_EQ(partSizeFor(1, 1), kPage);
+  EXPECT_EQ(PartSizeFor(5 * kMib + 1, kGib), 5 * kMib + kPage);
+  EXPECT_EQ(PartSizeFor(1, 1), kPage);
 }
 
 // ---- Requests and buffers ----
 
 Job MakeJob(uint64_t request_size, uint64_t requests = UINT64_MAX) {
   Job job;
-  job.requestSize = request_size;
+  job.request_size = request_size;
   job.requests = requests;
   return job;
 }
@@ -99,7 +99,7 @@ std::string Shape(const BufferPlan& plan) {
 }
 
 std::string Shape(const Job& job, const MemoryLimits& limits) {
-  return Shape(planBuffers(job, limits));
+  return Shape(PlanBuffers(job, limits));
 }
 
 TEST(WithoutLimitsTheRequestSizeDecides) {
@@ -107,8 +107,8 @@ TEST(WithoutLimitsTheRequestSizeDecides) {
   EXPECT_EQ(Shape(MakeJob(16 * kMib), kPlenty), "8x32");
   EXPECT_EQ(Shape(MakeJob(32 * kMib), kPlenty), "8x16");
   EXPECT_EQ(Shape(MakeJob(kPart), kPlenty), "8x8");
-  EXPECT_EQ(Shape(MakeJob(MAX_TOKEN_BYTES), kPlenty), "8x8");
-  EXPECT_EQ(planBuffers(MakeJob(kPart), kPlenty).limit, "");
+  EXPECT_EQ(Shape(MakeJob(kMaxTokenBytes), kPlenty), "8x8");
+  EXPECT_EQ(PlanBuffers(MakeJob(kPart), kPlenty).limit, "");
 }
 
 TEST(SmallJobsGetNoMoreThanTheyUse) {
@@ -123,7 +123,7 @@ TEST(SmallJobsGetNoMoreThanTheyUse) {
   job.threads = 2;
   job.concurrency = 1000;
   EXPECT_EQ(Shape(job, kPlenty), "2x3");
-  EXPECT_EQ(planBuffers(job, kPlenty).limit, "");
+  EXPECT_EQ(PlanBuffers(job, kPlenty).limit, "");
 }
 
 TEST(BuffersAreWholeHugePages) {
@@ -134,14 +134,14 @@ TEST(BuffersAreWholeHugePages) {
                {2 * kMib - 1, 2 * kMib},
                {2 * kMib, 2 * kMib},
                {2 * kMib + 1, 4 * kMib},
-               {MAX_TOKEN_BYTES, 4 * kGib}};
+               {kMaxTokenBytes, 4 * kGib}};
   for (const auto& c : cases) {
-    const BufferPlan plan = planBuffers(MakeJob(c.request, 3), kPlenty);
-    EXPECT_EQ(plan.bufferSize(), c.buffer);
-    EXPECT_EQ(plan.bytes(), 3 * c.buffer);
+    const BufferPlan plan = PlanBuffers(MakeJob(c.request, 3), kPlenty);
+    EXPECT_EQ(plan.BufferSize(), c.buffer);
+    EXPECT_EQ(plan.Bytes(), 3 * c.buffer);
   }
-  for (const uint64_t request : {MAX_TOKEN_BYTES + 1, UINT64_MAX}) {
-    EXPECT_ERROR(planBuffers(MakeJob(request, 3), kPlenty), "request");
+  for (const uint64_t request : {kMaxTokenBytes + 1, UINT64_MAX}) {
+    EXPECT_ERROR(PlanBuffers(MakeJob(request, 3), kPlenty), "request");
   }
 }
 
@@ -152,7 +152,7 @@ TEST(AutomaticPlansShrinkToTheLockedMemory) {
   EXPECT_EQ(Shape(job, {kGib, 8 * kMib}), "1x2");
   EXPECT_EQ(Shape(job, {kGib, 3 * kMib}), "1x1");
   EXPECT_EQ(Shape(job, {1024 * kGib, 64 * kMib}), "8x2");
-  EXPECT(planBuffers(job, {kGib, 8 * kMib}).limit.find("ulimit -l") !=
+  EXPECT(PlanBuffers(job, {kGib, 8 * kMib}).limit.find("ulimit -l") !=
          std::string::npos);
   job.registrations = 2;  // every NIC locks the memory once more
   EXPECT_EQ(Shape(job, {kGib, 13 * kMib}), "1x2");
@@ -167,7 +167,7 @@ TEST(AutomaticPlansUseHalfOfTheMemory) {
   EXPECT_EQ(Shape(job, {8 * kGib, UINT64_MAX}), "8x4");
   EXPECT_EQ(Shape(job, {kGib, UINT64_MAX}), "3x1");
   EXPECT_EQ(Shape(job, {150 * kMib, UINT64_MAX}), "1x1");
-  EXPECT(planBuffers(job, {8 * kGib, UINT64_MAX}).limit.find("memory") !=
+  EXPECT(PlanBuffers(job, {8 * kGib, UINT64_MAX}).limit.find("memory") !=
          std::string::npos);
 }
 
@@ -180,30 +180,30 @@ TEST(WhatTheUserChoseIsKeptOrRefused) {
   job.threads = 3;
   EXPECT_EQ(Shape(job, tight), "3x1");
   job.threads = 4;  // the queues of the NIC need a little too
-  EXPECT_ERROR(planBuffers(job, tight), "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(job, tight), "ulimit -l");
   job.threads = 1;
   job.concurrency = 3;
   EXPECT_EQ(Shape(job, tight), "1x3");
   job.concurrency = 4;
-  EXPECT_ERROR(planBuffers(job, tight), "8.0 MiB of locked memory");
+  EXPECT_ERROR(PlanBuffers(job, tight), "8.0 MiB of locked memory");
   job.threads = 0;  // then only the threads give way
   job.concurrency = 2;
   EXPECT_EQ(Shape(job, tight), "1x2");
   job.concurrency = 128;
-  EXPECT_ERROR(planBuffers(job, tight), "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(job, tight), "ulimit -l");
   job.registrations = 0;
   EXPECT_EQ(Shape(job, tight), "3x128");
   job.concurrency = 1024;
-  EXPECT_ERROR(planBuffers(job, tight), "of memory is available");
+  EXPECT_ERROR(PlanBuffers(job, tight), "of memory is available");
 }
 
 TEST(NothingFitsIntoNoMemory) {
   Job job = MakeJob(1);
-  EXPECT_ERROR(planBuffers(job, {0, UINT64_MAX}), "of memory is available");
-  EXPECT_ERROR(planBuffers(job, {2 * kMib, UINT64_MAX}), "is available");
+  EXPECT_ERROR(PlanBuffers(job, {0, UINT64_MAX}), "of memory is available");
+  EXPECT_ERROR(PlanBuffers(job, {2 * kMib, UINT64_MAX}), "is available");
   job.registrations = 1;
-  EXPECT_ERROR(planBuffers(job, {kGib, 0}), "ulimit -l");
-  EXPECT_ERROR(planBuffers(job, {kGib, 2 * kMib}), "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(job, {kGib, 0}), "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(job, {kGib, 2 * kMib}), "ulimit -l");
 }
 
 // What must be true of every plan, for many jobs and limits.
@@ -213,7 +213,7 @@ TEST(PlansKeepEveryLimit) {
   const auto check = [&](const Job& job, const MemoryLimits& limits) {
     BufferPlan plan;
     const std::string error =
-        testing::ErrorOf([&] { plan = planBuffers(job, limits); });
+        testing::ErrorOf([&] { plan = PlanBuffers(job, limits); });
     Job least = job;
     least.requests = 1;
     if (!error.empty()) {
@@ -221,7 +221,7 @@ TEST(PlansKeepEveryLimit) {
       // Only what the user asked for, or a single buffer, can be too much.
       const bool automatic = job.threads == 0 && job.concurrency == 0;
       if (automatic &&
-          testing::ErrorOf([&] { planBuffers(least, limits); }).empty()) {
+          testing::ErrorOf([&] { PlanBuffers(least, limits); }).empty()) {
         EXPECT_EQ(error, "a smaller plan is possible");
       }
       return;
@@ -229,9 +229,9 @@ TEST(PlansKeepEveryLimit) {
     ++plans;
     const uint64_t requests = std::max<uint64_t>(1, job.requests);
     const uint64_t locked = plan.slots() *
-                            TransferBuffer::registeredBytes(plan.bufferSize()) *
+                            TransferBuffer::RegisteredBytes(plan.BufferSize()) *
                             job.registrations;
-    bool ok = plan.bytes() <= limits.available / 10 * 9 &&
+    bool ok = plan.Bytes() <= limits.available / 10 * 9 &&
               locked <= limits.lockable && plan.threads >= 1 &&
               plan.concurrency >= 1 && uint64_t(plan.threads) <= requests;
     if (job.threads != 0) {
@@ -249,7 +249,7 @@ TEST(PlansKeepEveryLimit) {
   for (const int threads : {0, 1, 2, 7, 1024}) {
     for (const int concurrency : {0, 1, 5, 1024}) {
       for (const uint64_t size :
-           {uint64_t{0}, kPage, 3 * kMib, kPart, uint64_t{MAX_TOKEN_BYTES}}) {
+           {uint64_t{0}, kPage, 3 * kMib, kPart, uint64_t{kMaxTokenBytes}}) {
         for (const uint64_t requests :
              {uint64_t{0}, uint64_t{1}, uint64_t{9}, UINT64_MAX}) {
           for (const size_t nics : {0, 1, 2, 9}) {
@@ -282,19 +282,19 @@ void LimitLockedMemory(uint64_t bytes) {
 
 TEST(ThePlannedBuffersCanBeLocked) {
   LimitLockedMemory(8 * kMib);
-  EXPECT_EQ(currentMemoryLimits().lockable, 8 * kMib);
-  EXPECT(currentMemoryLimits().available > 0);
+  EXPECT_EQ(CurrentMemoryLimits().lockable, 8 * kMib);
+  EXPECT(CurrentMemoryLimits().available > 0);
   Job job = MakeJob(4 * kKib);
   job.threads = 2;
   job.registrations = 1;
-  const BufferPlan plan = planBuffers(job, currentMemoryLimits());
+  const BufferPlan plan = PlanBuffers(job, CurrentMemoryLimits());
   EXPECT(plan.slots() >= 2);
   EXPECT(plan.slots() <= 4);
   std::vector<std::unique_ptr<Mapping>> buffers;
   const auto lock_one_more = [&] {
-    buffers.push_back(std::make_unique<Mapping>(plan.bufferSize()));
+    buffers.push_back(std::make_unique<Mapping>(plan.BufferSize()));
     // Not mlock(), because the sanitizers replace it with nothing.
-    return syscall(SYS_mlock, buffers.back()->data(), plan.bufferSize()) == 0;
+    return syscall(SYS_mlock, buffers.back()->data(), plan.BufferSize()) == 0;
   };
   for (size_t i = 0; i < plan.slots(); ++i) {
     EXPECT(lock_one_more());
@@ -312,7 +312,7 @@ class FailingJob : public Source {
 
   explicit FailingJob(Transfer transfer) : transfer_(transfer) {}
 
-  bool next(Task& task, char* buffer) override {
+  bool Next(Task& task, char* buffer) override {
     const size_t i = next_++;
     if (i >= kObjects) {
       return false;
@@ -327,11 +327,11 @@ class FailingJob : public Source {
     }
     return true;
   }
-  FinishAction finish(Task&, const S3Response&, char*) override {
+  FinishAction Finish(Task&, const S3Response&, char*) override {
     ++finished_;
     return FinishAction::kComplete;
   }
-  bool isComplete() const override { return finished_ == kObjects; }
+  bool IsComplete() const override { return finished_ == kObjects; }
 
  private:
   const Transfer transfer_;
@@ -357,14 +357,14 @@ void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
   job.threads = 3;
   job.registrations = 1;
   EngineConfig config;
-  config.buffers = planBuffers(job, {kGib, planned_limit});
-  config.retryDelay = [](int) { return 0.001; };
+  config.buffers = PlanBuffers(job, {kGib, planned_limit});
+  config.retry_delay = [](int) { return 0.001; };
   const S3Config s3 = store.Config();
   Engine engine(s3, config, &nic);
   EXPECT_EQ(engine.slots(), config.buffers.slots());
   for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
     FailingJob source(transfer);
-    EXPECT(engine.run(source).retries.requests > 0);
+    EXPECT(engine.Run(source).retries.requests > 0);
   }
 }
 

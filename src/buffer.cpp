@@ -10,20 +10,20 @@
 
 #include "util.h"
 
-static void* mapAnonymous(size_t size, int moreFlags = 0)
+static void* MapAnonymous(size_t size, int more_flags = 0)
 {
-    return mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | moreFlags, -1, 0);
+    return mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | more_flags, -1, 0);
 }
 
 // Transparent huge pages need an aligned address. So map more, and give the ends back.
-static char* mapAligned(size_t size)
+static char* MapAligned(size_t size)
 {
-    void* const raw = mapAnonymous(size + HUGE_PAGE);
+    void* const raw = MapAnonymous(size + kHugePage);
     if(raw == MAP_FAILED)
-        throw Error("cannot allocate a " + humanBytes(size) + " buffer: " + strerror(errno));
+        throw Error("cannot allocate a " + HumanBytes(size) + " buffer: " + strerror(errno));
     char* const begin = static_cast<char*>(raw);
-    char* const aligned = begin + (roundUp(uintptr_t(raw), HUGE_PAGE) - uintptr_t(raw));
-    const size_t before = size_t(aligned - begin), after = HUGE_PAGE - before;
+    char* const aligned = begin + (RoundUp(uintptr_t(raw), kHugePage) - uintptr_t(raw));
+    const size_t before = size_t(aligned - begin), after = kHugePage - before;
     if(before)
         munmap(begin, before);
     if(after)
@@ -32,58 +32,58 @@ static char* mapAligned(size_t size)
     return aligned;
 }
 
-Mapping::Mapping(size_t size) : length(size)
+Mapping::Mapping(size_t size) : length_(size)
 {
-    if(void* const reserved = mapAnonymous(size, MAP_HUGETLB); reserved != MAP_FAILED) {
-        start = static_cast<char*>(reserved);
+    if(void* const reserved = MapAnonymous(size, MAP_HUGETLB); reserved != MAP_FAILED) {
+        start_ = static_cast<char*>(reserved);
     } else {
-        huge = false;
-        start = mapAligned(size);
+        huge_ = false;
+        start_ = MapAligned(size);
     }
-    memset(start, 0, length); // here and not in the first request, because that is where the time goes
+    memset(start_, 0, length_); // here and not in the first request, because that is where the time goes
 }
 
 Mapping::~Mapping()
 {
-    if(start)
-        munmap(start, length);
+    if(start_)
+        munmap(start_, length_);
 }
 
-void Mapping::reserveAddresses()
+void Mapping::ReserveAddresses()
 {
     const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
-    if(mmap(start, length, PROT_NONE, flags, -1, 0) == MAP_FAILED)
+    if(mmap(start_, length_, PROT_NONE, flags, -1, 0) == MAP_FAILED)
         throw Error(std::string("cannot reserve the addresses of a buffer that the server may still use: ") +
             strerror(errno));
-    start = nullptr;
+    start_ = nullptr;
 }
 
-TransferBuffer::TransferBuffer(size_t size, Rdma* rdma) : memory(size)
+TransferBuffer::TransferBuffer(size_t size, Rdma* rdma) : memory_(size)
 {
     if(rdma)
-        registration = rdma->registerBuffer(memory.data(), registeredBytes(size));
+        registration_ = rdma->RegisterBuffer(memory_.data(), RegisteredBytes(size));
 }
 
-void TransferBuffer::retire(std::unique_ptr<TransferBuffer> buffer)
+void TransferBuffer::Retire(std::unique_ptr<TransferBuffer> buffer)
 {
     try {
-        if(buffer->registration)
-            buffer->registration->revoke();
-        buffer->registration.reset();
-        buffer->memory.reserveAddresses();
+        if(buffer->registration_)
+            buffer->registration_->Revoke();
+        buffer->registration_.reset();
+        buffer->memory_.ReserveAddresses();
     }
     catch(...) {
-        abandon(std::move(buffer));
+        Abandon(std::move(buffer));
         throw;
     }
 }
 
 // Keeps the buffer, with whatever is left of its registration. The list is only there so that it counts as in use.
-void TransferBuffer::abandon(std::unique_ptr<TransferBuffer> buffer) noexcept
+void TransferBuffer::Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept
 {
     static std::mutex mutex;
     static TransferBuffer* first = nullptr;
     const std::lock_guard lock(mutex);
-    buffer->nextAbandoned = first;
+    buffer->next_abandoned_ = first;
     first = buffer.release();
 }

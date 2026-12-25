@@ -4,7 +4,7 @@
 #include "options.h"
 
 // All return the exit code of the program, or throw Error.
-int runCheck(const Options& opt);
-int runCp(const Options& opt);
-int runSync(const Options& opt);
-int runBench(const Options& opt);
+int RunCheck(const Options& opt);
+int RunCp(const Options& opt);
+int RunSync(const Options& opt);
+int RunBench(const Options& opt);

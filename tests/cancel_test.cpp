@@ -16,18 +16,18 @@ namespace {
 
 // W10.02
 TEST(RetryDelaysGrowUpToALimit) {
-  EXPECT_EQ(retryDelay(1), 0.1);
-  EXPECT_EQ(retryDelay(2), 0.4);
-  EXPECT_EQ(retryDelay(3), 1.6);
+  EXPECT_EQ(RetryDelay(1), 0.1);
+  EXPECT_EQ(RetryDelay(2), 0.4);
+  EXPECT_EQ(RetryDelay(3), 1.6);
   for (int failures = 4; failures <= 20; ++failures) {
-    EXPECT_EQ(retryDelay(failures), 5.0);
+    EXPECT_EQ(RetryDelay(failures), 5.0);
   }
 }
 
 double SecondsFor(const std::function<void()>& function) {
-  const double start = now();
+  const double start = Now();
   function();
-  return now() - start;
+  return Now() - start;
 }
 
 // Sets the flag after 100 ms.
@@ -47,12 +47,12 @@ TEST(PausesEndWhenTheyAreCancelled) {
   FakeStore store;
   const S3Config config = store.Config();
   S3Conn connection(config, 0);
-  EXPECT(SecondsFor([&] { connection.pause(0.1); }) >= 0.1);
+  EXPECT(SecondsFor([&] { connection.Pause(0.1); }) >= 0.1);
 
   CancelFlag cancel{false};
-  connection.cancelOn(&cancel);
+  connection.CancelOn(&cancel);
   const CancelSoon soon(cancel);
-  const double seconds = SecondsFor([&] { connection.pause(60); });
+  const double seconds = SecondsFor([&] { connection.Pause(60); });
   EXPECT(seconds > 0.09 && seconds < 1);
 }
 
@@ -65,17 +65,17 @@ TEST(DeadlinesEndEverything) {
   });
   const S3Config config = store.Config();
   S3Conn connection(config, 0);
-  connection.cancelAt(now() + 0.3);
+  connection.CancelAt(Now() + 0.3);
   bool aborted = true;
   // Without the deadline, this takes 10 rounds of 2 seconds.
   const double seconds = SecondsFor(
-      [&] { aborted = abortUpload(connection, "bucket", "key", "id"); });
+      [&] { aborted = AbortUpload(connection, "bucket", "key", "id"); });
   EXPECT(!aborted);
   EXPECT(seconds < 1);
   EXPECT_EQ(store.Count("DELETE"), 2u);
 
   const size_t before = store.log().size();
-  EXPECT(!abortUpload(connection, "bucket", "key", "id"));
+  EXPECT(!AbortUpload(connection, "bucket", "key", "id"));
   EXPECT_EQ(store.log().size(), before);
 }
 
@@ -103,14 +103,14 @@ TEST(CancelledWritesCanStillGetTheirAnswer) {
       threads.emplace_back([&config, &attempt] {
         CancelFlag cancel{false};
         S3Conn connection(config, 0);
-        connection.cancelOn(&cancel);
+        connection.CancelOn(&cancel);
         const CancelSoon soon(cancel);
         S3Request request;
         request.method = attempt.method;
         request.bucket = "bucket";
         request.key = "key";
         attempt.seconds = SecondsFor(
-            [&] { attempt.answered = connection.run(request).status != 0; });
+            [&] { attempt.answered = connection.Run(request).status != 0; });
       });
     }
   }
@@ -125,7 +125,7 @@ TEST(CancelledWritesCanStillGetTheirAnswer) {
 // that need one.
 class SingleObject : public Source {
  public:
-  bool next(Task& task, char*) override {
+  bool Next(Task& task, char*) override {
     task.req.method = "PUT";
     task.req.bucket = "bucket";
     task.req.key = "key";
@@ -151,11 +151,11 @@ TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   const S3Config config = store.Config();
   EngineConfig engine_config;
   engine_config.buffers.threads = engine_config.buffers.concurrency = 1;
-  engine_config.buffers.requestSize = 10;
-  engine_config.retryDelay = [](int) { return 0.001; };
+  engine_config.buffers.request_size = 10;
+  engine_config.retry_delay = [](int) { return 0.001; };
   Engine engine(config, engine_config, nullptr);
   SingleObject source;
-  const RunStats stats = engine.run(source);
+  const RunStats stats = engine.Run(source);
   EXPECT_EQ(stats.retries.requests, 1u);
   EXPECT_EQ(stats.retries.retries, 3u);
   EXPECT_EQ(stats.retries.reasons.size(), 3u);

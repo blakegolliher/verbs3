@@ -7,28 +7,28 @@
 #include "commands.h"
 #include "options.h"
 
-static int run(const Options& options)
+static int Run(const Options& options)
 {
     switch(options.command) {
-        case Command::kCheck: return runCheck(options);
-        case Command::kCp: return runCp(options);
-        case Command::kSync: return runSync(options);
-        case Command::kBench: return runBench(options);
-        case Command::kHelp: fputs(usage().c_str(), stdout); return 0;
+        case Command::kCheck: return RunCheck(options);
+        case Command::kCp: return RunCp(options);
+        case Command::kSync: return RunSync(options);
+        case Command::kBench: return RunBench(options);
+        case Command::kHelp: fputs(Usage().c_str(), stdout); return 0;
         case Command::kVersion: printf("verbs3 %s\n", VERBS3_VERSION); return 0;
         case Command::kNone: break;
     }
     if(!options.args.empty())
         fprintf(stderr, "verbs3: unknown command '%s'\n\n", options.args[0].c_str());
-    fputs(usage().c_str(), stderr);
+    fputs(Usage().c_str(), stderr);
     return 2;
 }
 
 int main(int argc, char** argv)
 {
-    installSignalHandlers();
+    InstallSignalHandlers();
     try {
-        return run(parseArguments({argv + 1, argv + argc}));
+        return Run(ParseArguments({argv + 1, argv + argc}));
     }
     catch(const std::exception& e) {
         fflush(stdout);

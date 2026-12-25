@@ -13,11 +13,11 @@ struct XmlElement {
     std::string text; // directly in this element, with entities resolved
     std::vector<XmlElement> children;
 
-    const XmlElement* child(std::string_view childName) const; // the first one, or null
-    std::string value(std::string_view childName) const;       // its text without spaces around it, or ""
+    const XmlElement* Child(std::string_view child_name) const; // the first one, or null
+    std::string Value(std::string_view child_name) const;       // its text without spaces around it, or ""
 };
 
 // The root element. Empty unless the whole document is there and well-formed.
-std::optional<XmlElement> parseXml(std::string_view document);
+std::optional<XmlElement> ParseXml(std::string_view document);
 
-std::string xmlEscape(std::string_view text);
+std::string XmlEscape(std::string_view text);

@@ -85,8 +85,8 @@ bool ReadRequest(int connection, std::string& buffer, StoreRequest& request) {
   std::getline(head, line);
   while (std::getline(head, line)) {
     const size_t colon = line.find(':');
-    request.headers[toLower(line.substr(0, colon))] =
-        trim(line.substr(colon + 1));
+    request.headers[ToLower(line.substr(0, colon))] =
+        Trim(line.substr(colon + 1));
   }
   ParseTarget(target, request);
   const auto length = request.headers.find("content-length");
@@ -120,7 +120,7 @@ StoreReply ErrorReply(int status, const std::string& code) {
 }  // namespace
 
 std::string FakeEtag(const std::string& data) {
-  return strFormat("\"%016zx\"", std::hash<std::string>()(data));
+  return StrFormat("\"%016zx\"", std::hash<std::string>()(data));
 }
 
 FakeStore::FakeStore(FakeNic* nic) : nic_(nic) {
@@ -167,8 +167,8 @@ S3Config FakeStore::Config(size_t paths) const {
   config.endpoints = {{false, "127.0.0.1", port_, {"127.0.0.1"}}};
   config.paths.assign(paths, Path{0, "127.0.0.1"});
   config.region = "us-east-1";
-  config.accessKey = "fake";
-  config.secretKey = "fake";
+  config.access_key = "fake";
+  config.secret_key = "fake";
   return config;
 }
 
@@ -278,7 +278,7 @@ StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
   const auto token = request.headers.find("x-amz-rdma-token");
   TokenInfo info;
   if (request.method == "PUT" && nic_ && token != request.headers.end() &&
-      decodeToken(token->second, info)) {
+      DecodeToken(token->second, info)) {
     request.body = nic_->Read(info);
     if (request.body.size() != info.size) {
       // A failed RDMA READ is an error on the server too.
@@ -368,13 +368,13 @@ StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
     reply.status = 206;
     reply.body = data.substr(first, last - first + 1);
     reply.headers["Content-Range"] =
-        strFormat("bytes %llu-%llu/%zu", first, first + reply.body.size() - 1,
+        StrFormat("bytes %llu-%llu/%zu", first, first + reply.body.size() - 1,
              data.size());
   }
   const auto token = request.headers.find("x-amz-rdma-token");
   TokenInfo info;
   if (nic_ && token != request.headers.end() &&
-      decodeToken(token->second, info)) {
+      DecodeToken(token->second, info)) {
     // Like real servers, it reports success even if the RDMA WRITE failed.
     const uint64_t size = fault.rdma_bytes.value_or(reply.body.size());
     nic_->Write(info, std::string_view(reply.body).substr(0, size));
@@ -395,7 +395,7 @@ StoreReply FakeStore::List(const StoreRequest& request) {
       request.Has("prefix") ? request.query.at("prefix") : "";
   for (const auto& [key, data] : objects_) {
     if (key.starts_with(prefix)) {
-      reply.body += "<Contents><Key>" + uriEncode(key, true) +
+      reply.body += "<Contents><Key>" + UriEncode(key, true) +
                     "</Key><LastModified>2026-01-01T00:00:00.000Z"
                     "</LastModified><Size>" +
                     std::to_string(data.size()) + "</Size></Contents>";

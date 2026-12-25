@@ -31,7 +31,7 @@ class FakeRegistration : public RdmaBuffer {
 
   ~FakeRegistration() override { End(); }
 
-  void revoke() override {
+  void Revoke() override {
     if (nic_.revocations_until_failure >= 0 &&
         nic_.revocations_until_failure-- == 0) {
       nic_.revocations_until_failure = -1;
@@ -40,13 +40,13 @@ class FakeRegistration : public RdmaBuffer {
     End();
   }
 
-  std::string token(uint64_t offset, uint64_t size, size_t) override {
+  std::string Token(uint64_t offset, uint64_t size, size_t) override {
     if (size == 0 || offset + size > size_) {
       throw Error("no token for a range outside of the buffer");
     }
     static constexpr uint8_t kGid[16] = {0, 0, 0,    0,    0,   0, 0, 0,
                                          0, 0, 0xff, 0xff, 127, 0, 0, 1};
-    return formatToken(address_ + offset, static_cast<uint32_t>(size), key_, 0,
+    return FormatToken(address_ + offset, static_cast<uint32_t>(size), key_, 0,
                        7, kGid);
   }
 
@@ -69,7 +69,7 @@ class FakeRegistration : public RdmaBuffer {
   bool alive_ = true;
 };
 
-std::unique_ptr<RdmaBuffer> FakeNic::registerBuffer(void* buf, uint64_t size) {
+std::unique_ptr<RdmaBuffer> FakeNic::RegisterBuffer(void* buf, uint64_t size) {
   if (registrations_until_failure >= 0 && registrations_until_failure-- == 0) {
     registrations_until_failure = -1;
     throw Error("injected registration failure");

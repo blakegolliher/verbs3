@@ -19,8 +19,8 @@ namespace verbs3 {
 
 class FakeNic : public Rdma {
  public:
-  std::unique_ptr<RdmaBuffer> registerBuffer(void* buf, uint64_t size) override;
-  std::string describe() const override { return "fake NIC"; }
+  std::unique_ptr<RdmaBuffer> RegisterBuffer(void* buf, uint64_t size) override;
+  std::string Describe() const override { return "fake NIC"; }
 
   // The server's side. Moves what lies within the registration that the token
   // names, and returns how many bytes that were: 0 after a revocation.

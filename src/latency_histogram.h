@@ -9,27 +9,27 @@
 // than half a percent. Keeping the numbers themselves would take gigabytes for an hour of small requests.
 class LatencyHistogram {
 public:
-    LatencyHistogram() : buckets(BUCKETS) {}
+    LatencyHistogram() : buckets_(kBuckets) {}
 
-    void add(double seconds);
-    void add(const LatencyHistogram& other);
-    void clear();
+    void Add(double seconds);
+    void Add(const LatencyHistogram& other);
+    void Clear();
 
-    uint64_t count() const { return total; }
+    uint64_t count() const { return total_; }
     // The nearest rank: the smallest latency that at least this share of the requests didn't exceed, in seconds.
     // Nothing if there were no requests.
-    std::optional<double> percentile(double share) const;
+    std::optional<double> Percentile(double share) const;
 
 private:
     // Latencies in nanoseconds. The first 128 have a bucket each. After that, 128 equal buckets cover the range from each
     // power of two to the next one. Everything from 73 minutes on is in the last bucket.
-    static constexpr int STEP_BITS = 7, VALUE_BITS = 42;
-    static constexpr uint64_t STEPS = 1 << STEP_BITS;
-    static constexpr uint64_t BUCKETS = (VALUE_BITS - STEP_BITS + 1) * STEPS;
+    static constexpr int kStepBits = 7, kValueBits = 42;
+    static constexpr uint64_t kSteps = 1 << kStepBits;
+    static constexpr uint64_t kBuckets = (kValueBits - kStepBits + 1) * kSteps;
 
-    static uint64_t bucketOf(uint64_t nanoseconds);
-    static double middleOf(uint64_t bucket); // in nanoseconds
+    static uint64_t BucketOf(uint64_t nanoseconds);
+    static double MiddleOf(uint64_t bucket); // in nanoseconds
 
-    std::vector<uint64_t> buckets;
-    uint64_t total = 0;
+    std::vector<uint64_t> buckets_;
+    uint64_t total_ = 0;
 };

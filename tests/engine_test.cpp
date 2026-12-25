@@ -24,7 +24,7 @@ class ListSource : public Source {
     }
   }
 
-  bool next(Task& task, char* buffer) override {
+  bool Next(Task& task, char* buffer) override {
     const size_t i = next_++;
     if (i >= keys_.size()) {
       return false;
@@ -41,7 +41,7 @@ class ListSource : public Source {
     return true;
   }
 
-  FinishAction finish(Task& task, const S3Response&, char* buffer) override {
+  FinishAction Finish(Task& task, const S3Response&, char* buffer) override {
     if (transfer_ == Transfer::kDownload) {
       EXPECT(std::string(buffer, task.len) == objects_.at(task.req.key));
     }
@@ -63,7 +63,7 @@ EngineConfig SmallEngine() {
   EngineConfig config;
   config.buffers.threads = 1;
   config.buffers.concurrency = 2;
-  config.buffers.requestSize = 1 << 20;
+  config.buffers.request_size = 1 << 20;
   return config;
 }
 
@@ -78,7 +78,7 @@ TEST(EmptyObjectsNeedNoToken) {
   Engine engine(config, SmallEngine(), &nic);
   for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
     ListSource source(transfer, objects);
-    engine.run(source);
+    engine.Run(source);
     EXPECT_EQ(source.finished(), 2u);
   }
   EXPECT(store.objects() == objects);
@@ -98,14 +98,14 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
   Engine engine(config, SmallEngine(), &nic);
 
   ListSource upload(Transfer::kUpload, objects);
-  EXPECT_ERROR(engine.run(upload), "it ignored the RDMA token");
+  EXPECT_ERROR(engine.Run(upload), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("PUT"), 1u);
   EXPECT_EQ(store.log()[0].headers.count("x-amz-rdma-token"), 1u);
   EXPECT_EQ(store.objects().at("object"), "");
 
   store.Put("object", "some data");
   ListSource download(Transfer::kDownload, objects);
-  EXPECT_ERROR(engine.run(download), "it ignored the RDMA token");
+  EXPECT_ERROR(engine.Run(download), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("GET"), 1u);
   EXPECT_EQ(upload.finished() + download.finished(), 0u);
 }
@@ -118,7 +118,7 @@ TEST(DownloadOfAnEmptyObjectRefusesData) {
   const S3Config config = store.Config();
   Engine engine(config, SmallEngine(), nullptr);
   ListSource source(Transfer::kDownload, expected);
-  EXPECT_ERROR(engine.run(source), "more than the expected 0 bytes");
+  EXPECT_ERROR(engine.Run(source), "more than the expected 0 bytes");
   EXPECT_EQ(source.finished(), 0u);
 }
 
@@ -129,12 +129,12 @@ TEST(RdmaNeedsRegisteredBuffers) {
   std::map<std::string, std::string> objects = {{"object", "some data"}};
   const S3Config config = store.Config();
   Engine engine(config, SmallEngine(), nullptr);
-  EXPECT_ERROR(engine.setTransport(Transport::kRdma), "no RDMA");
+  EXPECT_ERROR(engine.SetTransport(Transport::kRdma), "no RDMA");
   EXPECT(store.log().empty());
 
-  engine.setTransport(Transport::kTcp);
+  engine.SetTransport(Transport::kTcp);
   ListSource source(Transfer::kUpload, objects);
-  engine.run(source);
+  engine.Run(source);
   EXPECT_EQ(source.finished(), 1u);
   EXPECT(store.objects() == objects);
 }
@@ -146,13 +146,13 @@ TEST(TransportCanChangeBetweenRuns) {
   const S3Config config = store.Config();
   Engine engine(config, SmallEngine(), &nic);  // starts with RDMA
   ListSource first(Transfer::kUpload, objects);
-  engine.run(first);
-  engine.setTransport(Transport::kTcp);
+  engine.Run(first);
+  engine.SetTransport(Transport::kTcp);
   ListSource second(Transfer::kUpload, objects);
-  engine.run(second);
-  engine.setTransport(Transport::kRdma);
+  engine.Run(second);
+  engine.SetTransport(Transport::kRdma);
   ListSource third(Transfer::kDownload, objects);
-  engine.run(third);
+  engine.Run(third);
 
   const std::vector<StoreRequest> log = store.log();
   EXPECT_EQ(log.size(), 3u);
@@ -166,7 +166,7 @@ class ImpossibleSource : public Source {
  public:
   ImpossibleSource(Transfer transfer, size_t len)
       : transfer_(transfer), len_(len) {}
-  bool next(Task& task, char*) override {
+  bool Next(Task& task, char*) override {
     task.req.method = "GET";
     task.req.bucket = "bucket";
     task.req.key = "object";
@@ -185,17 +185,17 @@ TEST(TasksHaveToFitIntoTheBuffer) {
   FakeStore store;
   const S3Config config = store.Config();
   Engine engine(config, SmallEngine(), nullptr);
-  const size_t size = engine.buffers().bufferSize();
+  const size_t size = engine.buffers().BufferSize();
   store.Put("object", std::string(size, 'x'));
   ImpossibleSource too_long(Transfer::kDownload, size + 1);
-  EXPECT_ERROR(engine.run(too_long), "doesn't fit");
+  EXPECT_ERROR(engine.Run(too_long), "doesn't fit");
   ImpossibleSource without_transfer(Transfer::kNone, 1);
-  EXPECT_ERROR(engine.run(without_transfer), "doesn't fit");
+  EXPECT_ERROR(engine.Run(without_transfer), "doesn't fit");
   EXPECT(store.log().empty());
 
   std::map<std::string, std::string> objects = store.objects();
   ListSource largest(Transfer::kDownload, objects);
-  engine.run(largest);
+  engine.Run(largest);
   EXPECT_EQ(largest.finished(), 1u);
 }
 

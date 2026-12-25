@@ -25,10 +25,10 @@ std::optional<uint64_t> Change(const std::string& file, uint64_t before,
   FakeSystem system;
   system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
   system.SetCounter("mlx5_0", 1, file, std::to_string(before));
-  const auto first = readCounters(system.Nics(), system.root());
+  const auto first = ReadCounters(system.Nics(), system.root());
   system.SetCounter("mlx5_0", 1, file, std::to_string(after));
   const auto changes =
-      changesBetween(first, readCounters(system.Nics(), system.root()));
+      ChangesBetween(first, ReadCounters(system.Nics(), system.root()));
   EXPECT_EQ(changes.size(), 1u);
   EXPECT_EQ(changes.at(0).by.size(), 1u);
   return changes.at(0).by.at(file.substr(file.find('/') + 1));
@@ -59,12 +59,12 @@ TEST(MissingIsNotZero) {
   system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
   system.SetCounter("mlx5_0", 1, kWrites, "10");
   system.SetCounter("mlx5_0", 1, kReceived, "not a number");
-  const auto before = readCounters(system.Nics(), system.root());
+  const auto before = ReadCounters(system.Nics(), system.root());
   EXPECT_EQ(before.at(0).values.size(), 1u);
   system.RemoveCounter("mlx5_0", 1, kWrites);
   system.SetCounter("mlx5_0", 1, kReceived, "5");
-  const auto after = readCounters(system.Nics(), system.root());
-  const auto changes = changesBetween(before, after);
+  const auto after = ReadCounters(system.Nics(), system.root());
+  const auto changes = ChangesBetween(before, after);
   EXPECT(!changes.at(0).by.at("rx_write_requests").has_value());
   EXPECT(!changes.at(0).by.at("port_rcv_data").has_value());
   EXPECT_EQ(changes.at(0).by.count("rx_read_requests"), 0u);
@@ -82,13 +82,13 @@ TEST(PortsStayApart) {
   set("mlx5_0", 1, 10);
   set("mlx5_0", 2, 1000);
   set("mlx5_1", 1, 0);
-  const auto before = readCounters(system.Nics(), system.root());
+  const auto before = ReadCounters(system.Nics(), system.root());
   EXPECT_EQ(before.size(), 3u);
   set("mlx5_0", 1, 11);
   set("mlx5_0", 2, 5);  // a reset of one port says nothing about the others
   set("mlx5_1", 1, 33);
-  const auto after = readCounters(system.Nics(), system.root());
-  const auto changes = changesBetween(before, after);
+  const auto after = ReadCounters(system.Nics(), system.root());
+  const auto changes = ChangesBetween(before, after);
   EXPECT_EQ(changes.size(), 3u);
   EXPECT_EQ(changes.at(0).port, "mlx5_0 port 1");
   EXPECT_EQ(changes.at(0).by.at("rx_write_requests").value(), 1u);
@@ -97,13 +97,13 @@ TEST(PortsStayApart) {
   EXPECT_EQ(changes.at(2).port, "mlx5_1 port 1");
   EXPECT_EQ(changes.at(2).by.at("rx_write_requests").value(), 33u);
   // A port that isn't there any more
-  const auto fewer = changesBetween(before, {after.at(0), after.at(2)});
+  const auto fewer = ChangesBetween(before, {after.at(0), after.at(2)});
   EXPECT_EQ(fewer.size(), 3u);
   EXPECT(!fewer.at(1).by.at("rx_write_requests").has_value());
 }
 
 TEST(TextSaysWhatItKnows) {
-  const std::string text = counterText({{"mlx5_0 port 1",
+  const std::string text = CounterText({{"mlx5_0 port 1",
                                          {{"port_rcv_data", 3 << 20},
                                           {"rx_write_requests", 3},
                                           {"out_of_sequence", 2},

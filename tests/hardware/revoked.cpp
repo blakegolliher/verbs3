@@ -37,24 +37,24 @@ class RevokedTest {
 
   bool Run() {
     char* data = NewBuffer();
-    fillRandom(data, kSize);
-    const auto data_registration = rdma_.registerBuffer(data, kSize);
-    const std::string upload_token = data_registration->token(0, kSize, nic_);
+    FillRandom(data, kSize);
+    const auto data_registration = rdma_.RegisterBuffer(data, kSize);
+    const std::string upload_token = data_registration->Token(0, kSize, nic_);
     const std::string problem =
-        rdmaProblem(Send("PUT", object_, upload_token), true, kSize);
+        RdmaProblem(Send("PUT", object_, upload_token), true, kSize);
     Check(problem.empty(), "upload", problem);
     PrintKeyReuse();
 
     char* old = NewBuffer();
-    auto old_registration = rdma_.registerBuffer(old, kSize);
+    auto old_registration = rdma_.RegisterBuffer(old, kSize);
     for (int round = 1; round <= kRounds; ++round) {
       std::printf("round %d\n", round);
-      const std::string stale = old_registration->token(0, kSize, nic_);
+      const std::string stale = old_registration->Token(0, kSize, nic_);
       char* fresh = NewBuffer();
-      auto fresh_registration = rdma_.registerBuffer(fresh, kSize);
+      auto fresh_registration = rdma_.RegisterBuffer(fresh, kSize);
       old_registration.reset();
       UseStaleToken(stale, old, fresh);
-      CheckNextDownload(fresh_registration->token(0, kSize, nic_), fresh, data);
+      CheckNextDownload(fresh_registration->Token(0, kSize, nic_), fresh, data);
       std::memset(fresh, kUntouched, kSize);
       old = fresh;
       old_registration = std::move(fresh_registration);
@@ -93,16 +93,16 @@ class RevokedTest {
     request.bucket = bucket_;
     request.key = key;
     request.payload = RdmaTransfer{token, kSize};
-    return connection_.run(request);
+    return connection_.Run(request);
   }
 
   void PrintKeyReuse() {
     char* buffer = NewBuffer();
     TokenInfo first;
     TokenInfo second;
-    decodeToken(rdma_.registerBuffer(buffer, kSize)->token(0, kSize, nic_),
+    DecodeToken(rdma_.RegisterBuffer(buffer, kSize)->Token(0, kSize, nic_),
                 first);
-    decodeToken(rdma_.registerBuffer(buffer, kSize)->token(0, kSize, nic_),
+    DecodeToken(rdma_.RegisterBuffer(buffer, kSize)->Token(0, kSize, nic_),
                 second);
     std::printf(
         "  note  registering the same memory twice gave the keys 0x%x, 0x%x\n",
@@ -111,30 +111,30 @@ class RevokedTest {
 
   void UseStaleToken(const std::string& stale, const char* old,
                      const char* fresh) {
-    const double start = now();
+    const double start = Now();
     const S3Response response = Send("GET", object_, stale);
     // The server may claim success here, see src/arrival.h.
     std::printf(
         "  note  download with a revoked token: HTTP %ld, "
         "x-amz-rdma-reply %s (%.3f s)\n",
-        response.status, response.header("x-amz-rdma-reply").c_str(),
-        now() - start);
+        response.status, response.Header("x-amz-rdma-reply").c_str(),
+        Now() - start);
     Check(Changes(old).empty(), "the old buffer is untouched", Changes(old));
     Check(Changes(fresh).empty(), "the new buffer is untouched",
           Changes(fresh));
     const std::string problem =
-        rdmaProblem(Send("PUT", failed_upload_, stale), true, kSize);
+        RdmaProblem(Send("PUT", failed_upload_, stale), true, kSize);
     Check(!problem.empty(), "upload with a revoked token fails:", problem);
   }
 
   void CheckNextDownload(const std::string& token, const char* buffer,
                          const char* want) {
-    const double start = now();
+    const double start = Now();
     const std::string problem =
-        rdmaProblem(Send("GET", object_, token), false, kSize);
+        RdmaProblem(Send("GET", object_, token), false, kSize);
     Check(problem.empty() && std::memcmp(want, buffer, kSize) == 0,
           "the next download works",
-          problem + strFormat(" (%.3f s)", now() - start));
+          problem + StrFormat(" (%.3f s)", Now() - start));
   }
 
   Rdma& rdma_;

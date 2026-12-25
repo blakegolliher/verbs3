@@ -4,7 +4,7 @@
 
 #include "util.h"
 
-S3Url parseS3Url(const std::string& url)
+S3Url ParseS3Url(const std::string& url)
 {
     const std::string rest = url.starts_with("s3://") ? url.substr(5) : "";
     const size_t slash = rest.find('/');
@@ -14,9 +14,9 @@ S3Url parseS3Url(const std::string& url)
     return u;
 }
 
-S3Url parseS3Prefix(const std::string& url)
+S3Url ParseS3Prefix(const std::string& url)
 {
-    S3Url u = parseS3Url(url);
+    S3Url u = ParseS3Url(url);
     if(!u.key.empty() && u.key.back() != '/')
         u.key += '/';
     return u;

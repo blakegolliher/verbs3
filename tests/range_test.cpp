@@ -9,9 +9,9 @@ namespace {
 
 // W03.03
 TEST(ContentRangesMustBeCompleteAndPossible) {
-  EXPECT(parseContentRange("bytes 0-0/1") == (ContentRange{0, 0, 1}));
-  EXPECT(parseContentRange("bytes 5-9/10") == (ContentRange{5, 9, 10}));
-  EXPECT(parseContentRange("bytes 0-18446744073709551614/18446744073709551615") ==
+  EXPECT(ParseContentRange("bytes 0-0/1") == (ContentRange{0, 0, 1}));
+  EXPECT(ParseContentRange("bytes 5-9/10") == (ContentRange{5, 9, 10}));
+  EXPECT(ParseContentRange("bytes 0-18446744073709551614/18446744073709551615") ==
          (ContentRange{0, UINT64_MAX - 1, UINT64_MAX}));
   for (const char* text :
        {"", "bytes", "bytes ", "bytes 5-9", "bytes 5-9/", "bytes 5-9/*",
@@ -20,7 +20,7 @@ TEST(ContentRangesMustBeCompleteAndPossible) {
         "bytes 5-9/10x", "bytes +5-9/10", "bytes=5-9/10", "items 5-9/10",
         "5-9/10", "bytes 5/9-10", "bytes 5-9-9/10", "bytes 5-9/10/10",
         "bytes 0-18446744073709551616/18446744073709551617"}) {
-    EXPECT(!parseContentRange(text));
+    EXPECT(!ParseContentRange(text));
   }
 }
 
@@ -36,7 +36,7 @@ class RangeReply {
     }
   }
   std::string Problem(bool rdma) const {
-    return rangeProblem({5, 5, 20, "\"a\""}, response_, rdma);
+    return RangeProblem({5, 5, 20, "\"a\""}, response_, rdma);
   }
 
  private:
@@ -67,9 +67,9 @@ TEST(RangesOverRdmaNeedTheSameEvidence) {
 }
 
 TEST(OnlyStrongEtagsIdentifyAVersion) {
-  EXPECT(identifiesVersion("\"a\""));
-  EXPECT(!identifiesVersion(""));
-  EXPECT(!identifiesVersion("W/\"a\""));
+  EXPECT(IdentifiesVersion("\"a\""));
+  EXPECT(!IdentifiesVersion(""));
+  EXPECT(!IdentifiesVersion("W/\"a\""));
 }
 
 }  // namespace

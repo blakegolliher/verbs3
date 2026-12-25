@@ -51,7 +51,7 @@ class FakeSystem {
     std::filesystem::remove(root_ / "class/infiniband" / device / "ports" /
                             std::to_string(port) / file);
   }
-  std::vector<Nic> Nics() const { return roceNics(root_); }
+  std::vector<Nic> Nics() const { return RoceNics(root_); }
   std::string root() const { return root_; }
 
  private:
@@ -60,7 +60,7 @@ class FakeSystem {
     if (sscanf(text.c_str(), "%u.%u.%u.%u", b, b + 1, b + 2, b + 3) != 4) {
       return text;
     }
-    return strFormat("0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x", b[0], b[1],
+    return StrFormat("0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x", b[0], b[1],
                 b[2], b[3]);
   }
   static void Write(const std::filesystem::path& file,

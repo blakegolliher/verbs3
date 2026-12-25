@@ -24,4 +24,4 @@ struct PhaseResult {
 };
 
 // A table with a column for each phase, and notes. What wasn't measured is "n/a", and never a number.
-std::string resultTable(const std::vector<PhaseResult>& results);
+std::string ResultTable(const std::vector<PhaseResult>& results);

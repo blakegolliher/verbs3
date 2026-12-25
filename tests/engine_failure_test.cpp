@@ -33,7 +33,7 @@ class JobSource : public Source {
   explicit JobSource(Transfer transfer) : transfer_(transfer) {}
   ~JobSource() override { transfer_ = Transfer::kNone; }
 
-  bool next(Task& task, char*) override {
+  bool Next(Task& task, char*) override {
     const size_t object = next_++;
     if (object >= kObjects) {
       return false;
@@ -46,23 +46,23 @@ class JobSource : public Source {
     task.len = DataOf(object).size();
     return true;
   }
-  bool needsFill(const Task&) override {
+  bool NeedsFill(const Task&) override {
     return transfer_ == Transfer::kUpload;
   }
-  void fill(Task& task, char* buffer, S3Conn&) override {
+  void Fill(Task& task, char* buffer, S3Conn&) override {
     if (task.item == fail_at) {
       throw Error("injected fill failure");
     }
     std::memcpy(buffer, DataOf(task.item).data(), task.len);
   }
-  FinishAction finish(Task&, const S3Response&, char*) override {
+  FinishAction Finish(Task&, const S3Response&, char*) override {
     if (transfer_ == Transfer::kDownload) {
       return FinishAction::kDrain;
     }
     ++done_;
     return FinishAction::kComplete;
   }
-  void drain(Task& task, char* buffer, S3Conn&) override {
+  void Drain(Task& task, char* buffer, S3Conn&) override {
     if (task.item == fail_at) {
       throw 42;  // not even an exception
     }
@@ -89,8 +89,8 @@ class Fixture {
     config_ = store_->Config();
     engine_config_.buffers.threads = 2;
     engine_config_.buffers.concurrency = 3;
-    engine_config_.buffers.requestSize = kSize;
-    engine_config_.retryDelay = [](int) { return 0.001; };
+    engine_config_.buffers.request_size = kSize;
+    engine_config_.retry_delay = [](int) { return 0.001; };
   }
 
   void MakeEngine() {
@@ -103,7 +103,7 @@ class Fixture {
   void Run(Transfer transfer, size_t fail_at = SIZE_MAX) {
     auto source = std::make_unique<JobSource>(transfer);
     source->fail_at = fail_at;
-    engine_->run(*source);
+    engine_->Run(*source);
     if (!source->AllRight()) {
       throw Error("the engine reported a success that is none");
     }
@@ -134,7 +134,7 @@ void ExpectNothingLeft(const Fixture& fixture, const std::string& after) {
                      fixture.nic.live_registrations() == 0;
   if (!clean) {
     EXPECT_EQ(
-        strFormat("%lld bytes, %d multi and %d easy handles, %zu "
+        StrFormat("%lld bytes, %d multi and %d easy handles, %zu "
              "registrations are left after ",
              static_cast<long long>(left.mapped_bytes), left.multi_handles,
              left.easy_handles, fixture.nic.live_registrations()) +
@@ -163,10 +163,10 @@ void FailEveryCall(Call call, const std::string& reason, bool rdma,
   for (int n = 1; n <= total; n += step) {
     for (const bool all_later_ones : {false, true}) {
       const std::string what =
-          strFormat("%s %d of %d%s", NameOf(call), n, total,
+          StrFormat("%s %d of %d%s", NameOf(call), n, total,
                all_later_ones ? " and all later ones" : "");
       Fixture fixture(rdma);
-      const double start = now();
+      const double start = Now();
       std::string message;
       FailNth(call, n, all_later_ones);
       try {
@@ -176,7 +176,7 @@ void FailEveryCall(Call call, const std::string& reason, bool rdma,
         message = e.what();
       }
       StopFailing();
-      if (now() - start > kSoon) {
+      if (Now() - start > kSoon) {
         EXPECT_EQ(what + " took too long", "");
       }
       if (!message.empty()) {

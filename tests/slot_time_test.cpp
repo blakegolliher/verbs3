@@ -20,13 +20,13 @@ constexpr double kDelay = 0.06;
 constexpr auto kSleep = std::chrono::milliseconds(60);
 constexpr size_t kTasks = 4;
 
-// Uploads whose fill() does what a test wants
+// Uploads whose Fill() does what a test wants
 class Uploads : public Source {
  public:
   explicit Uploads(std::function<void(S3Conn&)> on_fill, size_t tasks = kTasks)
       : on_fill_(std::move(on_fill)), tasks_(tasks) {}
 
-  bool next(Task& task, char*) override {
+  bool Next(Task& task, char*) override {
     const size_t i = next_++;
     task.req.method = "PUT";
     task.req.bucket = "bucket";
@@ -35,8 +35,8 @@ class Uploads : public Source {
     task.len = 100;
     return i < tasks_;
   }
-  bool needsFill(const Task&) override { return true; }
-  void fill(Task&, char*, S3Conn& control) override { on_fill_(control); }
+  bool NeedsFill(const Task&) override { return true; }
+  void Fill(Task&, char*, S3Conn& control) override { on_fill_(control); }
 
  private:
   const std::function<void(S3Conn&)> on_fill_;
@@ -58,12 +58,12 @@ RunStats Run(const Setting& setting) {
   EngineConfig config;
   config.buffers.threads = 1;
   config.buffers.concurrency = setting.slots;
-  config.buffers.requestSize = 100;
-  config.retryDelay = setting.retry_delay;
+  config.buffers.request_size = 100;
+  config.retry_delay = setting.retry_delay;
   const S3Config s3 = store.Config();
   Engine engine(s3, config, nullptr);
   Uploads source(setting.on_fill, setting.tasks);
-  return engine.run(source);
+  return engine.Run(source);
 }
 
 // `want` in one number, and next to nothing in all others.
@@ -73,7 +73,7 @@ void ExpectOnly(const RunStats& stats, double SlotSeconds::* grown,
   for (double SlotSeconds::* const part :
        {&SlotSeconds::queue, &SlotSeconds::files, &SlotSeconds::control,
         &SlotSeconds::data, &SlotSeconds::backoff}) {
-    const double seconds = stats.slotSeconds.*part;
+    const double seconds = stats.slot_seconds.*part;
     sum += seconds;
     if (part == grown) {
       EXPECT(seconds >= want);
@@ -98,8 +98,8 @@ TEST(ControlRequests) {
     request.method = "HEAD";
     request.bucket = "bucket";
     request.key = "control";
-    control.run(request);
-    control.pause(kDelay / 2);  // between two attempts of such a request
+    control.Run(request);
+    control.Pause(kDelay / 2);  // between two attempts of such a request
   };
   setting.faults = [](const StoreRequest& request) {
     Fault fault;
@@ -147,29 +147,29 @@ TEST(WaitingForAnIoThread) {
   setting.on_fill = [](S3Conn&) { std::this_thread::sleep_for(kSleep); };
   const RunStats stats = Run(setting);
   EXPECT_EQ(stats.slots, 32u);
-  EXPECT(stats.slotSeconds.queue >= 16 * kDelay * 0.9);
-  EXPECT(stats.slotSeconds.files >= 32 * kDelay);
-  EXPECT(stats.slotSeconds.data < 16 * kDelay);
+  EXPECT(stats.slot_seconds.queue >= 16 * kDelay * 0.9);
+  EXPECT(stats.slot_seconds.files >= 32 * kDelay);
+  EXPECT(stats.slot_seconds.data < 16 * kDelay);
 }
 
 TEST(RunsDoNotAddUp) {
   FakeStore store;
   EngineConfig config;
-  config.buffers.requestSize = 100;
+  config.buffers.request_size = 100;
   const S3Config s3 = store.Config();
   Engine engine(s3, config, nullptr);
   Uploads slow([](S3Conn&) { std::this_thread::sleep_for(kSleep); });
-  EXPECT(engine.run(slow).slotSeconds.files >= kTasks * kDelay);
+  EXPECT(engine.Run(slow).slot_seconds.files >= kTasks * kDelay);
   Uploads fast([](S3Conn&) {});
-  EXPECT(engine.run(fast).slotSeconds.files < kDelay);
+  EXPECT(engine.Run(fast).slot_seconds.files < kDelay);
 }
 
 TEST(TextHasItsUnitAndDenominator) {
   RunStats stats;
   stats.slots = 16;
   stats.seconds = 2;
-  stats.slotSeconds = {8, 4, 2, 12, 1};  // of 32
-  const std::string text = slotTimeText(stats);
+  stats.slot_seconds = {8, 4, 2, 12, 1};  // of 32
+  const std::string text = SlotTimeText(stats);
   for (const char* line :
        {"16 request slots", "average over 2.00 s", " 4.00  waited for an I/O",
         " 2.00  read or wrote files", " 1.00  made control requests",
@@ -179,7 +179,7 @@ TEST(TextHasItsUnitAndDenominator) {
       EXPECT_EQ(text, line);
     }
   }
-  EXPECT_EQ(slotTimeText(RunStats{}), "");
+  EXPECT_EQ(SlotTimeText(RunStats{}), "");
 }
 
 }  // namespace

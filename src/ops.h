@@ -24,12 +24,12 @@ enum class Answer {
     kPermanentError,
     kUnclear, // there was no answer, or none that makes sense, so the server may or may not have acted
 };
-Answer classify(const S3Response& r); // by the status and the error code, without looking for an error behind a success
+Answer Classify(const S3Response& r); // by the status and the error code, without looking for an error behind a success
 
 // Is a data request that failed worth another attempt? Not if the server declines RDMA.
-bool retryable(const S3Response& r, bool rdma);
+bool Retryable(const S3Response& r, bool rdma);
 
-std::optional<ObjectInfo> headObject(S3Conn& c, const std::string& bucket, const std::string& key);
+std::optional<ObjectInfo> HeadObject(S3Conn& c, const std::string& bucket, const std::string& key);
 
 struct ListedObject {
     std::string key;
@@ -40,26 +40,26 @@ struct ListingPage {
     std::vector<ListedObject> objects;
     std::string next; // the token to ask for the next page with, empty: this is the last one
 };
-ListingPage parseListingPage(const XmlElement& root); // throws Error if anything in it is missing or makes no sense
+ListingPage ParseListingPage(const XmlElement& root); // throws Error if anything in it is missing or makes no sense
 // Calls visit() for every object with this prefix. It never holds more than one page, however many objects there are.
-void listObjects(S3Conn& c, const std::string& bucket, const std::string& prefix,
+void ListObjects(S3Conn& c, const std::string& bucket, const std::string& prefix,
     const std::function<void(const ListedObject&)>& visit);
 
 struct VersioningStatus {
     bool known = false;
     std::string text; // "", "Enabled" or "Suspended", or why it isn't known
 };
-VersioningStatus getVersioningStatus(S3Conn& c, const std::string& bucket);
+VersioningStatus GetVersioningStatus(S3Conn& c, const std::string& bucket);
 
 // Without a version, deletes the current object. Returns what went wrong, or an empty string.
-std::string deleteObject(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& version = "");
+std::string DeleteObject(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& version = "");
 
-std::string createUpload(S3Conn& c, const std::string& bucket, const std::string& key);
+std::string CreateUpload(S3Conn& c, const std::string& bucket, const std::string& key);
 // Returns only if the server confirmed that the object is complete. Throws OutcomeUnknown if nobody can tell, and any
 // other Error if it certainly is not.
-void completeUpload(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& id,
+void CompleteUpload(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& id,
     const std::vector<std::string>& etags);
 struct OutcomeUnknown : Error {
     using Error::Error;
 };
-bool abortUpload(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& id);
+bool AbortUpload(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& id);

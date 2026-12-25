@@ -19,9 +19,9 @@ int main(int argc, char** argv) {
     settings.seconds = verbs3::ParseSeconds(argv[2]);
     Options options;
     options.nics = argc == 4 ? argv[3] : "";
-    installSignalHandlers();
+    InstallSignalHandlers();
     const Session session(options);
-    std::fputs(session.about().c_str(), stdout);
+    std::fputs(session.About().c_str(), stdout);
     return verbs3::RunSoakTest(
         {session.s3, session.nics, *session.rdma, parent}, settings);
   });

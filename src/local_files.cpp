@@ -12,61 +12,61 @@
 
 namespace fs = std::filesystem;
 
-static bool same(const timespec& a, const timespec& b)
+static bool Same(const timespec& a, const timespec& b)
 {
     return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
 }
 
-bool FileState::sameContent(const FileState& other) const
+bool FileState::SameContent(const FileState& other) const
 {
-    return size == other.size && same(modified, other.modified);
+    return size == other.size && Same(modified, other.modified);
 }
 
 bool FileState::operator==(const FileState& other) const
 {
-    return sameContent(other) && same(changed, other.changed) && device == other.device && inode == other.inode;
+    return SameContent(other) && Same(changed, other.changed) && device == other.device && inode == other.inode;
 }
 
-static FileState stateOf(const struct stat& st)
+static FileState StateOf(const struct stat& st)
 {
     return {uint64_t(st.st_size), st.st_mtim, st.st_ctim, st.st_dev, st.st_ino};
 }
 
-FileState stateOf(const std::string& path)
+FileState StateOf(const std::string& path)
 {
     struct stat st{};
     if(stat(path.c_str(), &st))
-        throwSystemError(errno, "cannot read " + path);
-    return stateOf(st);
+        ThrowSystemError(errno, "cannot read " + path);
+    return StateOf(st);
 }
 
-FileState stateOf(int fd, const std::string& path)
+FileState StateOf(int fd, const std::string& path)
 {
     struct stat st{};
     if(fstat(fd, &st))
-        throwSystemError(errno, "cannot read " + path);
-    return stateOf(st);
+        ThrowSystemError(errno, "cannot read " + path);
+    return StateOf(st);
 }
 
-LocalFile* FileSet::find(const std::string& name)
+LocalFile* FileSet::Find(const std::string& name)
 {
     const auto found = std::lower_bound(files.begin(), files.end(), name,
         [](const LocalFile& f, const std::string& wanted) { return f.name < wanted; });
     return found != files.end() && found->name == name ? &*found : nullptr;
 }
 
-Directory readDirectory(const std::string& path)
+Directory ReadDirectory(const std::string& path)
 {
     Directory result;
     const fs::path root = path;
     result.content.directory = (root / "").string();
     for(const auto& entry : fs::recursive_directory_iterator(root)) {
-        throwIfInterrupted();
+        ThrowIfInterrupted();
         const std::string name = entry.path().lexically_relative(root).string();
         if(entry.is_symlink())
             result.skipped.push_back(name + " (symlink)");
         else if(entry.is_regular_file())
-            result.content.files.push_back({name, stateOf(entry.path().string())});
+            result.content.files.push_back({name, StateOf(entry.path().string())});
         else if(!entry.is_directory())
             result.skipped.push_back(name + " (not a regular file)");
         else if(fs::is_empty(entry.path()))

@@ -25,7 +25,7 @@ static void* symbol(const char* library, const char* name)
     return f;
 }
 
-void requireRdmaLibraries()
+void RequireRdmaLibraries()
 {
     symbol("libibverbs.so.1", "ibv_open_device");
     symbol("libmlx5.so.1", "mlx5dv_create_qp");

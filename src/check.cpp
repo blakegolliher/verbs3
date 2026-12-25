@@ -21,11 +21,11 @@
 
 namespace {
 
-constexpr size_t SIZE = 1024 * 1024;
-constexpr unsigned char PATTERN = 0xA5;
-constexpr double DELETE_SECONDS = 30;
+constexpr size_t kSize = 1024 * 1024;
+constexpr unsigned char kPattern = 0xA5;
+constexpr double kDeleteSeconds = 30;
 
-size_t firstDifference(const unsigned char* a, const unsigned char* b, size_t n)
+size_t FirstDifference(const unsigned char* a, const unsigned char* b, size_t n)
 {
     for(size_t i = 0; i < n; i++)
         if(a[i] != b[i])
@@ -34,186 +34,186 @@ size_t firstDifference(const unsigned char* a, const unsigned char* b, size_t n)
 }
 
 // Empty if both are equal
-std::string compare(const unsigned char* got, const unsigned char* want)
+std::string Compare(const unsigned char* got, const unsigned char* want)
 {
-    const size_t at = firstDifference(got, want, SIZE);
-    if(at == SIZE)
+    const size_t at = FirstDifference(got, want, kSize);
+    if(at == kSize)
         return "";
     size_t untouched = 0;
-    for(size_t i = 0; i < SIZE; i++)
-        untouched += got[i] == PATTERN;
-    if(untouched == SIZE)
+    for(size_t i = 0; i < kSize; i++)
+        untouched += got[i] == kPattern;
+    if(untouched == kSize)
         return "NO DATA ARRIVED: the server reported success but never wrote to our buffer. "
                "Check that client and server use the same RoCE MTU.";
-    return strFormat("data differs from byte %zu on", at);
+    return StrFormat("data differs from byte %zu on", at);
 }
 
 class PathCheck {
 public:
-    PathCheck(const CheckTarget& t, size_t path) : target(t), conn(t.s3, path), nics{t.nics.at(conn.path().nic)}
+    PathCheck(const CheckTarget& t, size_t path) : target_(t), conn_(t.s3, path), nics_{t.nics.at(conn_.path().nic)}
     {
-        conn.cancelOn(&interrupted);
+        conn_.CancelOn(&interrupted);
         uint64_t id;
-        fillRandom(&id, sizeof id);
-        key = target.parent.key + strFormat("verbs3-check-%016llx", (unsigned long long)id);
-        fillRandom(data.data(), SIZE);
+        FillRandom(&id, sizeof id);
+        key_ = target_.parent.key + StrFormat("verbs3-check-%016llx", (unsigned long long)id);
+        FillRandom(data_.data(), kSize);
     }
 
-    CheckResult run()
+    CheckResult Run()
     {
         try {
-            if(uploadByRdma())
-                downloadByRdma();
-            if(stored)
-                downloadByHttp();
+            if(UploadByRdma())
+                DownloadByRdma();
+            if(stored_)
+                DownloadByHttp();
         }
         catch(...) {
-            deleteTestObject();
+            DeleteTestObject();
             throw;
         }
-        deleteTestObject();
-        return steps;
+        DeleteTestObject();
+        return steps_;
     }
 
 private:
-    bool uploadByRdma()
+    bool UploadByRdma()
     {
-        auto buffer = std::make_unique<TransferBuffer>(HUGE_PAGE, &target.rdma);
-        memcpy(buffer->data(), data.data(), SIZE);
-        const std::vector<PortCounters> before = readCounters(nics, target.sysfs);
-        maybeStored = true; // also if there is never an answer
-        const bool ok = moveByRdma("PUT", buffer);
+        auto buffer = std::make_unique<TransferBuffer>(kHugePage, &target_.rdma);
+        memcpy(buffer->data(), data_.data(), kSize);
+        const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
+        maybe_stored_ = true; // also if there is never an answer
+        const bool ok = MoveByRdma("PUT", buffer);
         if(ok)
-            checkCounters("NIC counters for the PUT", true, before);
-        if(!stored)
+            CheckCounters("NIC counters for the PUT", true, before);
+        if(!stored_)
             return false;
         // A server that ignored the token has stored an empty object, so ask for the size.
-        const S3Response r = send("HEAD", NoPayload{});
-        const std::string length = r.header("content-length");
-        result(r.httpSucceeded() && length == std::to_string(SIZE), "HEAD shows the full size",
-            r.httpSucceeded() ? length + " bytes" : r.errorText());
+        const S3Response r = Send("HEAD", NoPayload{});
+        const std::string length = r.Header("content-length");
+        Result(r.HttpSucceeded() && length == std::to_string(kSize), "HEAD shows the full size",
+            r.HttpSucceeded() ? length + " bytes" : r.ErrorText());
         return ok;
     }
 
-    void downloadByRdma()
+    void DownloadByRdma()
     {
-        auto buffer = std::make_unique<TransferBuffer>(HUGE_PAGE, &target.rdma);
-        memset(buffer->data(), PATTERN, SIZE);
-        const std::vector<PortCounters> before = readCounters(nics, target.sysfs);
-        if(!moveByRdma("GET", buffer))
+        auto buffer = std::make_unique<TransferBuffer>(kHugePage, &target_.rdma);
+        memset(buffer->data(), kPattern, kSize);
+        const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
+        if(!MoveByRdma("GET", buffer))
             return;
-        checkCounters("NIC counters for the GET", false, before);
-        if(!resultOfComparison("RDMA download matches", reinterpret_cast<const unsigned char*>(buffer->data())))
-            TransferBuffer::retire(std::move(buffer)); // the data may still be on its way
+        CheckCounters("NIC counters for the GET", false, before);
+        if(!ResultOfComparison("RDMA download matches", reinterpret_cast<const unsigned char*>(buffer->data())))
+            TransferBuffer::Retire(std::move(buffer)); // the data may still be on its way
     }
 
     // The independent check of what the server stored
-    void downloadByHttp()
+    void DownloadByHttp()
     {
-        std::vector<unsigned char> buffer(SIZE, PATTERN);
-        const HttpDownload payload{buffer.data(), SIZE};
-        const S3Response r = send("GET", payload);
-        const std::string problem = payloadProblem(makeRequest("GET", payload), r);
+        std::vector<unsigned char> buffer(kSize, kPattern);
+        const HttpDownload payload{buffer.data(), kSize};
+        const S3Response r = Send("GET", payload);
+        const std::string problem = PayloadProblem(MakeRequest("GET", payload), r);
         if(problem.empty())
-            resultOfComparison("Plain HTTP download matches", buffer.data());
+            ResultOfComparison("Plain HTTP download matches", buffer.data());
         else
-            result(false, "Plain HTTP download matches", problem);
+            Result(false, "Plain HTTP download matches", problem);
     }
 
     // Retires the buffer unless the request succeeded, because the server may still use it then.
-    bool moveByRdma(const std::string& method, std::unique_ptr<TransferBuffer>& buffer)
+    bool MoveByRdma(const std::string& method, std::unique_ptr<TransferBuffer>& buffer)
     {
-        const RdmaTransfer payload{buffer->token(SIZE, conn.path().nic), SIZE};
-        showToken(payload.token, method == "PUT");
+        const RdmaTransfer payload{buffer->Token(kSize, conn_.path().nic), kSize};
+        ShowToken(payload.token, method == "PUT");
         std::string problem;
         try {
-            const S3Response r = send(method, payload);
-            problem = payloadProblem(makeRequest(method, payload), r);
+            const S3Response r = Send(method, payload);
+            problem = PayloadProblem(MakeRequest(method, payload), r);
             if(method == "PUT") {
-                stored = r.httpSucceeded();
-                version = createdVersion(r);
+                stored_ = r.HttpSucceeded();
+                version_ = CreatedVersion(r);
             }
         }
         catch(...) {
-            TransferBuffer::retire(std::move(buffer));
+            TransferBuffer::Retire(std::move(buffer));
             throw;
         }
         if(!problem.empty())
-            TransferBuffer::retire(std::move(buffer));
-        result(problem.empty(), method + " 1 MiB over RDMA", problem);
+            TransferBuffer::Retire(std::move(buffer));
+        Result(problem.empty(), method + " 1 MiB over RDMA", problem);
         return problem.empty();
     }
 
-    S3Request makeRequest(const std::string& method, const Payload& payload) const
+    S3Request MakeRequest(const std::string& method, const Payload& payload) const
     {
         S3Request r;
         r.method = method;
-        r.bucket = target.parent.bucket;
-        r.key = key;
+        r.bucket = target_.parent.bucket;
+        r.key = key_;
         r.payload = payload;
         return r;
     }
 
-    S3Response send(const std::string& method, const Payload& payload)
+    S3Response Send(const std::string& method, const Payload& payload)
     {
-        const S3Request req = makeRequest(method, payload);
-        S3Response r = conn.run(req);
-        if(target.verbose > 1)
-            printf("\n%s%s%s\n", r.requestHead.c_str(), r.responseHead.c_str(), r.body.c_str());
-        else if(target.verbose)
+        const S3Request req = MakeRequest(method, payload);
+        S3Response r = conn_.Run(req);
+        if(target_.verbose > 1)
+            printf("\n%s%s%s\n", r.request_head.c_str(), r.response_head.c_str(), r.body.c_str());
+        else if(target_.verbose)
             printf("        %s %s: HTTP %ld from %s in %.2f ms, x-amz-rdma-reply='%s', "
-                   "x-amz-rdma-bytes-transferred='%s'\n", method.c_str(), key.c_str(), r.status, r.serverIp.c_str(),
-                r.seconds * 1000, r.header("x-amz-rdma-reply").c_str(),
-                r.header("x-amz-rdma-bytes-transferred").c_str());
-        if(conn.cancelled() && !r.httpSucceeded())
+                   "x-amz-rdma-bytes-transferred='%s'\n", method.c_str(), key_.c_str(), r.status, r.server_ip.c_str(),
+                r.seconds * 1000, r.Header("x-amz-rdma-reply").c_str(),
+                r.Header("x-amz-rdma-bytes-transferred").c_str());
+        if(conn_.Cancelled() && !r.HttpSucceeded())
             throw Interrupted();
         return r;
     }
 
-    void deleteTestObject() noexcept
+    void DeleteTestObject() noexcept
     {
-        if(!maybeStored)
+        if(!maybe_stored_)
             return;
         std::string problem;
         try {
-            S3Conn c(target.s3, 0); // another one, which goes on after Ctrl-C
-            c.cancelAt(now() + DELETE_SECONDS);
-            problem = deleteObject(c, target.parent.bucket, key, version);
+            S3Conn c(target_.s3, 0); // another one, which goes on after Ctrl-C
+            c.CancelAt(Now() + kDeleteSeconds);
+            problem = DeleteObject(c, target_.parent.bucket, key_, version_);
         }
         catch(const std::exception& e) {
             problem = e.what();
         }
         if(!problem.empty())
-            printf("  note  could not delete the test object s3://%s/%s: %s\n", target.parent.bucket.c_str(),
-                key.c_str(), problem.c_str());
+            printf("  note  could not delete the test object s3://%s/%s: %s\n", target_.parent.bucket.c_str(),
+                key_.c_str(), problem.c_str());
     }
 
-    void result(bool ok, const std::string& what, const std::string& detail)
+    void Result(bool ok, const std::string& what, const std::string& detail)
     {
-        print(ok ? "PASS" : "FAIL", what, detail);
+        Print(ok ? "PASS" : "FAIL", what, detail);
         if(!ok)
-            steps.failed++;
+            steps_.failed++;
     }
 
-    static void print(const char* verdict, const std::string& what, const std::string& detail)
+    static void Print(const char* verdict, const std::string& what, const std::string& detail)
     {
         printf("  %-4s  %-34s %s\n", verdict, what.c_str(), detail.c_str());
         fflush(stdout);
     }
 
-    bool resultOfComparison(const std::string& what, const unsigned char* got)
+    bool ResultOfComparison(const std::string& what, const unsigned char* got)
     {
-        const std::string difference = compare(got, data.data());
-        result(difference.empty(), what, difference.empty() ? "all bytes identical" : difference);
+        const std::string difference = Compare(got, data_.data());
+        Result(difference.empty(), what, difference.empty() ? "all bytes identical" : difference);
         return difference.empty();
     }
 
-    void showToken(const std::string& token, bool put) const
+    void ShowToken(const std::string& token, bool put) const
     {
         TokenInfo t;
-        if(!target.verbose)
+        if(!target_.verbose)
             return;
-        if(decodeToken(token, t))
+        if(DecodeToken(token, t))
             printf("        token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT number 0x%x, GID %s\n",
                 (unsigned long long)t.addr, (unsigned long long)t.size, t.rkey, t.lid, t.dctn, t.gid.c_str());
         else
@@ -222,71 +222,71 @@ private:
             put ? "READ, pulling from our buffer" : "WRITE, pushing into our buffer");
     }
 
-    // Did the NIC move about SIZE bytes in the direction that this operation needs?
-    void checkCounters(const char* what, bool put, const std::vector<PortCounters>& before)
+    // Did the NIC move about kSize bytes in the direction that this operation needs?
+    void CheckCounters(const char* what, bool put, const std::vector<PortCounters>& before)
     {
-        const std::vector<PortChanges> changes = changesBetween(before, readCounters(nics, target.sysfs));
+        const std::vector<PortChanges> changes = ChangesBetween(before, ReadCounters(nics_, target_.sysfs));
         const auto increase = [&](const char* name) {
             const auto& by = changes.at(0).by; // of the only NIC
             const auto found = by.find(name);
             return found == by.end() ? std::nullopt : found->second;
         };
         // When the server is on this very NIC (local tests), all data counts as received only.
-        const char* moved = put && conn.path().ip != nics[0].ipv4 ? "port_xmit_data" : "port_rcv_data";
+        const char* moved = put && conn_.path().ip != nics_[0].ipv4 ? "port_xmit_data" : "port_rcv_data";
         const char* operations = put ? "rx_read_requests" : "rx_write_requests";
         const std::optional<uint64_t> bytes = increase(moved), count = increase(operations);
         if(!bytes || !count) {
-            print("n/a", what, std::string("this NIC doesn't tell: ") + (bytes ? operations : moved));
-            steps.unknown++;
+            Print("n/a", what, std::string("this NIC doesn't tell: ") + (bytes ? operations : moved));
+            steps_.unknown++;
             return;
         }
-        result(*bytes >= SIZE && *count > 0, what,
-            strFormat("%s +%s, %s +%llu%s", moved, humanBytes(*bytes).c_str(), operations, (unsigned long long)*count,
-                *bytes > 2 * SIZE ? "  (includes other traffic on this port)" : ""));
+        Result(*bytes >= kSize && *count > 0, what,
+            StrFormat("%s +%s, %s +%llu%s", moved, HumanBytes(*bytes).c_str(), operations, (unsigned long long)*count,
+                *bytes > 2 * kSize ? "  (includes other traffic on this port)" : ""));
     }
 
-    const CheckTarget& target;
-    S3Conn conn;
-    const std::vector<Nic> nics; // only the one that this path uses
-    std::string key;
-    std::vector<unsigned char> data = std::vector<unsigned char>(SIZE);
-    bool maybeStored = false; // an upload was sent
-    bool stored = false;      // the server says so
-    std::string version;
-    CheckResult steps;
+    const CheckTarget& target_;
+    S3Conn conn_;
+    const std::vector<Nic> nics_; // only the one that this path uses
+    std::string key_;
+    std::vector<unsigned char> data_ = std::vector<unsigned char>(kSize);
+    bool maybe_stored_ = false; // an upload was sent
+    bool stored_ = false;      // the server says so
+    std::string version_;
+    CheckResult steps_;
 };
 
 } // namespace
 
-CheckResult checkPath(const CheckTarget& target, size_t path)
+CheckResult CheckPath(const CheckTarget& target, size_t path)
 {
-    return PathCheck(target, path).run();
+    return PathCheck(target, path).Run();
 }
 
-int runCheck(const Options& opt)
+int RunCheck(const Options& opt)
 {
-    const S3Url url = parseS3Prefix(opt.args[0]);
+    const S3Url url = ParseS3Prefix(opt.args[0]);
     const Session session(opt);
-    fputs(session.about().c_str(), stdout);
-    requireUnversionedBucket(*controlConnection(session), url.bucket);
+    fputs(session.About().c_str(), stdout);
+    RequireUnversionedBucket(*ControlConnection(session), url.bucket);
 
     const CheckTarget target{session.s3, session.nics, *session.rdma, url, opt.verbose, "/sys"};
     size_t bad = 0, unconfirmed = 0;
     const size_t n = session.s3.paths.size();
     for(size_t i = 0; i < n; i++) {
-        throwIfInterrupted();
+        ThrowIfInterrupted();
         const Path& p = session.s3.paths[i];
         const Endpoint& e = session.s3.endpoints[p.endpoint];
         printf("\nPath %zu of %zu: %s://%s at %s, through %s\n", i + 1, n, e.tls ? "https" : "http",
-            e.authority().c_str(), p.ip.c_str(), session.nics[p.nic].ibdev.c_str());
-        const CheckResult steps = checkPath(target, i);
+            e.Authority().c_str(), p.ip.c_str(), session.nics[p.nic].ibdev.c_str());
+        const CheckResult steps = CheckPath(target, i);
         bad += steps.failed > 0;
         unconfirmed += steps.unknown > 0;
     }
     if(bad)
-        printf("\nRDMA is NOT working%s.\n", bad == n ? "" : strFormat(" on %zu of %zu paths", bad, n).c_str());
+        printf("\nRDMA is NOT working%s.\n", bad == n ? "" : StrFormat(" on %zu of %zu paths", bad, n).c_str());
     else
-        printf("\nRDMA works in both directions%s.%s\n", n == 1 ? "" : strFormat(" on all %zu paths", n).c_str(),
+        printf("\nRDMA works in both directions%s.%s\n", n == 1 ? "" : StrFormat(" on all %zu paths", n).c_str(),
             unconfirmed ? " All data arrived, but there are no NIC counters that confirm how." : "");
     return bad ? 1 : 0;
 }

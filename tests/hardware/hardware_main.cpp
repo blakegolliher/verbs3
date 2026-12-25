@@ -10,7 +10,7 @@
 namespace verbs3 {
 
 S3Url ParseTestPrefix(const std::string& url) {
-  const S3Url parent = parseS3Prefix(url);
+  const S3Url parent = ParseS3Prefix(url);
   if (parent.key.empty()) {
     throw Error(
         "give a prefix that is meant for tests, such as "
@@ -32,9 +32,9 @@ double ParseSeconds(const std::string& text) {
 EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
                               int requests_per_thread, size_t request_size) {
   EngineConfig config;
-  config.buffers = planBuffers({request_size, UINT64_MAX, threads,
+  config.buffers = PlanBuffers({request_size, UINT64_MAX, threads,
                                 requests_per_thread, target.nics.size()},
-                               currentMemoryLimits());
+                               CurrentMemoryLimits());
   return config;
 }
 

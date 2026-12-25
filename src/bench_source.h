@@ -28,27 +28,27 @@ class BenchSource : public Source {
 public:
     struct Setup {
         size_t capacity = 1; // most objects to use
-        size_t objectSize = 0;
+        size_t object_size = 0;
         uint64_t seed = 0; // decides about names and contents
         size_t slots = 1;  // of the engine
-        double (*clock)() = now;
+        double (*clock)() = Now;
     };
     BenchSource(const S3Url& url, const Setup& setup);
 
     // Not while a phase runs. Downloads read what the uploads before them wrote. Throws Error if that is nothing.
-    void startPhase(bool put, double warmup, double seconds);
-    PhaseCounts counts() const; // not while a phase runs
+    void StartPhase(bool put, double warmup, double seconds);
+    PhaseCounts Counts() const; // not while a phase runs
 
-    // From any thread. After cancel() all of that is over.
+    // From any thread. After Cancel() all of that is over.
     double start_time() const { return start_; }
     double deadline() const { return deadline_; }
-    void cancel() { start_ = deadline_ = 0; }
+    void Cancel() { start_ = deadline_ = 0; }
 
     // Objects are used in order, again and again. All that may exist in the bucket are the first attempted() ones, no
     // matter in which phase. That includes uploads that failed or got no answer.
     size_t attempted() const { return attempted_; }
     std::string prefix() const;
-    std::string keyOf(size_t object) const;
+    std::string KeyOf(size_t object) const;
 
     // Versions that uploads created, although the bucket shouldn't keep any. Not while a phase runs.
     struct Version {
@@ -58,11 +58,11 @@ public:
 
     // Both ends of an object carry a mark of its own. That is enough to notice a download that delivered nothing or the
     // wrong object, without reading all of it.
-    uint64_t markOf(size_t object) const { return (seed_ ^ object) * 0x9E3779B97F4A7C15ull; }
-    static void mark(char* data, size_t size, uint64_t value);
+    uint64_t MarkOf(size_t object) const { return (seed_ ^ object) * 0x9E3779B97F4A7C15ull; }
+    static void Mark(char* data, size_t size, uint64_t value);
 
-    bool next(Task& t, char* buf) override;
-    FinishAction finish(Task& t, const S3Response& r, char* buf) override;
+    bool Next(Task& t, char* buf) override;
+    FinishAction Finish(Task& t, const S3Response& r, char* buf) override;
 
 private:
     struct alignas(64) SlotCounts { // of one slot, so that threads don't wait for each other
@@ -71,8 +71,8 @@ private:
         LatencyHistogram latencies;
     };
 
-    uint64_t ended() const;
-    void remember(const std::string& key, const std::string& version);
+    uint64_t Ended() const;
+    void Remember(const std::string& key, const std::string& version);
 
     const S3Url url_;
     const size_t capacity_, size_;
@@ -81,7 +81,7 @@ private:
 
     // Of the current phase
     bool put_ = true;
-    size_t inUse_ = 0; // it uses this many objects at most
+    size_t in_use_ = 0; // it uses this many objects at most
     std::atomic<size_t> issued_{0};
     std::vector<SlotCounts> slots_;
     std::atomic<double> start_{0}, deadline_{0};

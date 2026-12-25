@@ -11,12 +11,12 @@
 #include <system_error>
 #include <unistd.h>
 
-void throwSystemError(int error, const std::string& what)
+void ThrowSystemError(int error, const std::string& what)
 {
     throw Error(what + ": " + std::generic_category().message(error));
 }
 
-std::string strFormat(const char* fmt, ...)
+std::string StrFormat(const char* fmt, ...)
 {
     va_list ap, ap2;
     va_start(ap, fmt);
@@ -29,17 +29,17 @@ std::string strFormat(const char* fmt, ...)
     return s;
 }
 
-std::string humanBytes(uint64_t n)
+std::string HumanBytes(uint64_t n)
 {
     static const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
     double v = double(n);
     int u = 0;
     while(v >= 1024 && u < 5)
         v /= 1024, u++;
-    return u ? strFormat("%.1f %s", v, units[u]) : strFormat("%llu B", (unsigned long long)n);
+    return u ? StrFormat("%.1f %s", v, units[u]) : StrFormat("%llu B", (unsigned long long)n);
 }
 
-std::optional<uint64_t> parseByteCount(std::string_view s)
+std::optional<uint64_t> ParseByteCount(std::string_view s)
 {
     uint64_t n = 0;
     const char* const end = s.data() + s.size();
@@ -49,28 +49,28 @@ std::optional<uint64_t> parseByteCount(std::string_view s)
     return n;
 }
 
-std::string toLower(std::string s)
+std::string ToLower(std::string s)
 {
     for(char& c : s)
         c = char(tolower((unsigned char)c));
     return s;
 }
 
-std::string trim(const std::string& s)
+std::string Trim(const std::string& s)
 {
     const size_t b = s.find_first_not_of(" \t\r\n");
     return b == s.npos ? "" : s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
 }
 
-std::string readLine(const std::string& path)
+std::string ReadLine(const std::string& path)
 {
     std::ifstream f(path);
     std::string line;
     std::getline(f, line);
-    return trim(line);
+    return Trim(line);
 }
 
-uint64_t availableMemory()
+uint64_t AvailableMemory()
 {
     std::ifstream f("/proc/meminfo");
     std::string name;
@@ -80,14 +80,14 @@ uint64_t availableMemory()
     return kb * 1024;
 }
 
-uint64_t lockableMemory()
+uint64_t LockableMemory()
 {
     rlimit rl{};
     getrlimit(RLIMIT_MEMLOCK, &rl);
     return geteuid() == 0 || rl.rlim_cur == RLIM_INFINITY ? UINT64_MAX : rl.rlim_cur;
 }
 
-void fillRandom(void* buf, size_t len)
+void FillRandom(void* buf, size_t len)
 {
     std::random_device rd;
     std::mt19937_64 rng((uint64_t(rd()) << 32) | rd());

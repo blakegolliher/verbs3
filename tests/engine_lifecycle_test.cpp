@@ -38,7 +38,7 @@ class StrictSource : public Source {
         slots_(slots) {}
   ~StrictSource() override { EXPECT_EQ(active_calls_, 0); }
 
-  bool next(Task& task, char* buffer) override {
+  bool Next(Task& task, char* buffer) override {
     const Call call(*this);
     Enter(task.slot, Step::kNone, Step::kNone);
     const size_t index = next_++;
@@ -56,14 +56,14 @@ class StrictSource : public Source {
           NeedsFill(index) ? Step::kFilling : Step::kRequest);
     return true;
   }
-  bool needsFill(const Task& task) override { return NeedsFill(task.item); }
-  void fill(Task& task, char* buffer, S3Conn& control) override {
+  bool NeedsFill(const Task& task) override { return NeedsFill(task.item); }
+  void Fill(Task& task, char* buffer, S3Conn& control) override {
     const Call call(*this);
     std::memset(buffer, static_cast<char>(task.item), task.len);
     WaitIfEndless(Step::kFilling, control);
     Enter(task.slot, Step::kFilling, Step::kRequest);
   }
-  FinishAction finish(Task& task, const S3Response&, char*) override {
+  FinishAction Finish(Task& task, const S3Response&, char*) override {
     const Call call(*this);
     const bool drain = endless_step_ == Step::kDraining || task.item % 2 == 0;
     Enter(task.slot, Step::kRequest, drain ? Step::kDraining : Step::kNone);
@@ -73,7 +73,7 @@ class StrictSource : public Source {
     ++completed_[task.item];
     return FinishAction::kComplete;
   }
-  void drain(Task& task, char*, S3Conn& control) override {
+  void Drain(Task& task, char*, S3Conn& control) override {
     const Call call(*this);
     WaitIfEndless(Step::kDraining, control);
     ++completed_[task.item];
@@ -111,7 +111,7 @@ class StrictSource : public Source {
       return;
     }
     stuck_ = true;
-    while (!control.cancelled()) {
+    while (!control.Cancelled()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
@@ -129,8 +129,8 @@ EngineConfig Config(double (*retry_delay)(int)) {
   EngineConfig config;
   config.buffers.threads = 3;
   config.buffers.concurrency = 4;
-  config.buffers.requestSize = kSize;
-  config.retryDelay = retry_delay;
+  config.buffers.request_size = kSize;
+  config.retry_delay = retry_delay;
   return config;
 }
 
@@ -156,7 +156,7 @@ class InterruptWhen {
 
 void RunOnce(Engine& engine, Transfer transfer, size_t tasks) {
   StrictSource source(transfer, tasks, engine.slots());
-  const RunStats stats = engine.run(source);
+  const RunStats stats = engine.Run(source);
   EXPECT(source.EachCompletedOnce());
   EXPECT_EQ(stats.bytes, tasks * kSize);
 }
@@ -189,9 +189,9 @@ TEST(NoStepIsLostOrRepeated) {
   FakeStore store(&nic);
   const S3Config config = store.Config();
   Engine engine(config, Config([](int) { return 0.001; }), &nic);
-  engine.openConnections("bucket");
+  engine.OpenConnections("bucket");
   for (const bool rdma : {true, false}) {
-    engine.setTransport(rdma ? Transport::kRdma : Transport::kTcp);
+    engine.SetTransport(rdma ? Transport::kRdma : Transport::kTcp);
     for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
       auto attempts = std::make_shared<std::vector<std::atomic<int>>>(kTasks);
       store.set_faults([attempts](const StoreRequest& request) {
@@ -224,7 +224,7 @@ std::vector<Cancellation> Cancellations() {
   };
   const auto requested = [](const StrictSource&, const FakeStore& store) {
     return store.log().size() >=
-           24;  // the first half is from openConnections()
+           24;  // the first half is from OpenConnections()
   };
   return {
       {"before anything", Transfer::kUpload, Step::kNone, Fault{},
@@ -248,16 +248,16 @@ TEST(CtrlCEndsARunInEveryState) {
       const S3Config config = store.Config();
       Engine engine(config, Config([](int) { return kForever; }),
                     rdma ? &nic : nullptr);
-      engine.openConnections("bucket");
+      engine.OpenConnections("bucket");
       store.set_faults([&c](const StoreRequest&) { return c.fault; });
       std::string message;
       double seconds = 0;
       {
         StrictSource source(c.transfer, 1000, engine.slots(), c.endless_step);
         const InterruptWhen interrupt([&] { return c.reached(source, store); });
-        const double start = now();
-        message = testing::ErrorOf([&] { engine.run(source); });
-        seconds = now() - start;
+        const double start = Now();
+        message = testing::ErrorOf([&] { engine.Run(source); });
+        seconds = Now() - start;
         EXPECT(!source.EachCompletedOnce());
       }
       EXPECT_EQ(std::string(c.state) + ": " + message,
@@ -282,8 +282,8 @@ TEST(CtrlCEndsARunInEveryState) {
 // Work without payloads needs no buffers, even if a failed run gave them up.
 class DeleteSource : public Source {
  public:
-  bool usesBuffers() const override { return false; }
-  bool next(Task& task, char*) override {
+  bool UsesBuffers() const override { return false; }
+  bool Next(Task& task, char*) override {
     task.req.method = "DELETE";
     task.req.bucket = "bucket";
     task.req.key = std::to_string(next_++);
@@ -301,10 +301,10 @@ TEST(CleaningUpNeedsNoBuffersAndIgnoresCtrlC) {
   broken.reply = StoreReply{403, {}, "", {}};
   store.set_faults([broken](const StoreRequest&) { return broken; });
   const S3Config config = store.Config();
-  Engine engine(config, Config(retryDelay), &nic);
+  Engine engine(config, Config(RetryDelay), &nic);
   {
     StrictSource source(Transfer::kUpload, 1000, engine.slots());
-    EXPECT_ERROR(engine.run(source), "HTTP 403");
+    EXPECT_ERROR(engine.Run(source), "HTTP 403");
   }
   EXPECT(nic.live_registrations() < engine.slots());
   EXPECT(!store.objects().empty());
@@ -316,7 +316,7 @@ TEST(CleaningUpNeedsNoBuffersAndIgnoresCtrlC) {
   }
   nic.registrations_until_failure = 0;
   DeleteSource source;
-  engine.cleanUp(source, 60);
+  engine.CleanUp(source, 60);
   EXPECT(store.objects().empty());
 }
 
@@ -328,9 +328,9 @@ TEST(CleaningUpEndsAfterItsTime) {
   const S3Config config = store.Config();
   Engine engine(config, Config([](int) { return kForever; }), nullptr);
   DeleteSource source;
-  const double start = now();
-  EXPECT_ERROR(engine.cleanUp(source, 0.2), "not enough time");
-  EXPECT(now() - start < 2);
+  const double start = Now();
+  EXPECT_ERROR(engine.CleanUp(source, 0.2), "not enough time");
+  EXPECT(Now() - start < 2);
 }
 
 }  // namespace

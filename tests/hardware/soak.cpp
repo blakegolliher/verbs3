@@ -33,16 +33,16 @@ class SoakSource : public Source {
     for (size_t slot = 0; slot < slots; ++slot) {
       random_.emplace_back(slot + 1);
     }
-    fillRandom(pool_.data(), pool_.size());
+    FillRandom(pool_.data(), pool_.size());
   }
 
   void Start(double seconds) {
-    started_ = now();
+    started_ = Now();
     deadline_ = started_ + seconds;
   }
 
-  bool next(Task& task, char*) override {
-    if (now() >= deadline_ || wrong_ > 0) {
+  bool Next(Task& task, char*) override {
+    if (Now() >= deadline_ || wrong_ > 0) {
       return false;
     }
     std::mt19937_64& random = random_[task.slot];
@@ -71,18 +71,18 @@ class SoakSource : public Source {
     return true;
   }
 
-  bool needsFill(const Task& task) override { return task.req.method == "PUT"; }
+  bool NeedsFill(const Task& task) override { return task.req.method == "PUT"; }
 
-  void fill(Task& task, char* buffer, S3Conn&) override {
+  void Fill(Task& task, char* buffer, S3Conn&) override {
     std::memcpy(buffer, Contents(objects_[task.item]), task.len);
   }
 
   // Comparing takes a while, so it runs on an I/O thread.
-  FinishAction finish(Task&, const S3Response&, char*) override {
+  FinishAction Finish(Task&, const S3Response&, char*) override {
     return FinishAction::kDrain;
   }
 
-  void drain(Task& task, char* buffer, S3Conn&) override {
+  void Drain(Task& task, char* buffer, S3Conn&) override {
     if (task.req.method == "PUT") {
       ++uploads_;
       uploaded_bytes_ += task.len;
@@ -98,8 +98,8 @@ class SoakSource : public Source {
       verified_bytes_ += task.len;
     }
     const std::lock_guard lock(report_mutex_);
-    if (now() >= next_report_) {
-      next_report_ = now() + kReportInterval;
+    if (Now() >= next_report_) {
+      next_report_ = Now() + kReportInterval;
       Report();
     }
   }
@@ -107,8 +107,8 @@ class SoakSource : public Source {
   void Report() const {
     std::printf(
         "%5.0f s: %zu uploads (%s), %zu downloads verified (%s), %zu wrong\n",
-        now() - started_, uploads_.load(), humanBytes(uploaded_bytes_).c_str(),
-        verified_.load(), humanBytes(verified_bytes_).c_str(), wrong_.load());
+        Now() - started_, uploads_.load(), HumanBytes(uploaded_bytes_).c_str(),
+        verified_.load(), HumanBytes(verified_bytes_).c_str(), wrong_.load());
     std::fflush(stdout);
   }
 
@@ -151,20 +151,20 @@ bool RunSoakTest(const TestTarget& target, const SoakSettings& settings) {
       MakeEngineConfig(target, settings.threads, settings.requests_per_thread,
                        settings.largest_object),
       &target.rdma);
-  engine.openConnections(target.parent.bucket);
+  engine.OpenConnections(target.parent.bucket);
   OwnedObjects owned(target.s3, target.parent, "soak");
   SoakSource source(owned, settings, engine.slots());
-  const std::vector<PortCounters> before = readCounters(target.nics);
+  const std::vector<PortCounters> before = ReadCounters(target.nics);
   std::string error;
   source.Start(settings.seconds);
   try {
-    printRetries(engine.run(source).retries);
+    PrintRetries(engine.Run(source).retries);
   } catch (const Error& e) {
     error = e.what();
   }
   source.Report();
   if (!target.nics.empty()) {
-    std::fputs(counterText(changesBetween(before, readCounters(target.nics)),
+    std::fputs(CounterText(ChangesBetween(before, ReadCounters(target.nics)),
                            "this run")
                    .c_str(),
                stdout);

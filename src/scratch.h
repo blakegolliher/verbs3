@@ -10,7 +10,7 @@
 
 // Call this before the first write. Throws Error if the bucket keeps old versions of its objects, or once did. Not to
 // know it is no error, because asking needs a permission of its own. Then this prints what can happen.
-void requireUnversionedBucket(S3Conn& c, const std::string& bucket);
+void RequireUnversionedBucket(S3Conn& c, const std::string& bucket);
 
 // The ID of the version that an upload created. Empty in a bucket without versioning.
-std::string createdVersion(const S3Response& r);
+std::string CreatedVersion(const S3Response& r);

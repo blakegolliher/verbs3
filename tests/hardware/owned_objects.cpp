@@ -14,8 +14,8 @@ constexpr int kDeleteAttempts = 3;
 
 std::string RandomId() {
   uint64_t id = 0;
-  fillRandom(&id, sizeof(id));
-  return strFormat("%016llx", static_cast<unsigned long long>(id));
+  FillRandom(&id, sizeof(id));
+  return StrFormat("%016llx", static_cast<unsigned long long>(id));
 }
 
 // Returns why the object may still exist, or nothing if it is gone.
@@ -27,13 +27,13 @@ std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
   std::string problem;
   for (int attempt = 0; attempt < kDeleteAttempts; ++attempt) {
     request.method = "DELETE";
-    const S3Response deleted = connection.run(request);
+    const S3Response deleted = connection.Run(request);
     request.method = "HEAD";
-    const S3Response found = connection.run(request);
+    const S3Response found = connection.Run(request);
     if (found.status == 404) {
       return "";
     }
-    problem = deleted.httpSucceeded() ? "it still exists" : deleted.errorText();
+    problem = deleted.HttpSucceeded() ? "it still exists" : deleted.ErrorText();
   }
   return problem;
 }
@@ -46,7 +46,7 @@ OwnedObjects::OwnedObjects(const S3Config& config, const S3Url& parent,
       bucket_(parent.bucket),
       prefix_(parent.key + test + "-" + RandomId() + "/") {
   S3Conn connection(config_, 0);
-  requireUnversionedBucket(connection, bucket_);
+  RequireUnversionedBucket(connection, bucket_);
 }
 
 std::string OwnedObjects::Claim(const std::string& name) {

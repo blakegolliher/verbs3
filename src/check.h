@@ -24,4 +24,4 @@ struct CheckResult {
 };
 // Uploads, checks and downloads one object over one path, and deletes it again. Prints every step. Throws Error if there
 // is no way to go on, and Interrupted.
-CheckResult checkPath(const CheckTarget& target, size_t path);
+CheckResult CheckPath(const CheckTarget& target, size_t path);

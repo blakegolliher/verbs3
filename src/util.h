@@ -13,26 +13,26 @@ struct Error : std::runtime_error {
 };
 
 // For calls that failed: "<what>: No such file or directory"
-[[noreturn]] void throwSystemError(int error, const std::string& what);
+[[noreturn]] void ThrowSystemError(int error, const std::string& what);
 
 // printf into a std::string
-std::string strFormat(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+std::string StrFormat(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
-std::string humanBytes(uint64_t n);          // 1048576 -> "1.0 MiB"
+std::string HumanBytes(uint64_t n);          // 1048576 -> "1.0 MiB"
 // A number of bytes as a server states it: nothing but decimal digits, and it must fit
-std::optional<uint64_t> parseByteCount(std::string_view s);
-std::string toLower(std::string s);
-std::string trim(const std::string& s);
-std::string readLine(const std::string& path); // first line of a small file, "" if unreadable
-uint64_t availableMemory();                  // MemAvailable, in bytes
-uint64_t lockableMemory();                   // the memlock limit, UINT64_MAX if there is none
-void fillRandom(void* buf, size_t len);
+std::optional<uint64_t> ParseByteCount(std::string_view s);
+std::string ToLower(std::string s);
+std::string Trim(const std::string& s);
+std::string ReadLine(const std::string& path); // first line of a small file, "" if unreadable
+uint64_t AvailableMemory();                  // MemAvailable, in bytes
+uint64_t LockableMemory();                   // the memlock limit, UINT64_MAX if there is none
+void FillRandom(void* buf, size_t len);
 
-inline constexpr uint64_t MIB = 1024 * 1024;
+inline constexpr uint64_t kMib = 1024 * 1024;
 
-inline uint64_t roundUp(uint64_t n, uint64_t unit) { return (n + unit - 1) / unit * unit; }
+inline uint64_t RoundUp(uint64_t n, uint64_t unit) { return (n + unit - 1) / unit * unit; }
 
-inline double now()
+inline double Now()
 {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();

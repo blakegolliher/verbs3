@@ -8,13 +8,13 @@
 
 #include "util.h"
 
-static bool samePort(const Nic& a, const Nic& b)
+static bool SamePort(const Nic& a, const Nic& b)
 {
     return a.ibdev == b.ibdev && a.port == b.port;
 }
 
 // "There are: mlx5_0 (10.0.0.7), mlx5_1 (10.0.1.7)."
-static std::string listOf(const std::vector<Nic>& nics)
+static std::string ListOf(const std::vector<Nic>& nics)
 {
     if(nics.empty())
         return "There is no RDMA NIC with a RoCE v2 IPv4 address.";
@@ -26,7 +26,7 @@ static std::string listOf(const std::vector<Nic>& nics)
 
 // The only NIC with this address, or none. An address is all that a connection can be bound to. So if two NICs have the
 // same one, there is no way to choose between them.
-static const Nic* findAddress(const std::string& ipv4, const std::vector<Nic>& available)
+static const Nic* FindAddress(const std::string& ipv4, const std::vector<Nic>& available)
 {
     const Nic* found = nullptr;
     for(const Nic& n : available) {
@@ -34,35 +34,35 @@ static const Nic* findAddress(const std::string& ipv4, const std::vector<Nic>& a
             continue;
         if(found)
             throw Error("two RDMA NICs have the address " + ipv4 + ", so nothing can tell which one a connection uses: " +
-                found->ibdev + strFormat(" port %d (", found->port) + found->netdev + ") and " +
-                n.ibdev + strFormat(" port %d (", n.port) + n.netdev + ")");
+                found->ibdev + StrFormat(" port %d (", found->port) + found->netdev + ") and " +
+                n.ibdev + StrFormat(" port %d (", n.port) + n.netdev + ")");
         found = &n;
     }
     return found;
 }
 
-static const Nic& nicNamed(const std::string& name, const std::vector<Nic>& available)
+static const Nic& NicNamed(const std::string& name, const std::vector<Nic>& available)
 {
     std::vector<Nic> matches;
     std::copy_if(available.begin(), available.end(), std::back_inserter(matches),
         [&](const Nic& n) { return n.ibdev == name; });
     if(matches.size() > 1)
-        throw Error("RDMA NIC " + name + " has several addresses. Give the one to use with --nics. " + listOf(matches));
-    const Nic* found = findAddress(matches.empty() ? name : matches[0].ipv4, available);
+        throw Error("RDMA NIC " + name + " has several addresses. Give the one to use with --nics. " + ListOf(matches));
+    const Nic* found = FindAddress(matches.empty() ? name : matches[0].ipv4, available);
     if(!found)
-        throw Error("--nics: '" + name + "' is not an RDMA NIC with a RoCE v2 address. " + listOf(available));
+        throw Error("--nics: '" + name + "' is not an RDMA NIC with a RoCE v2 address. " + ListOf(available));
     return *found;
 }
 
-std::vector<Nic> nicsNamed(const std::string& list, const std::vector<Nic>& available)
+std::vector<Nic> NicsNamed(const std::string& list, const std::vector<Nic>& available)
 {
     std::vector<Nic> nics;
     for(size_t pos = 0; pos <= list.size();) {
         const size_t comma = std::min(list.find(',', pos), list.size());
-        const std::string name = trim(list.substr(pos, comma - pos));
-        const Nic& nic = nicNamed(name, available);
+        const std::string name = Trim(list.substr(pos, comma - pos));
+        const Nic& nic = NicNamed(name, available);
         const bool again = std::any_of(nics.begin(), nics.end(),
-            [&](const Nic& n) { return samePort(n, nic) && n.ipv4 == nic.ipv4; });
+            [&](const Nic& n) { return SamePort(n, nic) && n.ipv4 == nic.ipv4; });
         if(again)
             throw Error("--nics: " + nic.ibdev + " (" + nic.ipv4 + ") is there twice");
         nics.push_back(nic);
@@ -71,7 +71,7 @@ std::vector<Nic> nicsNamed(const std::string& list, const std::vector<Nic>& avai
     return nics;
 }
 
-std::vector<Path> pathsThrough(const std::vector<Nic>& nics, const std::vector<Path>& servers)
+std::vector<Path> PathsThrough(const std::vector<Nic>& nics, const std::vector<Path>& servers)
 {
     // Taking the next server and the next NIC for every path is even, but comes back to the first pair after the least
     // common multiple of the two numbers. With 2 servers and 2 NICs, that is after 2 of the 4 pairs. So then the NICs
@@ -87,21 +87,21 @@ std::vector<Path> pathsThrough(const std::vector<Nic>& nics, const std::vector<P
     return paths;
 }
 
-std::vector<Nic> followRoutes(std::vector<Path>& servers, const std::vector<Nic>& available,
-                              const std::function<std::string(const std::string&)>& localAddress)
+std::vector<Nic> FollowRoutes(std::vector<Path>& servers, const std::vector<Nic>& available,
+                              const std::function<std::string(const std::string&)>& local_address)
 {
     std::vector<Nic> nics;
     std::vector<Path> paths = servers;
     for(Path& path : paths) {
-        path.source = localAddress(path.ip);
+        path.source = local_address(path.ip);
         const auto known = std::find_if(nics.begin(), nics.end(), [&](const Nic& n) { return n.ipv4 == path.source; });
         path.nic = size_t(known - nics.begin());
         if(known != nics.end())
             continue;
-        const Nic* const nic = findAddress(path.source, available);
+        const Nic* const nic = FindAddress(path.source, available);
         if(!nic)
             throw Error("the route to " + path.ip + " starts at " + path.source + ", which is not an RDMA NIC with a "
-                "RoCE v2 address. " + listOf(available) + " Choose one with --nics.");
+                "RoCE v2 address. " + ListOf(available) + " Choose one with --nics.");
         nics.push_back(*nic);
     }
     servers = std::move(paths);

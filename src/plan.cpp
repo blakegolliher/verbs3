@@ -9,130 +9,130 @@
 #include "util.h"
 
 // The queues of a NIC are locked memory too: a few pages. This is an estimate with some room.
-static constexpr uint64_t NIC_QUEUE_BYTES = 64 * 1024;
+static constexpr uint64_t kNicQueueBytes = 64 * 1024;
 
-static uint64_t divideUp(uint64_t a, uint64_t b)
+static uint64_t DivideUp(uint64_t a, uint64_t b)
 {
     return a / b + (a % b != 0);
 }
 
-uint64_t partSizeFor(uint64_t wanted, uint64_t largestFile)
+uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file)
 {
-    if(wanted > MAX_TOKEN_BYTES)
+    if(wanted > kMaxTokenBytes)
         throw Error("--part-size can be at most 4 GiB - 64 KiB");
-    const uint64_t part = roundUp(std::max<uint64_t>(wanted, 1), DISK_BLOCK);
-    const uint64_t least = divideUp(largestFile, MAX_PARTS);
+    const uint64_t part = RoundUp(std::max<uint64_t>(wanted, 1), kDiskBlock);
+    const uint64_t least = DivideUp(largest_file, kMaxParts);
     if(least <= part)
         return part;
-    if(least > MAX_TOKEN_BYTES)
-        throw Error("a file is too large: with " + std::to_string(MAX_PARTS) +
+    if(least > kMaxTokenBytes)
+        throw Error("a file is too large: with " + std::to_string(kMaxParts) +
             " parts, each would be larger than 4 GiB - 64 KiB");
-    return std::min<uint64_t>(roundUp(least, MIB), MAX_TOKEN_BYTES);
+    return std::min<uint64_t>(RoundUp(least, kMib), kMaxTokenBytes);
 }
 
-uint32_t partCount(uint64_t fileSize, uint64_t partSize)
+uint32_t PartCount(uint64_t file_size, uint64_t part_size)
 {
-    return uint32_t(std::max<uint64_t>(1, divideUp(fileSize, partSize)));
+    return uint32_t(std::max<uint64_t>(1, DivideUp(file_size, part_size)));
 }
 
-MemoryLimits currentMemoryLimits()
+MemoryLimits CurrentMemoryLimits()
 {
-    return {availableMemory(), lockableMemory()};
+    return {AvailableMemory(), LockableMemory()};
 }
 
-static size_t bufferSizeFor(uint64_t requestSize)
+static size_t BufferSizeFor(uint64_t request_size)
 {
-    return roundUp(std::max<uint64_t>(requestSize, 1), HUGE_PAGE);
+    return RoundUp(std::max<uint64_t>(request_size, 1), kHugePage);
 }
 
-size_t BufferPlan::bufferSize() const
+size_t BufferPlan::BufferSize() const
 {
-    return bufferSizeFor(requestSize);
+    return BufferSizeFor(request_size);
 }
 
 namespace {
 
 // How many buffers fit
 struct Room {
-    uint64_t inMemory, inHalfOfMemory, inLockedMemory;
-    uint64_t atMost() const { return std::min(inMemory, inLockedMemory); }
+    uint64_t in_memory, in_half_of_memory, in_locked_memory;
+    uint64_t AtMost() const { return std::min(in_memory, in_locked_memory); }
 };
 
-Room roomFor(const Job& job, const MemoryLimits& limits)
+Room RoomFor(const Job& job, const MemoryLimits& limits)
 {
-    const uint64_t size = bufferSizeFor(job.requestSize);
+    const uint64_t size = BufferSizeFor(job.request_size);
     Room room{limits.available / 10 * 9 / size, limits.available / 2 / size, UINT64_MAX};
     if(job.registrations && limits.lockable != UINT64_MAX) {
-        const uint64_t queues = std::min(limits.lockable, job.registrations * NIC_QUEUE_BYTES);
-        room.inLockedMemory = (limits.lockable - queues) / (job.registrations * TransferBuffer::registeredBytes(size));
+        const uint64_t queues = std::min(limits.lockable, job.registrations * kNicQueueBytes);
+        room.in_locked_memory = (limits.lockable - queues) / (job.registrations * TransferBuffer::RegisteredBytes(size));
     }
     return room;
 }
 
-int fastestConcurrency(const Job& job, int threads)
+int FastestConcurrency(const Job& job, int threads)
 {
     // Measured: about 4 GiB in flight fills a 200 Gb/s link, and fewer than 64 requests don't.
-    const uint64_t bytesOfThreads = uint64_t(threads) * std::max<uint64_t>(job.requestSize, 1);
-    return int(std::clamp<uint64_t>(4096 * MIB / bytesOfThreads, 8, 32));
+    const uint64_t bytes_of_threads = uint64_t(threads) * std::max<uint64_t>(job.request_size, 1);
+    return int(std::clamp<uint64_t>(4096 * kMib / bytes_of_threads, 8, 32));
 }
 
-int concurrencyFor(const Job& job, int threads, const Room& room)
+int ConcurrencyFor(const Job& job, int threads, const Room& room)
 {
     uint64_t requests = uint64_t(job.concurrency);
     if(!job.concurrency) {
-        const uint64_t spared = std::max<uint64_t>(room.atMost() / threads, 2) - 1; // without the one that is extra
-        requests = std::min({uint64_t(fastestConcurrency(job, threads)), room.inHalfOfMemory / threads, spared});
+        const uint64_t spared = std::max<uint64_t>(room.AtMost() / threads, 2) - 1; // without the one that is extra
+        requests = std::min({uint64_t(FastestConcurrency(job, threads)), room.in_half_of_memory / threads, spared});
     }
-    const uint64_t useful = divideUp(std::max<uint64_t>(job.requests, 1), threads);
+    const uint64_t useful = DivideUp(std::max<uint64_t>(job.requests, 1), threads);
     return int(std::max<uint64_t>(1, std::min(requests, useful)));
 }
 
-std::string lockLimit(const MemoryLimits& limits)
+std::string LockLimit(const MemoryLimits& limits)
 {
-    return "`ulimit -l` allows only " + humanBytes(limits.lockable) + " of locked memory";
+    return "`ulimit -l` allows only " + HumanBytes(limits.lockable) + " of locked memory";
 }
 
-std::string memoryLimit(const MemoryLimits& limits)
+std::string MemoryLimit(const MemoryLimits& limits)
 {
-    return "only " + humanBytes(limits.available) + " of memory is available";
+    return "only " + HumanBytes(limits.available) + " of memory is available";
 }
 
-[[noreturn]] void refuse(const BufferPlan& plan, const Job& job, const Room& room, const MemoryLimits& limits)
+[[noreturn]] void Refuse(const BufferPlan& plan, const Job& job, const Room& room, const MemoryLimits& limits)
 {
-    const std::string buffers = strFormat("%zu buffers (threads x concurrency) of ", plan.slots()) +
-        humanBytes(plan.bufferSize());
+    const std::string buffers = StrFormat("%zu buffers (threads x concurrency) of ", plan.slots()) +
+        HumanBytes(plan.BufferSize());
     const std::string hint = ".\nUse fewer --threads, less --concurrency or a smaller --part-size.";
-    if(plan.slots() > room.inMemory)
-        throw Error(buffers + " need " + humanBytes(plan.bytes()) + ", but " + memoryLimit(limits) + hint);
-    throw Error(buffers + strFormat(", registered with %zu NIC%s, need ", job.registrations,
-        job.registrations == 1 ? "" : "s") + humanBytes(plan.bytes() * job.registrations) + " of locked memory, but " +
-        lockLimit(limits) + hint);
+    if(plan.slots() > room.in_memory)
+        throw Error(buffers + " need " + HumanBytes(plan.Bytes()) + ", but " + MemoryLimit(limits) + hint);
+    throw Error(buffers + StrFormat(", registered with %zu NIC%s, need ", job.registrations,
+        job.registrations == 1 ? "" : "s") + HumanBytes(plan.Bytes() * job.registrations) + " of locked memory, but " +
+        LockLimit(limits) + hint);
 }
 
 } // namespace
 
-BufferPlan planBuffers(const Job& job, const MemoryLimits& limits)
+BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits)
 {
-    if(job.requestSize > MAX_TOKEN_BYTES)
+    if(job.request_size > kMaxTokenBytes)
         throw Error("a request can carry at most 4 GiB - 64 KiB");
-    const Room room = roomFor(job, limits);
-    const int mostThreads = int(std::min<uint64_t>(job.threads ? job.threads : DEFAULT_THREADS,
+    const Room room = RoomFor(job, limits);
+    const int most_threads = int(std::min<uint64_t>(job.threads ? job.threads : kDefaultThreads,
         std::max<uint64_t>(job.requests, 1)));
-    const int leastThreads = job.threads ? mostThreads : 1;
+    const int least_threads = job.threads ? most_threads : 1;
 
     BufferPlan plan;
-    plan.requestSize = job.requestSize;
-    for(plan.threads = mostThreads;; plan.threads--) {
-        plan.concurrency = concurrencyFor(job, plan.threads, room);
-        const size_t withReplacements = plan.slots() + size_t(plan.threads);
-        if(withReplacements <= room.atMost() || plan.threads == leastThreads)
+    plan.request_size = job.request_size;
+    for(plan.threads = most_threads;; plan.threads--) {
+        plan.concurrency = ConcurrencyFor(job, plan.threads, room);
+        const size_t with_replacements = plan.slots() + size_t(plan.threads);
+        if(with_replacements <= room.AtMost() || plan.threads == least_threads)
             break;
     }
-    if(plan.slots() > room.atMost())
-        refuse(plan, job, room, limits);
+    if(plan.slots() > room.AtMost())
+        Refuse(plan, job, room, limits);
 
     const Room unlimited{UINT64_MAX, UINT64_MAX, UINT64_MAX};
-    if(plan.slots() < size_t(mostThreads) * size_t(concurrencyFor(job, mostThreads, unlimited)))
-        plan.limit = room.inLockedMemory < room.inHalfOfMemory ? lockLimit(limits) : memoryLimit(limits);
+    if(plan.slots() < size_t(most_threads) * size_t(ConcurrencyFor(job, most_threads, unlimited)))
+        plan.limit = room.in_locked_memory < room.in_half_of_memory ? LockLimit(limits) : MemoryLimit(limits);
     return plan;
 }

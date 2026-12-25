@@ -22,7 +22,7 @@ class Download {
         received_(size + misalignment),
         misalignment_(misalignment),
         size_(size) {
-    seed_ = stampBuffer(stamped_.data() + misalignment, size);
+    seed_ = StampBuffer(stamped_.data() + misalignment, size);
     for (size_t i = 0; i < stamped_.size(); ++i) {
       received_[i] = static_cast<char>(stamped_[i] ^ 1);
     }
@@ -32,7 +32,7 @@ class Download {
     char* const gap = received_.data() + misalignment_ + gap_start;
     std::memcpy(gap, stamped_.data() + misalignment_ + gap_start, gap_size);
     const bool noticed =
-        unchangedStamps(received_.data() + misalignment_, size_, seed_) > 0;
+        UnchangedStamps(received_.data() + misalignment_, size_, seed_) > 0;
     for (size_t i = 0; i < gap_size; ++i) {
       gap[i] = static_cast<char>(gap[i] ^ 1);
     }
@@ -98,25 +98,25 @@ TEST(MissingTailsOfLessThan8BytesAreNotNoticed) {
 TEST(RandomDataIsNotMistakenForMissingData) {
   std::vector<char> data(1 << 20);
   std::vector<char> buffer(data.size());
-  fillRandom(data.data(), data.size());
+  FillRandom(data.data(), data.size());
   size_t missed = 0;
   size_t false_alarms = 0;
   for (size_t i = 0; i < 300000; ++i) {
     const size_t size = i % 2 == 0 ? 8 + i % 24 : 1000 + i % 48;
     const size_t start = i * 8 % (data.size() - size);
-    const uint64_t seed = stampBuffer(buffer.data(), size);
-    missed += unchangedStamps(buffer.data(), size, seed) == 0 ? 1 : 0;
+    const uint64_t seed = StampBuffer(buffer.data(), size);
+    missed += UnchangedStamps(buffer.data(), size, seed) == 0 ? 1 : 0;
     std::memcpy(buffer.data(), &data[start], size);
-    false_alarms += unchangedStamps(buffer.data(), size, seed) > 0 ? 1 : 0;
+    false_alarms += UnchangedStamps(buffer.data(), size, seed) > 0 ? 1 : 0;
   }
   for (const size_t packet : {1024, 2048, 4096}) {
     for (size_t start = 0; start + packet <= data.size();
          start += start % 3 == 0 ? 4096 : 7912) {
       const size_t end = start + packet;
-      const uint64_t seed = stampBuffer(buffer.data(), buffer.size());
+      const uint64_t seed = StampBuffer(buffer.data(), buffer.size());
       std::memcpy(buffer.data(), data.data(), start);
       std::memcpy(&buffer[0] + end, &data[0] + end, data.size() - end);
-      missed += unchangedStamps(buffer.data(), buffer.size(), seed) == 0 ? 1 : 0;
+      missed += UnchangedStamps(buffer.data(), buffer.size(), seed) == 0 ? 1 : 0;
     }
   }
   EXPECT_EQ(missed, 0u);
@@ -127,10 +127,10 @@ TEST(RandomDataIsNotMistakenForMissingData) {
 TEST(EveryRequestHasOtherStamps) {
   std::vector<char> first(4096);
   std::vector<char> second(4096);
-  stampBuffer(first.data(), first.size());
-  const uint64_t seed = stampBuffer(second.data(), second.size());
-  EXPECT(unchangedStamps(second.data(), second.size(), seed) > 0);
-  EXPECT_EQ(unchangedStamps(first.data(), first.size(), seed), 0u);
+  StampBuffer(first.data(), first.size());
+  const uint64_t seed = StampBuffer(second.data(), second.size());
+  EXPECT(UnchangedStamps(second.data(), second.size(), seed) > 0);
+  EXPECT_EQ(UnchangedStamps(first.data(), first.size(), seed), 0u);
 }
 
 }  // namespace

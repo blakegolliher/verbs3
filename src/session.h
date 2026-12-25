@@ -19,10 +19,10 @@ struct Session {
     std::unique_ptr<Rdma> rdma; // null for TCP
 
     explicit Session(const Options& opt); // throws Error
-    std::string about() const; // NICs and RDMA settings, for the user
+    std::string About() const; // NICs and RDMA settings, for the user
     // The buffers for this many requests of up to this size, with all that the user chose. Throws Error.
-    BufferPlan plan(const Options& opt, uint64_t requestSize, uint64_t requests = UINT64_MAX) const;
+    BufferPlan Plan(const Options& opt, uint64_t request_size, uint64_t requests = UINT64_MAX) const;
 
 private:
-    void chooseNics(const Options& opt);
+    void ChooseNics(const Options& opt);
 };

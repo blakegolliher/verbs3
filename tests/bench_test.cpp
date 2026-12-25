@@ -31,7 +31,7 @@ class Bench {
     fake_time = 100;
   }
 
-  void Start(bool put) { source.startPhase(put, kWarmup, kDuration); }
+  void Start(bool put) { source.StartPhase(put, kWarmup, kDuration); }
   // The time in the phase: 0 is its start, 3 the start of the measurement.
   void At(double seconds) { fake_time = source.start_time() - kWarmup + seconds; }
 
@@ -39,7 +39,7 @@ class Bench {
   int Begin(size_t slot = 0) {
     tasks_[slot] = {};
     tasks_[slot].slot = slot;
-    if (!source.next(tasks_[slot], buffers_[slot].data())) {
+    if (!source.Next(tasks_[slot], buffers_[slot].data())) {
       return -1;
     }
     return static_cast<int>(tasks_[slot].item);
@@ -47,13 +47,13 @@ class Bench {
   void End(size_t slot = 0, double latency = 0.001) {
     if (tasks_[slot].req.method == "GET") {
       // What the server would deliver is what was uploaded.
-      BenchSource::mark(buffers_[slot].data(), kSize,
-                        source.markOf(tasks_[slot].item));
+      BenchSource::Mark(buffers_[slot].data(), kSize,
+                        source.MarkOf(tasks_[slot].item));
     }
     S3Response response;
     response.status = 200;
     response.seconds = latency;
-    source.finish(tasks_[slot], response, buffers_[slot].data());
+    source.Finish(tasks_[slot], response, buffers_[slot].data());
   }
   std::vector<int> BeginAndEnd(int count) {
     std::vector<int> objects;
@@ -74,7 +74,7 @@ class Bench {
   static BenchSource::Setup Set(size_t capacity) {
     BenchSource::Setup setup;
     setup.capacity = capacity;
-    setup.objectSize = kSize;
+    setup.object_size = kSize;
     setup.seed = 1;
     setup.slots = 4;
     setup.clock = FakeNow;
@@ -149,7 +149,7 @@ TEST(WrongDataIsReportedForWhatItIs) {
   bench.buffer(0)[0] ^= 1;
   S3Response response;
   response.status = 200;
-  EXPECT_ERROR(bench.source.finish(const_cast<Task&>(bench.task(0)), response,
+  EXPECT_ERROR(bench.source.Finish(const_cast<Task&>(bench.task(0)), response,
                                    bench.buffer(0)),
                "changed during the upload");
   Bench other(2);
@@ -157,7 +157,7 @@ TEST(WrongDataIsReportedForWhatItIs) {
   other.BeginAndEnd(2);
   other.Start(false);
   other.Begin();  // the buffer now holds something that nobody uploaded
-  EXPECT_ERROR(other.source.finish(const_cast<Task&>(other.task(0)), response,
+  EXPECT_ERROR(other.source.Finish(const_cast<Task&>(other.task(0)), response,
                                    other.buffer(0)),
                "GET s3://bucket/x/verbs3-bench-");
 }
@@ -183,7 +183,7 @@ TEST(OnlyWhatEndsInTheWindowCounts) {
       EXPECT(bench.Begin() >= 0);
       bench.At(c.end);
       bench.End();
-      const PhaseCounts counts = bench.source.counts();
+      const PhaseCounts counts = bench.source.Counts();
       EXPECT_EQ(counts.requests, c.counts ? 1u : 0u);
       EXPECT_EQ(counts.bytes, c.counts ? kSize : 0u);
       EXPECT_EQ(counts.latencies.count(), c.counts ? 1u : 0u);
@@ -206,7 +206,7 @@ TEST(PhasesDoNotAddUp) {
     bench.Start(true);
     bench.At(5);
     bench.BeginAndEnd(phase + 1);
-    const PhaseCounts counts = bench.source.counts();
+    const PhaseCounts counts = bench.source.Counts();
     EXPECT_EQ(counts.requests, static_cast<uint64_t>(phase + 1));
     EXPECT_EQ(counts.latencies.count(), static_cast<uint64_t>(phase + 1));
     EXPECT_EQ(counts.objects, static_cast<size_t>(phase + 1));
@@ -223,10 +223,10 @@ TEST(SlotsAddUp) {
   for (const size_t slot : {2, 0, 3, 1}) {
     bench.End(slot, 0.001 * static_cast<double>(slot + 1));
   }
-  const PhaseCounts counts = bench.source.counts();
+  const PhaseCounts counts = bench.source.Counts();
   EXPECT_EQ(counts.requests, 4u);
   EXPECT_EQ(counts.bytes, 4 * kSize);
-  EXPECT(counts.latencies.percentile(1).value() > 0.0039);
+  EXPECT(counts.latencies.Percentile(1).value() > 0.0039);
 }
 
 TEST(CancelledPhaseEndsAtOnce) {
@@ -234,7 +234,7 @@ TEST(CancelledPhaseEndsAtOnce) {
   bench.Start(true);
   bench.At(5);
   bench.Begin();
-  bench.source.cancel();
+  bench.source.Cancel();
   bench.End();
   EXPECT_EQ(bench.Begin(), -1);
   EXPECT(bench.source.start_time() <= fake_time);  // nobody waits for these
@@ -250,50 +250,50 @@ bool Near(double got, double want) {
 TEST(PercentilesUseTheNearestRank) {
   LatencyHistogram hundred;
   for (int i = 100; i > 0; --i) {
-    hundred.add(i / 1000.0);
+    hundred.Add(i / 1000.0);
   }
-  EXPECT(Near(*hundred.percentile(0.5), 0.050));  // the 50th of 100
-  EXPECT(Near(*hundred.percentile(0.501), 0.051));
-  EXPECT(Near(*hundred.percentile(0.99), 0.099));
-  EXPECT(Near(*hundred.percentile(1), 0.100));
-  EXPECT(Near(*hundred.percentile(0), 0.001));
+  EXPECT(Near(*hundred.Percentile(0.5), 0.050));  // the 50th of 100
+  EXPECT(Near(*hundred.Percentile(0.501), 0.051));
+  EXPECT(Near(*hundred.Percentile(0.99), 0.099));
+  EXPECT(Near(*hundred.Percentile(1), 0.100));
+  EXPECT(Near(*hundred.Percentile(0), 0.001));
   LatencyHistogram three;
   for (const double seconds : {0.3, 0.1, 0.2}) {
-    three.add(seconds);
+    three.Add(seconds);
   }
-  EXPECT(Near(*three.percentile(0.5), 0.2));
-  EXPECT(Near(*three.percentile(0.99), 0.3));
+  EXPECT(Near(*three.Percentile(0.5), 0.2));
+  EXPECT(Near(*three.Percentile(0.99), 0.3));
   LatencyHistogram one;
-  one.add(0.007);
-  EXPECT(Near(*one.percentile(0.5), 0.007));
-  EXPECT(Near(*one.percentile(0.99), 0.007));
-  EXPECT(!LatencyHistogram().percentile(0.5).has_value());
+  one.Add(0.007);
+  EXPECT(Near(*one.Percentile(0.5), 0.007));
+  EXPECT(Near(*one.Percentile(0.99), 0.007));
+  EXPECT(!LatencyHistogram().Percentile(0.5).has_value());
 }
 
 TEST(EveryLatencyIsKeptWithinHalfAPercent) {
   for (double seconds = 1e-6; seconds < 3000; seconds *= 1.07) {
     LatencyHistogram histogram;
-    histogram.add(seconds);
-    EXPECT(Near(*histogram.percentile(0.5), seconds));
+    histogram.Add(seconds);
+    EXPECT(Near(*histogram.Percentile(0.5), seconds));
   }
   LatencyHistogram extremes;
   for (const double seconds : {-1.0, 0.0, 1e9}) {
-    extremes.add(seconds);
+    extremes.Add(seconds);
   }
   EXPECT_EQ(extremes.count(), 3u);
-  EXPECT(*extremes.percentile(0) >= 0);
-  EXPECT(*extremes.percentile(1) > 3600);
+  EXPECT(*extremes.Percentile(0) >= 0);
+  EXPECT(*extremes.Percentile(1) > 3600);
 }
 
 TEST(HistogramsCanBeAdded) {
   LatencyHistogram a;
   LatencyHistogram b;
-  a.add(0.001);
-  b.add(0.1);
-  b.add(0.2);
-  a.add(b);
+  a.Add(0.001);
+  b.Add(0.1);
+  b.Add(0.2);
+  a.Add(b);
   EXPECT_EQ(a.count(), 3u);
-  EXPECT(Near(*a.percentile(0.5), 0.1));
+  EXPECT(Near(*a.Percentile(0.5), 0.1));
 }
 
 // ---- The table ----
@@ -306,7 +306,7 @@ PhaseResult Measured(const std::string& name, uint64_t requests) {
   result.counts.bytes = requests * 100'000'000;
   result.counts.objects = 7;
   for (uint64_t i = 0; i < requests; ++i) {
-    result.counts.latencies.add(0.25);
+    result.counts.latencies.Add(0.25);
   }
   result.retries = 3;
   result.cpu = CpuCores{1, 2, 0.5, 2.5};
@@ -330,7 +330,7 @@ std::string Row(const std::string& table, const std::string& label) {
 
 TEST(TableShowsWhatWasMeasured) {
   const std::string table =
-      resultTable({Measured("RDMA PUT", 1000), Measured("RDMA GET", 500)});
+      ResultTable({Measured("RDMA PUT", 1000), Measured("RDMA GET", 500)});
   EXPECT_EQ(Row(table, "Throughput (GB/s)"), "Throughput (GB/s) 10.00 5.00");
   EXPECT_EQ(Row(table, "Throughput (Gb/s)"), "Throughput (Gb/s) 80.0 40.0");
   EXPECT_EQ(Row(table, "Requests per second"), "Requests per second 100 50");
@@ -347,7 +347,7 @@ TEST(WhatIsUnknownIsNotShownAsANumber) {
   PhaseResult empty = Measured("TCP PUT", 0);
   PhaseResult no_cpu = Measured("TCP GET", 10);
   no_cpu.cpu.reset();
-  const std::string table = resultTable({empty, no_cpu});
+  const std::string table = ResultTable({empty, no_cpu});
   EXPECT_EQ(Row(table, "Throughput (GB/s)"), "Throughput (GB/s) n/a 0.10");
   EXPECT_EQ(Row(table, "Requests per second"), "Requests per second n/a 1");
   EXPECT_EQ(Row(table, "Latency p99").substr(0, 24),

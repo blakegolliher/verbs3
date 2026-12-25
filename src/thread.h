@@ -9,7 +9,7 @@
 #include "util.h"
 
 // Like the constructor of std::jthread, but the error says what failed
-template<typename Function> std::jthread startThread(Function&& function)
+template<typename Function> std::jthread StartThread(Function&& function)
 {
     try {
         return std::jthread(std::forward<Function>(function));

@@ -50,7 +50,7 @@ TEST(SizesHaveBinaryUnits) {
                {"16777215T", 16777215 * (1024 * kGib)}};
   for (const auto& c : cases) {
     uint64_t bytes = 0;
-    EXPECT_EQ(testing::ErrorOf([&] { bytes = parseSize(c.text); }), "");
+    EXPECT_EQ(testing::ErrorOf([&] { bytes = ParseSize(c.text); }), "");
     EXPECT_EQ(bytes, c.bytes);
   }
 }
@@ -88,27 +88,27 @@ TEST(OtherSizesAreRefused) {
                            "16777216T",
                            "99999999999999999999T",
                            "1e999"}) {
-    EXPECT_ERROR(parseSize(text), "not a size");
+    EXPECT_ERROR(ParseSize(text), "not a size");
   }
   for (const char* text : {"16x", "5242880q", "16MM", "16iB", "16Mi", "16P"}) {
-    EXPECT_ERROR(parseSize(text), "unit");
+    EXPECT_ERROR(ParseSize(text), "unit");
   }
 }
 
 // ---- Options ----
 
 Options Parse(std::vector<std::string> arguments) {
-  return parseArguments(arguments);
+  return ParseArguments(arguments);
 }
 
 // With a command and its arguments, so that only `more` can be wrong
 Options ParseCp(std::vector<std::string> more) {
   more.insert(more.begin(), {"cp", "file", "s3://bucket/key"});
-  return parseArguments(more);
+  return ParseArguments(more);
 }
 Options ParseBench(std::vector<std::string> more) {
   more.insert(more.begin(), {"bench", "s3://bucket/"});
-  return parseArguments(more);
+  return ParseArguments(more);
 }
 
 TEST(DefaultsAreThoseOfTheHelp) {
@@ -117,15 +117,15 @@ TEST(DefaultsAreThoseOfTheHelp) {
   EXPECT(options.args == (std::vector<std::string>{"file", "s3://bucket/key"}));
   EXPECT_EQ(options.threads, 0);
   EXPECT_EQ(options.concurrency, 0);
-  EXPECT_EQ(options.partSize, 128 * kMib);
+  EXPECT_EQ(options.part_size, 128 * kMib);
   EXPECT(options.transport == Transport::kRdma);
-  EXPECT(options.usesRdma());
+  EXPECT(options.UsesRdma());
   EXPECT(!options.compare);
-  EXPECT(!options.skipUnchanged);
+  EXPECT(!options.skip_unchanged);
   EXPECT(!options.insecure);
   EXPECT_EQ(options.duration, 10);
   EXPECT_EQ(options.verbose, 0);
-  const std::string help = usage();
+  const std::string help = Usage();
   for (const char* part : {"default 8", "default 128M", "default 10",
                            "default us-east-1", "default 0xffeeddcc"}) {
     EXPECT(help.find(part) != std::string::npos);
@@ -141,10 +141,10 @@ TEST(ValuesFollowOrAreAttached) {
                "--dc-key=16", "--traffic-class=106"});
   for (const Options& options : {apart, attached}) {
     EXPECT_EQ(options.threads, 3);
-    EXPECT_EQ(options.partSize, 6 * kMib);
+    EXPECT_EQ(options.part_size, 6 * kMib);
     EXPECT_EQ(options.endpoint, "http://a");
-    EXPECT_EQ(options.rdmaSettings.dcKey, 16u);
-    EXPECT_EQ(options.rdmaSettings.trafficClass, 106);
+    EXPECT_EQ(options.rdma_settings.dc_key, 16u);
+    EXPECT_EQ(options.rdma_settings.traffic_class, 106);
   }
   EXPECT_EQ(ParseCp({"--endpoint=http://a/?b=c"}).endpoint, "http://a/?b=c");
 }
@@ -201,7 +201,7 @@ TEST(NumbersHaveLimits) {
        {"", "x", "0x", "-1", "0x1ffffffff", "4294967296", "0xffeeddccz"}) {
     EXPECT_ERROR(ParseCp({std::string("--dc-key=") + key}), "--dc-key");
   }
-  EXPECT_EQ(ParseCp({"--dc-key=0xFFFFFFFF"}).rdmaSettings.dcKey, UINT32_MAX);
+  EXPECT_EQ(ParseCp({"--dc-key=0xFFFFFFFF"}).rdma_settings.dc_key, UINT32_MAX);
   EXPECT_ERROR(ParseCp({"--transport=udp"}), "rdma or tcp");
 }
 
@@ -226,7 +226,7 @@ TEST(OptionsOfOtherCommandsAreRefused) {
                    name + " is not an option of " + c.command.front());
     }
   }
-  EXPECT(Parse({"sync", "a", "s3://b/", "--skip-unchanged"}).skipUnchanged);
+  EXPECT(Parse({"sync", "a", "s3://b/", "--skip-unchanged"}).skip_unchanged);
   const Options bench = ParseBench({"--compare", "--duration=5"});
   EXPECT(bench.compare);
   EXPECT_EQ(bench.duration, 5);
@@ -235,22 +235,22 @@ TEST(OptionsOfOtherCommandsAreRefused) {
 TEST(ContradictionsAreRefused) {
   EXPECT_ERROR(ParseBench({"--compare", "--transport=tcp"}), "--compare");
   EXPECT_ERROR(ParseBench({"--transport", "tcp", "--compare"}), "--compare");
-  EXPECT(ParseBench({"--compare", "--transport=rdma"}).usesRdma());
+  EXPECT(ParseBench({"--compare", "--transport=rdma"}).UsesRdma());
   EXPECT(ParseBench({"--compare", "--transport=tcp", "--transport=rdma"})
-             .usesRdma());
-  EXPECT(!ParseBench({"--transport=tcp"}).usesRdma());
+             .UsesRdma());
+  EXPECT(!ParseBench({"--transport=tcp"}).UsesRdma());
 }
 
 TEST(PartSizesFitTheCommand) {
   EXPECT_ERROR(ParseCp({"--part-size=5242879"}), "at least 5 MiB");
   EXPECT_ERROR(Parse({"sync", "a", "s3://b/", "--part-size=4M"}),
                "at least 5 MiB");
-  EXPECT_EQ(ParseCp({"--part-size=5M"}).partSize, 5 * kMib);
+  EXPECT_EQ(ParseCp({"--part-size=5M"}).part_size, 5 * kMib);
   // The last one counts, and only that.
-  EXPECT_EQ(ParseCp({"--part-size=1M", "--part-size=8M"}).partSize, 8 * kMib);
+  EXPECT_EQ(ParseCp({"--part-size=1M", "--part-size=8M"}).part_size, 8 * kMib);
   EXPECT_ERROR(ParseBench({"--part-size=4095"}), "at least 4 KiB");
-  EXPECT_EQ(ParseBench({"--part-size=4K"}).partSize, 4 * kKib);
-  EXPECT_EQ(ParseCp({"--part-size=4294901760"}).partSize, MAX_TOKEN_BYTES);
+  EXPECT_EQ(ParseBench({"--part-size=4K"}).part_size, 4 * kKib);
+  EXPECT_EQ(ParseCp({"--part-size=4294901760"}).part_size, kMaxTokenBytes);
   for (const char* size : {"4G", "4294901761", "16777215T"}) {
     EXPECT_ERROR(ParseCp({std::string("--part-size=") + size}),
                  "at most 4 GiB - 64 KiB");

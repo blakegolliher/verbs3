@@ -26,14 +26,14 @@ public:
     IoPool(const IoPool&) = delete;
     IoPool& operator=(const IoPool&) = delete;
 
-    void submit(Job job); // if it throws, the job will never run
+    void Submit(Job job); // if it throws, the job will never run
 
 private:
-    void work(const std::stop_token& stop, S3Conn& control);
+    void Work(const std::stop_token& stop, S3Conn& control);
 
-    std::vector<std::unique_ptr<S3Conn>> connections; // one for each thread
-    std::mutex mutex;
-    std::condition_variable_any ready;
-    std::deque<Job> queue; // guarded by mutex
-    std::vector<std::jthread> threads; // last, so that they end before anything they use
+    std::vector<std::unique_ptr<S3Conn>> connections_; // one for each thread
+    std::mutex mutex_;
+    std::condition_variable_any ready_;
+    std::deque<Job> queue_; // guarded by mutex
+    std::vector<std::jthread> threads_; // last, so that they end before anything they use
 };

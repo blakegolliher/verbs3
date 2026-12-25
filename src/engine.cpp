@@ -16,17 +16,17 @@
 #include "util.h"
 
 // Empty if every sample of the buffer changed since it was stamped
-static std::string missingDataProblem(const char* buf, size_t size, uint64_t stamp)
+static std::string MissingDataProblem(const char* buf, size_t size, uint64_t stamp)
 {
-    const size_t unchanged = unchangedStamps(buf, size, stamp);
+    const size_t unchanged = UnchangedStamps(buf, size, stamp);
     if(unchanged == 0)
         return "";
     if(size < 8) // then the data can be equal to the stamp by chance
         return "these few bytes can't be told apart from missing data";
-    return strFormat("the server reported success, but data is missing: %zu samples in the buffer didn't change", unchanged);
+    return StrFormat("the server reported success, but data is missing: %zu samples in the buffer didn't change", unchanged);
 }
 
-static void checkMulti(CURLMcode code, const char* what)
+static void CheckMulti(CURLMcode code, const char* what)
 {
     if(code != CURLM_OK)
         throw Error(std::string("libcurl can't ") + what + ": " + curl_multi_strerror(code));
@@ -35,7 +35,7 @@ static void checkMulti(CURLMcode code, const char* what)
 // ---- setting up ---------------------------------------------------------------------------------
 
 Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma) :
-    s3_(s3), cfg_(cfg), rdma_(rdma), transport_(rdma ? Transport::kRdma : Transport::kTcp), bufSize_(cfg.buffers.bufferSize())
+    s3_(s3), cfg_(cfg), rdma_(rdma), transport_(rdma ? Transport::kRdma : Transport::kTcp), buf_size_(cfg.buffers.BufferSize())
 {
     const BufferPlan& plan = cfg.buffers;
     for(int t = 0; t < plan.threads; t++) {
@@ -47,84 +47,84 @@ Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma) :
             w->slots.push_back(std::make_unique<Slot>());
             w->slots.back()->index = size_t(t) * plan.concurrency + c;
         }
-        w->slotsIn[size_t(SlotState::kIdle)] = w->slots.size();
+        w->slots_in[size_t(SlotState::kIdle)] = w->slots.size();
         w->returned.reserve(w->slots.size());
         workers_.push_back(std::move(w));
     }
     // Faulting the pages in is most of the cost of registering them, so do that in parallel.
-    startThreads([this](Worker& w) {
+    StartThreads([this](Worker& w) {
         for(const auto& s : w.slots)
             if(!stop_) {
-                throwIfInterrupted();
-                prepare(w, *s, true);
+                ThrowIfInterrupted();
+                Prepare(w, *s, true);
             }
     }).clear();
-    throwFailure();
+    ThrowFailure();
     // Measured on one NVMe drive: 8 to 32 threads read at full speed, 64 at little more than half of it.
     pool_ = std::make_unique<IoPool>(s3_, std::clamp<size_t>(slots(), 4, 16), stop_);
 }
 
-std::vector<std::jthread> Engine::startThreads(const std::function<void(Worker&)>& function)
+std::vector<std::jthread> Engine::StartThreads(const std::function<void(Worker&)>& function)
 {
     std::vector<std::jthread> threads;
     try {
         threads.reserve(workers_.size());
         for(auto& w : workers_)
-            threads.push_back(startThread([this, &worker = *w, function] {
+            threads.push_back(StartThread([this, &worker = *w, function] {
                 try {
                     function(worker);
                 }
                 catch(...) {
-                    fail(std::current_exception());
+                    Fail(std::current_exception());
                 }
             }));
     }
     catch(...) {
-        fail(std::current_exception());
+        Fail(std::current_exception());
     }
     return threads;
 }
 
 // Makes what the slot is missing: everything at first, and later what was given up after a failure.
-void Engine::prepare(Worker& w, Slot& s, bool buffer)
+void Engine::Prepare(Worker& w, Slot& s, bool buffer)
 {
     if(!s.conn) {
         s.conn = std::make_unique<S3Conn>(s3_, s.index);
-        w.slotOf[s.conn->handle()] = &s;
+        w.slot_of[s.conn->handle()] = &s;
     }
     if(buffer && !s.buffer)
-        s.buffer = std::make_unique<TransferBuffer>(bufSize_, rdma_);
+        s.buffer = std::make_unique<TransferBuffer>(buf_size_, rdma_);
 }
 
-void Engine::setTransport(Transport transport)
+void Engine::SetTransport(Transport transport)
 {
     if(transport == Transport::kRdma && !rdma_)
         throw Error("the engine has no RDMA: its buffers are not registered");
     transport_ = transport;
 }
 
-void Engine::fillBuffers()
+void Engine::FillBuffers()
 {
-    startThreads([this](Worker& w) {
+    StartThreads([this](Worker& w) {
         for(auto& s : w.slots)
             if(s->buffer)
-                fillRandom(s->data(), bufSize_);
+                FillRandom(s->data(), buf_size_);
     }).clear();
-    throwFailure();
+    ThrowFailure();
 }
 
-bool Engine::hasHugePages() const
+bool Engine::HasHugePages() const
 {
     return std::all_of(workers_.begin(), workers_.end(), [](const auto& w) {
         return std::all_of(w->slots.begin(), w->slots.end(), [](const auto& s) {
-            return s->buffer && s->buffer->hasHugePages();
+            return s->buffer && s->buffer->HasHugePages();
         });
     });
 }
 
 // ---- failures -----------------------------------------------------------------------------------
 
-void Engine::fail(std::exception_ptr reason) noexcept
+void Engine::Fail(std::exception_ptr reason) noexcept
 {
     const std::lock_guard lock(mutex_);
     if(!failure_)
@@ -132,7 +132,7 @@ void Engine::fail(std::exception_ptr reason) noexcept
     stop_ = true;
 }
 
-void Engine::throwFailure()
+void Engine::ThrowFailure()
 {
     std::exception_ptr failure;
     {
@@ -160,64 +160,64 @@ void Engine::throwFailure()
 
 // ---- I/O threads --------------------------------------------------------------------------------
 
-// Hands the slot to an I/O thread, until handleReturnedSlots() or shutDown() takes it back.
-void Engine::submit(Worker& w, Slot& s, IoOperation operation)
+// Hands the slot to an I/O thread, until HandleReturnedSlots() or ShutDown() takes it back.
+void Engine::Submit(Worker& w, Slot& s, IoOperation operation)
 {
-    pool_->submit([this, &w, &s, operation, queued = now()](S3Conn& control) {
-        const double start = now(), controlBefore = control.busy_seconds();
-        runIo(s, operation, control);
-        const double end = now(), controlSeconds = control.busy_seconds() - controlBefore;
+    pool_->Submit([this, &w, &s, operation, queued = Now()](S3Conn& control) {
+        const double start = Now(), control_before = control.busy_seconds();
+        RunIo(s, operation, control);
+        const double end = Now(), control_seconds = control.busy_seconds() - control_before;
         {
             const std::lock_guard lock(w.mutex);
-            w.ioSeconds.queue += start - queued;
-            w.ioSeconds.files += end - start - controlSeconds;
-            w.ioSeconds.control += controlSeconds;
+            w.io_seconds.queue += start - queued;
+            w.io_seconds.files += end - start - control_seconds;
+            w.io_seconds.control += control_seconds;
             w.returned.push_back(&s);
-            w.slotReturned.notify_one();
+            w.slot_returned.notify_one();
         }
         // If this fails, the worker notices the slot a little later. The handle still exists, even if the run is over
         // by now, because the threads of the pool end before the workers are destroyed.
         (void)curl_multi_wakeup(w.multi.get());
     });
-    enter(w, s, operation == IoOperation::kFill ? SlotState::kFilling : SlotState::kDraining);
+    Enter(w, s, operation == IoOperation::kFill ? SlotState::kFilling : SlotState::kDraining);
 }
 
-void Engine::runIo(Slot& s, IoOperation operation, S3Conn& control) noexcept
+void Engine::RunIo(Slot& s, IoOperation operation, S3Conn& control) noexcept
 {
     try {
         if(stop_)
             return;
         if(operation == IoOperation::kFill)
-            source_->fill(s.task, s.data(), control);
+            source_->Fill(s.task, s.data(), control);
         else
-            source_->drain(s.task, s.data(), control);
+            source_->Drain(s.task, s.data(), control);
     }
     catch(...) {
-        fail(std::current_exception());
+        Fail(std::current_exception());
     }
 }
 
 // ---- worker threads -----------------------------------------------------------------------------
 
-void Engine::work(Worker& w) noexcept
+void Engine::Work(Worker& w) noexcept
 {
     try {
         for(auto& s : w.slots)
-            begin(w, *s);
-        while(w.slotsWithTask() > 0 && !stop_) {
-            handleReturnedSlots(w);
-            startDueRetries(w);
-            if(!handleFinishedRequests(w))
-                wait(w);
+            Begin(w, *s);
+        while(w.SlotsWithTask() > 0 && !stop_) {
+            HandleReturnedSlots(w);
+            StartDueRetries(w);
+            if(!HandleFinishedRequests(w))
+                Wait(w);
         }
     }
     catch(...) {
-        fail(std::current_exception());
+        Fail(std::current_exception());
     }
-    shutDown(w);
+    ShutDown(w);
 }
 
-void Engine::handleReturnedSlots(Worker& w)
+void Engine::HandleReturnedSlots(Worker& w)
 {
     for(size_t i = 0; i < w.slots.size(); i++) { // not more, because the network has to go on too
         Slot* s = nullptr;
@@ -229,177 +229,177 @@ void Engine::handleReturnedSlots(Worker& w)
             w.returned.erase(w.returned.begin());
         }
         const bool filled = s->state == SlotState::kFilling;
-        enter(w, *s, SlotState::kIdle);
+        Enter(w, *s, SlotState::kIdle);
         if(stop_) // then the buffer may be only half full
             return;
         if(filled)
-            startRequest(w, *s);
+            StartRequest(w, *s);
         else
-            taskDone(w, *s);
+            TaskDone(w, *s);
     }
 }
 
-void Engine::startDueRetries(Worker& w)
+void Engine::StartDueRetries(Worker& w)
 {
     if(w.count(SlotState::kBackoff) == 0)
         return;
     for(auto& s : w.slots)
-        if(const double time = now(); s->state == SlotState::kBackoff && time >= s->retryAt) {
-            w.backoffSeconds += time - s->backoffSince;
-            startRequest(w, *s);
+        if(const double time = Now(); s->state == SlotState::kBackoff && time >= s->retry_at) {
+            w.backoff_seconds += time - s->backoff_since;
+            StartRequest(w, *s);
         }
 }
 
-bool Engine::handleFinishedRequests(Worker& w)
+bool Engine::HandleFinishedRequests(Worker& w)
 {
     int running = 0, left = 0;
-    checkMulti(curl_multi_perform(w.multi.get(), &running), "transfer data");
+    CheckMulti(curl_multi_perform(w.multi.get(), &running), "transfer data");
     bool any = false;
     while(const CURLMsg* message = curl_multi_info_read(w.multi.get(), &left))
         if(message->msg == CURLMSG_DONE) {
-            const CURLcode result = message->data.result; // requestDone() makes the message invalid
-            requestDone(w, *w.slotOf.at(message->easy_handle), result);
+            const CURLcode result = message->data.result; // RequestDone() makes the message invalid
+            RequestDone(w, *w.slot_of.at(message->easy_handle), result);
             any = true;
         }
     return any;
 }
 
-void Engine::wait(Worker& w)
+void Engine::Wait(Worker& w)
 {
     double seconds = 0.05; // to look at stop_, and in case that a wakeup got lost
     if(w.count(SlotState::kBackoff) > 0)
         for(auto& s : w.slots)
             if(s->state == SlotState::kBackoff)
-                seconds = std::clamp(s->retryAt - now(), 0.0, seconds);
-    checkMulti(curl_multi_poll(w.multi.get(), nullptr, 0, int(seconds * 1000), nullptr), "wait for data");
+                seconds = std::clamp(s->retry_at - Now(), 0.0, seconds);
+    CheckMulti(curl_multi_poll(w.multi.get(), nullptr, 0, int(seconds * 1000), nullptr), "wait for data");
 }
 
 // The end of every run. Normally all slots are idle by now. After a failure or Ctrl-C, this takes them all back:
 // afterwards nothing uses the source any more, and no server can reach a buffer that is used again.
-void Engine::shutDown(Worker& w) noexcept
+void Engine::ShutDown(Worker& w) noexcept
 {
     for(auto& s : w.slots)
         if(s->state == SlotState::kSending && curl_multi_remove_handle(w.multi.get(), s->conn->handle()) != CURLM_OK) {
-            w.slotOf.erase(s->conn->handle());
+            w.slot_of.erase(s->conn->handle());
             s->conn.reset(); // libcurl removes it here, whatever its state is
         }
     {
         std::unique_lock lock(w.mutex);
-        w.slotReturned.wait(lock, [&w] { return w.returned.size() == w.slotsInIo(); });
+        w.slot_returned.wait(lock, [&w] { return w.returned.size() == w.SlotsInIo(); });
         w.returned.clear();
     }
     for(auto& s : w.slots) {
-        enter(w, *s, SlotState::kIdle);
+        Enter(w, *s, SlotState::kIdle);
         try {
             if(s->exposed)
-                retireBuffer(*s);
+                RetireBuffer(*s);
         }
         catch(...) {
-            fail(std::current_exception());
+            Fail(std::current_exception());
         }
     }
 }
 
 // ---- the way of a task --------------------------------------------------------------------------
 
-void Engine::enter(Worker& w, Slot& s, SlotState state)
+void Engine::Enter(Worker& w, Slot& s, SlotState state)
 {
-    w.slotsIn[size_t(s.state)]--;
-    w.slotsIn[size_t(state)]++;
+    w.slots_in[size_t(s.state)]--;
+    w.slots_in[size_t(state)]++;
     s.state = state;
 }
 
 // Gives an idle slot its next task. Without one, it stays idle.
-void Engine::begin(Worker& w, Slot& s)
+void Engine::Begin(Worker& w, Slot& s)
 {
     s.task = {};
     s.failures = 0;
     if(stop_)
         return;
-    prepare(w, s, source_->usesBuffers());
+    Prepare(w, s, source_->UsesBuffers());
     s.task.slot = s.index;
-    if(!source_->next(s.task, s.data()))
+    if(!source_->Next(s.task, s.data()))
         return;
-    checkTask(s);
-    if(source_->needsFill(s.task))
-        submit(w, s, IoOperation::kFill);
+    CheckTask(s);
+    if(source_->NeedsFill(s.task))
+        Submit(w, s, IoOperation::kFill);
     else
-        startRequest(w, s);
+        StartRequest(w, s);
 }
 
 // A source that asks for the impossible would overwrite other memory
-void Engine::checkTask(const Slot& s) const
+void Engine::CheckTask(const Slot& s) const
 {
-    const size_t space = s.buffer && s.task.transfer != Transfer::kNone ? bufSize_ : 0;
+    const size_t space = s.buffer && s.task.transfer != Transfer::kNone ? buf_size_ : 0;
     if(s.task.len > space)
-        throw Error(strFormat("%s of %zu bytes doesn't fit into the buffer of %zu bytes", s.task.req.method.c_str(),
+        throw Error(StrFormat("%s of %zu bytes doesn't fit into the buffer of %zu bytes", s.task.req.method.c_str(),
             s.task.len, space));
 }
 
-Payload Engine::payloadFor(const Slot& s) const
+Payload Engine::PayloadFor(const Slot& s) const
 {
     const Task& t = s.task;
     if(t.transfer == Transfer::kNone)
         return NoPayload{};
     if(transport_ == Transport::kRdma && t.len > 0) // there is nothing to move in an empty object
-        return RdmaTransfer{s.buffer->token(t.len, s.conn->path().nic), t.len};
+        return RdmaTransfer{s.buffer->Token(t.len, s.conn->path().nic), t.len};
     if(t.transfer == Transfer::kUpload)
         return HttpUpload{s.data(), t.len};
     return HttpDownload{s.data(), t.len};
 }
 
-void Engine::startRequest(Worker& w, Slot& s)
+void Engine::StartRequest(Worker& w, Slot& s)
 {
-    s.task.req.payload = payloadFor(s);
+    s.task.req.payload = PayloadFor(s);
     const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
     if(rdma && s.task.transfer == Transfer::kDownload)
-        s.stamp = stampBuffer(s.data(), s.task.len);
+        s.stamp = StampBuffer(s.data(), s.task.len);
 
-    CURL* const easy = s.conn->start(s.task.req);
-    checkMulti(curl_multi_add_handle(w.multi.get(), easy), "start a request");
+    CURL* const easy = s.conn->Start(s.task.req);
+    CheckMulti(curl_multi_add_handle(w.multi.get(), easy), "start a request");
     s.exposed = rdma;
-    enter(w, s, SlotState::kSending);
+    Enter(w, s, SlotState::kSending);
 }
 
-void Engine::requestDone(Worker& w, Slot& s, CURLcode result)
+void Engine::RequestDone(Worker& w, Slot& s, CURLcode result)
 {
-    checkMulti(curl_multi_remove_handle(w.multi.get(), s.conn->handle()), "end a request");
-    enter(w, s, SlotState::kIdle);
-    const S3Response r = s.conn->finish(result);
-    w.dataSeconds += r.seconds;
+    CheckMulti(curl_multi_remove_handle(w.multi.get(), s.conn->handle()), "end a request");
+    Enter(w, s, SlotState::kIdle);
+    const S3Response r = s.conn->Finish(result);
+    w.data_seconds += r.seconds;
     const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
 
-    std::string problem = payloadProblem(s.task.req, r);
+    std::string problem = PayloadProblem(s.task.req, r);
     if(problem.empty() && rdma && s.task.transfer == Transfer::kDownload)
-        problem = missingDataProblem(s.data(), s.task.len, s.stamp);
+        problem = MissingDataProblem(s.data(), s.task.len, s.stamp);
     if(cfg_.verbose && s.task.transfer != Transfer::kNone)
-        logRequest(s, r);
+        LogRequest(s, r);
     if(!problem.empty()) {
         const S3Request& q = s.task.req;
         const std::string range = s.task.len ?
-            strFormat(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "";
+            StrFormat(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "";
         problem = q.method + " s3://" + q.bucket + "/" + q.key + range + ": " + problem;
         s.failures++;
-        if(s.failures < s.task.attempts && retryable(r, rdma))
-            return retry(w, s, problem);
-        if(!source_->tolerate(s.task, r, problem))
+        if(s.failures < s.task.attempts && Retryable(r, rdma))
+            return Retry(w, s, problem);
+        if(!source_->Tolerate(s.task, r, problem))
             throw Error(problem);
         if(s.exposed)
-            retireBuffer(s);
-        return begin(w, s);
+            RetireBuffer(s);
+        return Begin(w, s);
     }
 
     s.exposed = false; // the server says that it is done, and all of the data is there
-    switch(source_->finish(s.task, r, s.data())) {
-        case FinishAction::kDrain: return submit(w, s, IoOperation::kDrain);
-        case FinishAction::kComplete: return taskDone(w, s);
+    switch(source_->Finish(s.task, r, s.data())) {
+        case FinishAction::kDrain: return Submit(w, s, IoOperation::kDrain);
+        case FinishAction::kComplete: return TaskDone(w, s);
     }
 }
 
-void Engine::retry(Worker& w, Slot& s, const std::string& problem)
+void Engine::Retry(Worker& w, Slot& s, const std::string& problem)
 {
     if(s.exposed)
-        replaceBuffer(s);
+        ReplaceBuffer(s);
     {
         const std::lock_guard lock(mutex_);
         retries_.requests += s.failures == 1;
@@ -409,53 +409,53 @@ void Engine::retry(Worker& w, Slot& s, const std::string& problem)
     }
     if(cfg_.verbose)
         fprintf(stderr, "retrying %s\n", problem.c_str());
-    s.backoffSince = now();
-    s.retryAt = s.backoffSince + cfg_.retryDelay(s.failures);
-    enter(w, s, SlotState::kBackoff);
+    s.backoff_since = Now();
+    s.retry_at = s.backoff_since + cfg_.retry_delay(s.failures);
+    Enter(w, s, SlotState::kBackoff);
 }
 
-// The server may still use the buffer, see buffer.h. If the slot needs another one, prepare() makes it.
-void Engine::retireBuffer(Slot& s)
+// The server may still use the buffer, see buffer.h. If the slot needs another one, Prepare() makes it.
+void Engine::RetireBuffer(Slot& s)
 {
     s.exposed = false;
-    TransferBuffer::retire(std::move(s.buffer));
+    TransferBuffer::Retire(std::move(s.buffer));
 }
 
-void Engine::replaceBuffer(Slot& s)
+void Engine::ReplaceBuffer(Slot& s)
 {
     // While the old registration still exists, so that the new one can't get the same key
-    auto fresh = std::make_unique<TransferBuffer>(bufSize_, rdma_);
+    auto fresh = std::make_unique<TransferBuffer>(buf_size_, rdma_);
     if(s.task.transfer == Transfer::kUpload)
         memcpy(fresh->data(), s.data(), s.task.len);
-    retireBuffer(s);
+    RetireBuffer(s);
     s.buffer = std::move(fresh);
 }
 
-void Engine::taskDone(Worker& w, Slot& s)
+void Engine::TaskDone(Worker& w, Slot& s)
 {
     w.bytes += s.task.len;
-    begin(w, s);
+    Begin(w, s);
 }
 
-void Engine::logRequest(const Slot& s, const S3Response& r)
+void Engine::LogRequest(const Slot& s, const S3Response& r)
 {
     const S3Request& q = s.task.req;
-    std::string out = strFormat("%s %s part %u: HTTP %ld from %s, %s in %.2f ms", q.method.c_str(), q.key.c_str(),
-        s.task.part + 1, r.status, r.serverIp.c_str(), humanBytes(s.task.len).c_str(), r.seconds * 1000);
+    std::string out = StrFormat("%s %s part %u: HTTP %ld from %s, %s in %.2f ms", q.method.c_str(), q.key.c_str(),
+        s.task.part + 1, r.status, r.server_ip.c_str(), HumanBytes(s.task.len).c_str(), r.seconds * 1000);
     if(const auto* rdma = std::get_if<RdmaTransfer>(&q.payload)) {
-        out += strFormat(", x-amz-rdma-reply=%s", r.header("x-amz-rdma-reply").c_str());
-        if(const std::string n = r.header("x-amz-rdma-bytes-transferred"); !n.empty())
+        out += StrFormat(", x-amz-rdma-reply=%s", r.Header("x-amz-rdma-reply").c_str());
+        if(const std::string n = r.Header("x-amz-rdma-bytes-transferred"); !n.empty())
             out += ", x-amz-rdma-bytes-transferred=" + n;
         TokenInfo t;
-        if(decodeToken(rdma->token, t))
-            out += strFormat("\n    token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT 0x%x, GID %s; "
+        if(DecodeToken(rdma->token, t))
+            out += StrFormat("\n    token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT 0x%x, GID %s; "
                         "server verb (inferred): RDMA %s", (unsigned long long)t.addr, (unsigned long long)t.size,
                 t.rkey, t.lid, t.dctn, t.gid.c_str(), q.method == "PUT" ? "READ" : "WRITE");
         else
             out += "\n    token (not in the documented format): " + rdma->token;
     }
     if(cfg_.verbose > 1)
-        out += "\n" + r.requestHead + r.responseHead + r.body;
+        out += "\n" + r.request_head + r.response_head + r.body;
     puts(out.c_str());
 }
 
@@ -466,8 +466,8 @@ namespace {
 struct ConnectionSource : Source {
     std::string bucket;
     std::vector<char> started;
-    bool usesBuffers() const override { return false; }
-    bool next(Task& t, char*) override
+    bool UsesBuffers() const override { return false; }
+    bool Next(Task& t, char*) override
     {
         if(started[t.slot])
             return false;
@@ -477,15 +477,15 @@ struct ConnectionSource : Source {
         t.attempts = 2;
         return true;
     }
-    bool tolerate(const Task&, const S3Response& r, const std::string&) override { return r.status == 403; }
+    bool Tolerate(const Task&, const S3Response& r, const std::string&) override { return r.status == 403; }
 };
 
-void printProgress(const Progress& p, size_t files, uint64_t bytes, double current, double average, bool tty, bool last)
+void PrintProgress(const Progress& p, size_t files, uint64_t bytes, double current, double average, bool tty, bool last)
 {
-    std::string line = strFormat("%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average", p.verb.c_str(),
-        p.totalBytes ? 100.0 * double(bytes) / double(p.totalBytes) : 100.0, humanBytes(bytes).c_str(),
-        humanBytes(p.totalBytes).c_str(), current / 1e9, average / 1e9);
-    line += strFormat(", %zu/%zu files", files, p.totalFiles);
+    std::string line = StrFormat("%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average", p.verb.c_str(),
+        p.total_bytes ? 100.0 * double(bytes) / double(p.total_bytes) : 100.0, HumanBytes(bytes).c_str(),
+        HumanBytes(p.total_bytes).c_str(), current / 1e9, average / 1e9);
+    line += StrFormat(", %zu/%zu files", files, p.total_files);
     printf(tty ? "\r\033[K%s%s" : "%s%s", line.c_str(), tty && !last ? "" : "\n");
     fflush(stdout);
 }
@@ -494,38 +494,38 @@ void printProgress(const Progress& p, size_t files, uint64_t bytes, double curre
 class ProgressLine {
 public:
     ProgressLine(const Progress* progress, const Source& source, double start) :
-        progress(progress), source(source), start(start), shown(start) {}
+        progress_(progress), source_(source), start_(start), shown_(start) {}
 
-    void update(uint64_t bytes)
+    void Update(uint64_t bytes)
     {
-        const double t = now();
-        if(!progress || t - shown < (tty ? 0.25 : 5))
+        const double t = Now();
+        if(!progress_ || t - shown_ < (tty_ ? 0.25 : 5))
             return;
-        printProgress(*progress, source.files_done(), bytes, double(bytes - shownBytes) / (t - shown),
-            double(bytes) / (t - start), tty, false);
-        shown = t;
-        shownBytes = bytes;
+        PrintProgress(*progress_, source_.files_done(), bytes, double(bytes - shown_bytes_) / (t - shown_),
+            double(bytes) / (t - start_), tty_, false);
+        shown_ = t;
+        shown_bytes_ = bytes;
     }
 
-    void finish(uint64_t bytes, double seconds) const
+    void Finish(uint64_t bytes, double seconds) const
     {
         const double average = double(bytes) / seconds;
-        if(progress && tty)
-            printProgress(*progress, source.files_done(), bytes, average, average, tty, true);
+        if(progress_ && tty_)
+            PrintProgress(*progress_, source_.files_done(), bytes, average, average, tty_, true);
     }
 
 private:
-    const Progress* const progress; // null: show nothing
-    const Source& source;
-    const double start;
-    const bool tty = isatty(STDOUT_FILENO);
-    double shown; // when, and how many bytes it was then
-    uint64_t shownBytes = 0;
+    const Progress* const progress_; // null: show nothing
+    const Source& source_;
+    const double start_;
+    const bool tty_ = isatty(STDOUT_FILENO);
+    double shown_; // when, and how many bytes it was then
+    uint64_t shown_bytes_ = 0;
 };
 
 } // namespace
 
-void printRetries(const RetryStats& stats)
+void PrintRetries(const RetryStats& stats)
 {
     if(!stats.retries)
         return;
@@ -539,11 +539,11 @@ void printRetries(const RetryStats& stats)
         printf("  ...\n");
 }
 
-std::string slotTimeText(const RunStats& stats)
+std::string SlotTimeText(const RunStats& stats)
 {
     if(stats.slots == 0 || stats.seconds <= 0)
         return "";
-    const SlotSeconds& s = stats.slotSeconds;
+    const SlotSeconds& s = stats.slot_seconds;
     const double busy = s.queue + s.files + s.control + s.data + s.backoff;
     const double all = double(stats.slots) * stats.seconds;
     const std::pair<double, const char*> parts[] = {
@@ -554,31 +554,31 @@ std::string slotTimeText(const RunStats& stats)
         {s.backoff, "waited before another attempt"},
         {std::max(0.0, all - busy), "had nothing to do"},
     };
-    std::string text = strFormat("Of the %zu request slots, on average over %.2f s:\n", stats.slots, stats.seconds);
+    std::string text = StrFormat("Of the %zu request slots, on average over %.2f s:\n", stats.slots, stats.seconds);
     for(const auto& [seconds, what] : parts)
-        text += strFormat("  %8.2f  %s\n", seconds / stats.seconds, what);
+        text += StrFormat("  %8.2f  %s\n", seconds / stats.seconds, what);
     return text;
 }
 
-void Engine::openConnections(const std::string& bucket)
+void Engine::OpenConnections(const std::string& bucket)
 {
     ConnectionSource src;
     src.bucket = bucket;
     src.started.resize(slots());
-    run(src);
+    Run(src);
 }
 
-RunStats Engine::run(Source& source, const Progress* progress)
+RunStats Engine::Run(Source& source, const Progress* progress)
 {
-    return execute(source, progress, &interrupted, std::numeric_limits<double>::infinity());
+    return Execute(source, progress, &interrupted, std::numeric_limits<double>::infinity());
 }
 
-void Engine::cleanUp(Source& source, double seconds)
+void Engine::CleanUp(Source& source, double seconds)
 {
-    execute(source, nullptr, nullptr, now() + seconds);
+    Execute(source, nullptr, nullptr, Now() + seconds);
 }
 
-RunStats Engine::execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline)
+RunStats Engine::Execute(Source& source, const Progress* progress, const CancelFlag* interrupt, double deadline)
 {
     if(interrupt && *interrupt)
         throw Interrupted();
@@ -588,63 +588,63 @@ RunStats Engine::execute(Source& source, const Progress* progress, const CancelF
     retries_ = {};
     for(auto& w : workers_) {
         w->bytes = 0;
-        w->dataSeconds = w->backoffSeconds = 0;
-        w->ioSeconds = {};
+        w->data_seconds = w->backoff_seconds = 0;
+        w->io_seconds = {};
     }
     RunStats stats;
     std::atomic<size_t> finished{0};
-    const double start = now();
-    std::vector<std::jthread> threads = startThreads([this, &finished](Worker& w) {
-        work(w);
+    const double start = Now();
+    std::vector<std::jthread> threads = StartThreads([this, &finished](Worker& w) {
+        Work(w);
         finished++;
     });
     try {
         ProgressLine line(progress, source, start);
         for(; finished < threads.size(); usleep(2000)) {
             if(interrupt && *interrupt && !stop_)
-                fail(std::make_exception_ptr(Interrupted()));
-            if(now() > deadline && !stop_)
-                fail(std::make_exception_ptr(Error("there was not enough time")));
-            line.update(bytesDone());
+                Fail(std::make_exception_ptr(Interrupted()));
+            if(Now() > deadline && !stop_)
+                Fail(std::make_exception_ptr(Error("there was not enough time")));
+            line.Update(BytesDone());
         }
-        stats.seconds = now() - start;
-        line.finish(bytesDone(), stats.seconds);
+        stats.seconds = Now() - start;
+        line.Finish(BytesDone(), stats.seconds);
     }
     catch(...) {
-        fail(std::current_exception());
+        Fail(std::current_exception());
     }
     threads.clear(); // waits for them
     source_ = nullptr;
 
-    stats.bytes = bytesDone();
+    stats.bytes = BytesDone();
     stats.slots = slots();
-    stats.slotSeconds = sumSlotSeconds();
+    stats.slot_seconds = SumSlotSeconds();
     stats.retries = std::move(retries_);
     try {
-        throwFailure();
+        ThrowFailure();
     }
     catch(const Interrupted&) {
-        if(!source.isComplete()) // otherwise it came too late to stop anything
+        if(!source.IsComplete()) // otherwise it came too late to stop anything
             throw;
     }
     return stats;
 }
 
-SlotSeconds Engine::sumSlotSeconds()
+SlotSeconds Engine::SumSlotSeconds()
 {
     SlotSeconds sum;
     for(auto& w : workers_) {
         const std::lock_guard lock(w->mutex);
-        sum.queue += w->ioSeconds.queue;
-        sum.files += w->ioSeconds.files;
-        sum.control += w->ioSeconds.control;
-        sum.data += w->dataSeconds;
-        sum.backoff += w->backoffSeconds;
+        sum.queue += w->io_seconds.queue;
+        sum.files += w->io_seconds.files;
+        sum.control += w->io_seconds.control;
+        sum.data += w->data_seconds;
+        sum.backoff += w->backoff_seconds;
     }
     return sum;
 }
 
-uint64_t Engine::bytesDone() const
+uint64_t Engine::BytesDone() const
 {
     uint64_t sum = 0;
     for(const auto& w : workers_)

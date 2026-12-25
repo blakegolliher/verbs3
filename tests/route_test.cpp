@@ -30,10 +30,10 @@ std::atomic<bool> bind_does_nothing{false};
 
 // Replaces the function of the C library, also for libcurl.
 extern "C" int bind(int fd, const sockaddr* address, socklen_t size) noexcept {
-  static const auto real =
+  static const auto kReal =
       reinterpret_cast<int (*)(int, const sockaddr*, socklen_t)>(
           dlsym(RTLD_NEXT, "bind"));
-  return bind_does_nothing ? 0 : real(fd, address, size);
+  return bind_does_nothing ? 0 : kReal(fd, address, size);
 }
 
 namespace verbs3 {
@@ -46,7 +46,7 @@ void AddTwoNics(FakeSystem& system) {
   for (const int n : {0, 1}) {
     const std::string device = "mlx5_" + std::to_string(n);
     const std::string netdev = "ens" + std::to_string(n);
-    const std::string address = strFormat("10.0.%d.7", n);
+    const std::string address = StrFormat("10.0.%d.7", n);
     system.AddGid(device, 1, 0, "fe80:0000:0000:0000:0a20:e7ff:fed5:6564",
                   netdev);
     system.AddGid(device, 1, 2, address, netdev, "IB/RoCE v1");
@@ -56,7 +56,7 @@ void AddTwoNics(FakeSystem& system) {
 }
 
 std::string Identity(const Nic& nic) {
-  return strFormat("%s/%d/%d %s %s", nic.ibdev.c_str(), nic.port, nic.gidIndex,
+  return StrFormat("%s/%d/%d %s %s", nic.ibdev.c_str(), nic.port, nic.gid_index,
               nic.netdev.c_str(), nic.ipv4.c_str());
 }
 
@@ -69,7 +69,7 @@ TEST(OnlyRoceV2AddressesCount) {
   EXPECT_EQ(nics.size(), 2u);
   EXPECT_EQ(Identity(nics.at(0)), "mlx5_0/1/4 ens0 10.0.0.7");
   EXPECT_EQ(Identity(nics.at(1)), "mlx5_1/1/4 ens1 10.0.1.7");
-  EXPECT(roceNics(system.root() + "/nothing-here").empty());
+  EXPECT(RoceNics(system.root() + "/nothing-here").empty());
 }
 
 TEST(OnePortCanHaveSeveralAddresses) {
@@ -87,18 +87,18 @@ TEST(DetailsComeFromTheChosenPort) {
   FakeSystem system;
   AddTwoNics(system);
   Nic nic = system.Nics().at(1);
-  readDetails(nic, system.root());
+  ReadDetails(nic, system.root());
   EXPECT_EQ(nic.rate, "200 Gb/sec (4X HDR)");
-  EXPECT_EQ(nic.netMtu, 9000);
+  EXPECT_EQ(nic.net_mtu, 9000);
   EXPECT_EQ(nic.numa, 1);
-  EXPECT_EQ(nic.trafficClass, -1);
+  EXPECT_EQ(nic.traffic_class, -1);
 }
 
 // ---- What the user asks for ----
 
 std::string Chosen(const FakeSystem& system, const std::string& names) {
   std::string all;
-  for (const Nic& nic : nicsNamed(names, system.Nics())) {
+  for (const Nic& nic : NicsNamed(names, system.Nics())) {
     all += (all.empty() ? "" : " | ") + Identity(nic);
   }
   return all;
@@ -122,7 +122,7 @@ TEST(UnknownNicsAreRefused) {
   for (const char* names : {"mlx5_0,", ",mlx5_0", "mlx5_0,,mlx5_1", " "}) {
     EXPECT_ERROR(Chosen(system, names), "--nics");
   }
-  EXPECT_ERROR(nicsNamed("mlx5_0", {}), "no RDMA NIC");
+  EXPECT_ERROR(NicsNamed("mlx5_0", {}), "no RDMA NIC");
 }
 
 TEST(TheSameNicTwiceIsRefused) {
@@ -186,7 +186,7 @@ TEST(EveryPairGetsConnectionsEvenly) {
       {1, 1}, {1, 4}, {4, 1}, {2, 2}, {4, 2}, {2, 4}, {3, 5}, {6, 4}, {16, 2}};
   for (const auto& [servers, nics] : cases) {
     const std::vector<Path> paths =
-        pathsThrough(NicsWithAddresses(nics), Servers(servers));
+        PathsThrough(NicsWithAddresses(nics), Servers(servers));
     EXPECT_EQ(paths.size(), servers * nics);
     std::set<std::string> pairs;
     std::map<std::string, size_t> of_server;
@@ -217,7 +217,7 @@ TEST(AutomaticChoiceFollowsTheRoutes) {
     return route.at(server);
   };
   std::vector<Path> servers = Servers(3);
-  const std::vector<Nic> nics = followRoutes(servers, system.Nics(), local);
+  const std::vector<Nic> nics = FollowRoutes(servers, system.Nics(), local);
   EXPECT_EQ(nics.size(), 2u);
   EXPECT_EQ(Identity(nics.at(0)), "mlx5_1/1/4 ens1 10.0.1.7");
   EXPECT_EQ(Identity(nics.at(1)), "mlx5_0/1/4 ens0 10.0.0.7");
@@ -229,7 +229,7 @@ TEST(AutomaticChoiceFollowsTheRoutes) {
   }
   route["192.0.2.3"] = "10.9.9.9";
   std::vector<Path> unchanged = Servers(3);
-  EXPECT_ERROR(followRoutes(unchanged, system.Nics(), local), "10.9.9.9");
+  EXPECT_ERROR(FollowRoutes(unchanged, system.Nics(), local), "10.9.9.9");
   EXPECT_EQ(unchanged.at(0).source, "");
 }
 
@@ -238,7 +238,7 @@ TEST(RouteThroughAnAmbiguousAddressIsRefused) {
   system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
   system.AddGid("mlx5_1", 1, 1, "10.0.0.7", "ens1");
   std::vector<Path> servers = Servers(1);
-  EXPECT_ERROR(followRoutes(servers, system.Nics(),
+  EXPECT_ERROR(FollowRoutes(servers, system.Nics(),
                             [](const std::string&) { return "10.0.0.7"; }),
                "mlx5_1 port 1");
 }
@@ -260,7 +260,7 @@ TEST(ConnectionsLeaveFromTheAddressOfTheirPath) {
   const S3Config config = From(store, {"127.0.0.2", "127.0.0.3", ""});
   for (const size_t i : {0, 1, 2, 0}) {
     S3Conn connection(config, i);
-    EXPECT(headObject(connection, "bucket", "key").has_value());
+    EXPECT(HeadObject(connection, "bucket", "key").has_value());
   }
   std::vector<std::string> clients;
   for (const StoreRequest& request : store.log()) {
@@ -275,16 +275,16 @@ TEST(AddressThatIsGoneFailsAtOnce) {
   FakeStore store;
   const S3Config config = From(store, {"192.0.2.77"});
   S3Conn connection(config, 0);
-  const double start = now();
-  EXPECT_ERROR(headObject(connection, "bucket", "key"), "192.0.2.77");
-  EXPECT(now() - start < 0.09);  // the pause before a second attempt is 0.1 s
+  const double start = Now();
+  EXPECT_ERROR(HeadObject(connection, "bucket", "key"), "192.0.2.77");
+  EXPECT(Now() - start < 0.09);  // the pause before a second attempt is 0.1 s
   EXPECT(store.log().empty());
 }
 
 // Downloads one object by "RDMA".
 class OneDownload : public Source {
  public:
-  bool next(Task& task, char*) override {
+  bool Next(Task& task, char*) override {
     if (done_.exchange(true)) {
       return false;
     }
@@ -311,9 +311,9 @@ TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
     OneDownload source;
     bind_does_nothing = other_address;
     if (other_address) {
-      EXPECT_ERROR(engine.run(source), "127.0.0.1 instead of 127.0.0.2");
+      EXPECT_ERROR(engine.Run(source), "127.0.0.1 instead of 127.0.0.2");
     } else {
-      engine.run(source);
+      engine.Run(source);
     }
     bind_does_nothing = false;
   }

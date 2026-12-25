@@ -6,49 +6,49 @@
 #include <bit>
 #include <cmath>
 
-uint64_t LatencyHistogram::bucketOf(uint64_t nanoseconds)
+uint64_t LatencyHistogram::BucketOf(uint64_t nanoseconds)
 {
-    if(nanoseconds < STEPS)
+    if(nanoseconds < kSteps)
         return nanoseconds;
-    const int shift = int(std::bit_width(nanoseconds)) - 1 - STEP_BITS; // leaves STEPS to 2 * STEPS - 1
-    return uint64_t(shift) * STEPS + (nanoseconds >> shift);
+    const int shift = int(std::bit_width(nanoseconds)) - 1 - kStepBits; // leaves kSteps to 2 * kSteps - 1
+    return uint64_t(shift) * kSteps + (nanoseconds >> shift);
 }
 
-double LatencyHistogram::middleOf(uint64_t bucket)
+double LatencyHistogram::MiddleOf(uint64_t bucket)
 {
-    if(bucket < 2 * STEPS)
+    if(bucket < 2 * kSteps)
         return double(bucket);
-    const uint64_t shift = bucket / STEPS - 1, width = uint64_t(1) << shift;
-    return double((STEPS + bucket % STEPS) * width) + double(width) / 2;
+    const uint64_t shift = bucket / kSteps - 1, width = uint64_t(1) << shift;
+    return double((kSteps + bucket % kSteps) * width) + double(width) / 2;
 }
 
-void LatencyHistogram::add(double seconds)
+void LatencyHistogram::Add(double seconds)
 {
-    static constexpr double LARGEST = double((uint64_t(1) << VALUE_BITS) - 1);
-    buckets[bucketOf(uint64_t(std::clamp(seconds * 1e9, 0.0, LARGEST)))]++;
-    total++;
+    static constexpr double kLargest = double((uint64_t(1) << kValueBits) - 1);
+    buckets_[BucketOf(uint64_t(std::clamp(seconds * 1e9, 0.0, kLargest)))]++;
+    total_++;
 }
 
-void LatencyHistogram::add(const LatencyHistogram& other)
+void LatencyHistogram::Add(const LatencyHistogram& other)
 {
-    for(size_t i = 0; i < buckets.size(); i++)
-        buckets[i] += other.buckets[i];
-    total += other.total;
+    for(size_t i = 0; i < buckets_.size(); i++)
+        buckets_[i] += other.buckets_[i];
+    total_ += other.total_;
 }
 
-void LatencyHistogram::clear()
+void LatencyHistogram::Clear()
 {
-    std::fill(buckets.begin(), buckets.end(), 0);
-    total = 0;
+    std::fill(buckets_.begin(), buckets_.end(), 0);
+    total_ = 0;
 }
 
-std::optional<double> LatencyHistogram::percentile(double share) const
+std::optional<double> LatencyHistogram::Percentile(double share) const
 {
-    if(total == 0)
+    if(total_ == 0)
         return std::nullopt;
-    const uint64_t rank = std::clamp<uint64_t>(uint64_t(std::ceil(share * double(total))), 1, total);
+    const uint64_t rank = std::clamp<uint64_t>(uint64_t(std::ceil(share * double(total_))), 1, total_);
     uint64_t bucket = 0;
-    for(uint64_t passed = buckets[0]; passed < rank; passed += buckets[bucket])
+    for(uint64_t passed = buckets_[0]; passed < rank; passed += buckets_[bucket])
         bucket++;
-    return middleOf(bucket) / 1e9;
+    return MiddleOf(bucket) / 1e9;
 }
