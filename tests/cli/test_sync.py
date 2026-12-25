@@ -2,9 +2,12 @@
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 """What sync uploads, what it skips, and what it believes. W11"""
 
+import calendar
 import os
+import re
 import shutil
 import unittest
+from time import strptime
 
 from cli_test import CliTest, KIB, MIB
 from fake_s3 import Reply
@@ -345,10 +348,35 @@ class Listings(SyncTest):
                 self.assert_refused("the size of x/file")
 
     def test_bad_times(self):
-        for time in ("", "yesterday", "2099-01-01", "2099-13-01T00:00:00Z", "2099-01-01T00:00:00"):
+        """R6: also dates that no calendar has. They must not become other dates."""
+        for time in ("", "yesterday", "2099-01-01", "2099-01-01T00:00:00", "2099-01-01T00:00:00.000",
+                     "2099-13-01T00:00:00Z", "2099-00-01T00:00:00Z", "2099-01-00T00:00:00Z",
+                     "2099-01-32T00:00:00Z", "2099-02-31T12:30:00Z", "2099-02-29T00:00:00Z",
+                     "2100-02-29T00:00:00Z", "2099-04-31T00:00:00Z", "2099-01-01T24:00:00Z",
+                     "2099-01-01T00:60:00Z", "2099-01-01T00:00:60Z", "2099-01-01T00:00:00.Z",
+                     "2099-01-01T00:00:00.5", "2099-01-01T00:00:00.5xZ", "2099-01-01T00:00:00,5Z",
+                     "2099-01-01T00:00:00ZZ", "2099-01-01T00:00:00+00:00", "2099-01-01T00:00:00z",
+                     "2099-1-1T0:0:0Z", "99-01-01T00:00:00Z", "12099-01-01T00:00:00Z", "2099-01-01 00:00:00Z",
+                     "2099-+1-01T00:00:00Z", "2099- 1-01T00:00:00Z", "-099-01-01T00:00:00Z"):
             with self.subTest(time):
                 self.answer(time=time)
-                self.assert_refused("the date of x/file")
+                self.assert_refused(f"the date of x/file is '{re.escape(time)}'")
+
+    def test_good_times(self):
+        """All of them are later than the file, by at least a second."""
+        path = self.file("file")
+        for time in ("2096-02-29T23:59:59Z", "2000-02-29T00:00:00.000Z", "2099-12-31T00:00:00.5Z",
+                     "2026-12-25T18:39:05.119883Z", "2038-01-19T03:14:08.000000000Z"):
+            seconds = calendar.timegm(strptime(time[:19], "%Y-%m-%dT%H:%M:%S"))
+            with self.subTest(time):
+                self.store.requests.clear()
+                self.answer(time=time)
+                os.utime(path, (seconds - 1, seconds - 1))
+                self.assert_succeeded(self.sync("--skip-unchanged"))
+                self.assert_no_upload()
+                os.utime(path, (seconds, seconds))
+                self.assert_succeeded(self.sync("--skip-unchanged"))
+                self.assertEqual(self.uploaded(), ["file"])
 
     def test_unclear_end_of_the_list(self):
         token = "<NextContinuationToken>again</NextContinuationToken>"

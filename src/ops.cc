@@ -4,7 +4,8 @@
 
 #include <algorithm>
 #include <charconv>
-#include <cstring>
+#include <chrono>
+#include <ctime>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -220,17 +221,58 @@ static std::string UrlDecode(const std::string& s) {
   return out;
 }
 
-// Like 2026-12-31T23:59:59.000Z. Fractions of a second don't matter here.
-static std::optional<time_t> ParseTime(const std::string& s) {
-  tm t{};
-  const char* rest = strptime(s.c_str(), "%Y-%m-%dT%H:%M:%S", &t);
-  if (rest && *rest == '.') {
-    rest += 1 + strspn(rest + 1, "0123456789");
+// Reads a number of exactly this many digits. Returns -1 if it isn't one.
+static int FixedNumber(std::string_view text, size_t position, size_t digits) {
+  int value = 0;
+  for (const char c : text.substr(position, digits)) {
+    if (c < '0' || c > '9') {
+      return -1;
+    }
+    value = 10 * value + (c - '0');
   }
-  if (!rest || std::string_view(rest) != "Z") {
-    return {};
+  return value;
+}
+
+// Reads a time such as 2026-12-31T23:59:59.000Z. Returns nothing if any of it
+// is missing or impossible: another date in the place of February 31 could
+// make sync skip a file. Ignores the fraction of the second, but only if there
+// is one.
+static std::optional<time_t> ParseTime(std::string_view text) {
+  constexpr std::string_view kForm = "dddd-dd-ddTdd:dd:dd";
+  if (text.size() <= kForm.size() || !text.ends_with('Z')) {
+    return std::nullopt;
   }
-  return timegm(&t);
+  for (size_t i = 0; i < kForm.size(); ++i) {
+    if (kForm[i] != 'd' && kForm[i] != text[i]) {
+      return std::nullopt;
+    }
+  }
+  const std::string_view fraction =
+      text.substr(kForm.size(), text.size() - kForm.size() - 1);
+  if (!fraction.empty() &&
+      (fraction.size() < 2 || fraction[0] != '.' ||
+       fraction.find_first_not_of("0123456789", 1) != std::string_view::npos)) {
+    return std::nullopt;
+  }
+  const int year = FixedNumber(text, 0, 4);
+  const int month = FixedNumber(text, 5, 2);
+  const int day = FixedNumber(text, 8, 2);
+  const int hour = FixedNumber(text, 11, 2);
+  const int minute = FixedNumber(text, 14, 2);
+  const int second = FixedNumber(text, 17, 2);
+  if (year < 0 || month < 0 || day < 0 || hour < 0 || hour > 23 || minute < 0 ||
+      minute > 59 || second < 0 || second > 59) {
+    return std::nullopt;
+  }
+  const std::chrono::year_month_day date{
+      std::chrono::year(year), std::chrono::month(static_cast<unsigned>(month)),
+      std::chrono::day(static_cast<unsigned>(day))};
+  if (!date.ok()) {
+    return std::nullopt;
+  }
+  return std::chrono::system_clock::to_time_t(
+      std::chrono::sys_days(date) + std::chrono::hours(hour) +
+      std::chrono::minutes(minute) + std::chrono::seconds(second));
 }
 
 static ListedObject ParseListedObject(const XmlElement& item, bool encoded) {
@@ -246,10 +288,10 @@ static ListedObject ParseListedObject(const XmlElement& item, bool encoded) {
   if (!size) {
     throw Error("the size of " + o.key + " is '" + stated + "'");
   }
-  const auto modified = ParseTime(item.Value("LastModified"));
+  const std::string stated_time = item.Value("LastModified");
+  const std::optional<time_t> modified = ParseTime(stated_time);
   if (!modified) {
-    throw Error("the date of " + o.key + " is '" + item.Value("LastModified") +
-                "'");
+    throw Error("the date of " + o.key + " is '" + stated_time + "'");
   }
   o.size = *size;
   o.modified = *modified;
