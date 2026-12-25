@@ -51,7 +51,6 @@ EngineConfig EngineConfigFor(const Session& session, const Workload& workload) {
       std::min(workload.part_size, workload.largest_file);
   EngineConfig config;
   config.buffers = session.Plan(largest_part, workload.parts);
-  config.verbose = session.options().verbose;
   return config;
 }
 
@@ -65,7 +64,7 @@ RunStats RunTransfer(const Session& session, Engine& engine, Source& source,
                      const std::optional<Progress>& progress,
                      const std::string& period) {
   const Options& options = session.options();
-  if (options.verbose == 0) {
+  if (options.verbosity == 0) {
     return engine.Run(source, progress);
   }
   const std::vector<PortCounters> before =
@@ -81,7 +80,7 @@ RunStats RunTransfer(const Session& session, Engine& engine, Source& source,
 
 void PrintSetup(const Session& session, const Engine& engine, double seconds) {
   const BufferPlan& plan = engine.buffers();
-  if (session.options().verbose > 0) {
+  if (session.options().verbosity > 0) {
     std::fputs(session.About().c_str(), stdout);
   }
   std::printf(

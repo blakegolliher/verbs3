@@ -197,7 +197,6 @@ int RunBench(const Options& options) {
                            BenchSource::PrefixOf(url, setup.seed));
   EngineConfig config;
   config.buffers = session.Plan(options.part_size);
-  config.verbose = options.verbose;
   Engine engine(&session.s3(), config, session.rdma());
   engine.OpenConnections(url.bucket);
   PrintBenchSetup(session, engine, Now() - start);

@@ -127,7 +127,7 @@ TEST(DefaultsAreThoseOfTheHelp) {
   EXPECT(!options.skip_unchanged);
   EXPECT(!options.insecure);
   EXPECT_EQ(options.duration, 10);
-  EXPECT_EQ(options.verbose, 0);
+  EXPECT_EQ(options.verbosity, 0);
   const std::string help = Usage();
   for (const char* part : {"default 8, or fewer", "default 128M", "default 10",
                            "default us-east-1", "default 0xffeeddcc"}) {
@@ -159,10 +159,10 @@ TEST(OptionsCanBeAnywhere) {
   EXPECT(options.command == Command::kCp);
   EXPECT_EQ(options.arguments.size(), 2U);
   EXPECT(options.insecure);
-  EXPECT_EQ(options.verbose, 1);
+  EXPECT_EQ(options.verbosity, 1);
   EXPECT_EQ(options.region, "x");
   EXPECT_EQ(ParseCp({"--threads=2", "--threads=5"}).threads, 5);
-  EXPECT_EQ(ParseCp({"-vv", "-v"}).verbose, 2);
+  EXPECT_EQ(ParseCp({"-vv", "-v"}).verbosity, 2);
 }
 
 TEST(MissingValuesAreNoticed) {

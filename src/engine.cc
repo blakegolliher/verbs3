@@ -107,7 +107,6 @@ Engine::Engine(const S3Config* s3, const EngineConfig& config, Rdma* rdma)
   worker_config.run = &run_;
   worker_config.buffer_size = plan.BufferSize();
   worker_config.rdma_patience_seconds = RdmaPatienceSeconds(plan);
-  worker_config.verbose = config_.verbose;
   worker_config.retry_delay = config_.retry_delay;
   const size_t slots_per_worker = static_cast<size_t>(plan.concurrency);
   for (size_t first_slot = 0; first_slot < plan.slots();

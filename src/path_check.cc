@@ -401,7 +401,7 @@ void PathCheck::WaitBeforeRetry(const S3Request& request,
 // ---- What the user gets to see ----------------------------------------------
 
 void PathCheck::LogToken(const std::string& token, Transfer direction) const {
-  if (target_.verbose == 0) {
+  if (target_.s3->verbosity == 0) {
     return;
   }
   std::printf("        %s\n", DescribeToken(token).c_str());
@@ -414,10 +414,10 @@ void PathCheck::LogToken(const std::string& token, Transfer direction) const {
 
 void PathCheck::LogResponse(const S3Request& request,
                             const S3Response& response) const {
-  if (target_.verbose > 1) {
+  if (target_.s3->verbosity > 1) {
     std::printf("\n%s%s%s\n", response.request_head.c_str(),
                 response.response_head.c_str(), response.body.c_str());
-  } else if (target_.verbose > 0) {
+  } else if (target_.s3->verbosity > 0) {
     std::printf(
         "        %s %s: HTTP %d from %s in %.2f ms, x-amz-rdma-reply='%s', "
         "x-amz-rdma-bytes-transferred='%s'\n",

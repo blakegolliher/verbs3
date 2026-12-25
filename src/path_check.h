@@ -28,8 +28,6 @@ struct CheckTarget {
   Rdma* rdma = nullptr;
   // The test object gets a random name below this.
   S3Url parent;
-  // See Options::verbose.
-  int verbose = 0;
   // Where the counters of the NICs are. Only tests have another one.
   std::string sysfs = "/sys";
 };

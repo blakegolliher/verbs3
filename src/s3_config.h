@@ -48,8 +48,8 @@ struct S3Config {
   std::string ca_file;
   // Accepts any TLS certificate.
   bool insecure = false;
-  // See Options::verbose.
-  int verbose = 0;
+  // See Options::verbosity.
+  int verbosity = 0;
 };
 
 // Returns the configuration that these command-line options lead to. Each is

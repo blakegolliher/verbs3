@@ -492,10 +492,10 @@ TEST(CountersAreReadOnlyForTheLog) {
   Options options =
       fixture.MakeOptions({kObject, fixture.directory().PathOf("copy")});
   options.sysfs = system.root();
-  for (const int verbose : {0, 1}) {
-    options.verbose = verbose;
+  for (const int verbosity : {0, 1}) {
+    options.verbosity = verbosity;
     EXPECT_EQ(OpensFilesIn(counters, [&options] { RunCp(options); }),
-              verbose > 0);
+              verbosity > 0);
   }
 }
 

@@ -206,7 +206,7 @@ void S3Connection::ConfigureCallbacks() {
   // Without these two settings, libcurl doesn't call OnProgress() and
   // OnDebug().
   Set(CURLOPT_NOPROGRESS, 0L);
-  Set(CURLOPT_VERBOSE, verbose() || kDebugCountsSends ? 1L : 0L);
+  Set(CURLOPT_VERBOSE, IsVerbose() || kDebugCountsSends ? 1L : 0L);
   Set(CURLOPT_XFERINFOFUNCTION, OnProgress);
   Set(CURLOPT_DEBUGFUNCTION, OnDebug);
   Set(CURLOPT_ERRORBUFFER, error_buffer_);
@@ -431,7 +431,7 @@ void S3Connection::AddHeader(const std::string& line) {
       header->second += ", " + value;
     }
   }
-  if (verbose()) {
+  if (IsVerbose()) {
     response_.response_head += line;
   }
 }
@@ -505,7 +505,7 @@ int S3Connection::OnDebug(CURL* /*easy*/, curl_infotype type, char* data,
   if (kDebugCountsSends && text.starts_with(connection.request_->method)) {
     ++connection.send_count_;
   }
-  if (connection.verbose()) {
+  if (connection.IsVerbose()) {
     connection.Contain([&] {
       connection.response_.request_head += text;
       return size;

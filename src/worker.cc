@@ -370,8 +370,8 @@ Worker::Outcome Worker::TakeAnswer(const FinishedRequest& finished) {
       task.transfer == Transfer::kDownload) {
     outcome.problem = slot.buffer.MissingDataProblem(task.size);
   }
-  if (config_.verbose > 0 && task.transfer != Transfer::kNone) {
-    LogRequest(task, response, /*with_headers=*/config_.verbose > 1);
+  if (config_.s3->verbosity > 0 && task.transfer != Transfer::kNone) {
+    LogRequest(task, response, /*with_headers=*/config_.s3->verbosity > 1);
   }
   if (outcome.problem.empty()) {
     // The server says that it is done, and all of the data is there.
@@ -425,7 +425,7 @@ void Worker::Retry(Slot& slot, const std::string& problem) {
     throw Error(problem + ". It can't be repeated: " + e.what());
   }
   config_.run->AddRetry(slot.failures, problem);
-  if (config_.verbose > 0) {
+  if (config_.s3->verbosity > 0) {
     std::fprintf(stderr, "retrying %s\n", problem.c_str());
   }
   slot.backoff_since = Now();

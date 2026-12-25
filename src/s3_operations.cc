@@ -109,7 +109,7 @@ Operation Perform(S3Connection& connection, const S3Request& request,
         connection.Cancelled()) {
       break;
     }
-    if (connection.verbose()) {
+    if (connection.IsVerbose()) {
       std::fprintf(stderr, "retrying %s %s: %s\n", request.method.c_str(),
                    FormatS3Url(request.bucket, request.key).c_str(),
                    operation.error.c_str());

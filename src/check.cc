@@ -80,7 +80,6 @@ int RunCheck(const Options& options) {
   target.nics = &session.nics();
   target.rdma = session.rdma();
   target.parent = url;
-  target.verbose = options.verbose;
   target.sysfs = options.sysfs;
   Summary summary;
   summary.paths = session.s3().paths.size();

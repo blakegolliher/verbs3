@@ -74,7 +74,7 @@ class S3Connection {
   // Returns how long all requests and pauses took so far.
   double busy_seconds() const { return busy_seconds_; }
 
-  bool verbose() const { return config_->verbose > 0; }
+  bool IsVerbose() const { return config_->verbosity > 0; }
   const Path& path() const { return path_; }
 
  private:

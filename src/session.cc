@@ -75,7 +75,7 @@ Session::Session(const Options& options)
     : options_(options),
       s3_(LoadS3Config(options.endpoints, options.profile, options.region)) {
   s3_.insecure = options.insecure;
-  s3_.verbose = options.verbose;
+  s3_.verbosity = options.verbosity;
   const bool uses_rdma = options.UsesRdma();
   if (uses_rdma) {
     // Before anything else can fail because of it.

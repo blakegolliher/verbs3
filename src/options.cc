@@ -291,12 +291,12 @@ constexpr OptionInfo kOptions[] = {
      .has_value = false,
      .store =
          [](Options& options, const std::string& /*value*/) {
-           options.verbose = std::max(options.verbose, 1);
+           options.verbosity = std::max(options.verbosity, 1);
          }},
     {.name = "-vv",
      .has_value = false,
      .store = [](Options& options,
-                 const std::string& /*value*/) { options.verbose = 2; }},
+                 const std::string& /*value*/) { options.verbosity = 2; }},
 };
 
 // Returns the element of kOptions with this name. Throws Error if there is

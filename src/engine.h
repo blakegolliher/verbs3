@@ -32,8 +32,6 @@ namespace verbs3 {
 // How an engine works, whatever the work is.
 struct EngineConfig {
   BufferPlan buffers;
-  // See Options::verbose.
-  int verbose = 0;
   // Returns how many seconds to wait after so many failed attempts.
   double (*retry_delay)(int failures) = RetryDelay;
 };

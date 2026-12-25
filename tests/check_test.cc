@@ -42,7 +42,6 @@ class Fixture {
                       .nics = &nics_,
                       .rdma = &nic_,
                       .parent = {.bucket = "bucket", .key = "test/"},
-                      .verbose = 0,
                       .sysfs = sysfs_},
                      /*path_index=*/0);
   }

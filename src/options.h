@@ -60,7 +60,7 @@ struct Options {
   RdmaSettings rdma_settings;
   // How much to print: 0 for only what everybody needs, 1 to explain every
   // request (-v), 2 to add the headers of HTTP (-vv).
-  int verbose = 0;
+  int verbosity = 0;
 
   // ---- Not on the command line. Only tests change these. ----
 
