@@ -25,6 +25,7 @@ namespace verbs3 {
 namespace {
 
 constexpr size_t kSize = 1024 * 1024;
+constexpr char kKeyStart[] = "verbs3-check-";  // after the user's prefix
 constexpr unsigned char kPattern = 0xA5;
 constexpr double kDeleteSeconds = 30;
 
@@ -64,8 +65,8 @@ class PathCheck {
     conn_.CancelOn(&interrupted);
     uint64_t id;
     FillRandom(&id, sizeof id);
-    key_ = target_.parent.key + StrFormat("verbs3-check-%016llx",
-                                          static_cast<unsigned long long>(id));
+    key_ = target_.parent.key + kKeyStart +
+           StrFormat("%016llx", static_cast<unsigned long long>(id));
     FillRandom(data_.data(), kSize);
   }
 
@@ -322,7 +323,8 @@ int RunCheck(const Options& opt) {
   const S3Url url = ParseS3Prefix(opt.args[0]);
   const Session session(opt);
   fputs(session.About().c_str(), stdout);
-  RequireUnversionedBucket(*ControlConnection(session), url.bucket);
+  RequireUnversionedBucket(*ControlConnection(session), url.bucket,
+                           url.key + kKeyStart);
 
   const CheckTarget target{session.s3, session.nics, *session.rdma,
                            url,        opt.verbose,  opt.sysfs};

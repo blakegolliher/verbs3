@@ -348,6 +348,7 @@ void Engine::ShutDown(Worker& w) noexcept {
     }
     if (s->conn->sent()) {
       s->task.unclear = true;
+      attempt([&] { source_->AttemptEnded(s->task, S3Response()); });
     }
     if (curl_multi_remove_handle(w.multi.get(), s->conn->handle()) !=
         CURLM_OK) {
@@ -448,6 +449,7 @@ std::string Engine::TakeAnswer(Worker& w, Slot& s, CURLcode result,
   Enter(w, s, SlotState::kIdle);
   r = s.conn->Finish(result);
   w.data_seconds += r.seconds;
+  source_->AttemptEnded(s.task, r);
   const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
 
   std::string problem = PayloadProblem(s.task.req, r);

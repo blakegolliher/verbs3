@@ -73,6 +73,12 @@ class Source {
   virtual bool NeedsFill(const Task&) { return false; }
   // before the request
   virtual void Fill(Task&, char* /*buf*/, S3Conn& /*control*/) {}
+  // An attempt of the request ended, whatever came of it: also if another one
+  // follows, or if the run ends in the meantime. So this sees every answer of
+  // the server. A request that was still running when the run ended has an
+  // empty response, which Classify() calls unclear. Called on a worker thread,
+  // before Finish(), Tolerate() or Abandoned().
+  virtual void AttemptEnded(const Task&, const S3Response&) {}
   virtual FinishAction Finish(Task&, const S3Response&, char* /*buf*/) {
     return FinishAction::kComplete;
   }

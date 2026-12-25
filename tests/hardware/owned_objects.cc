@@ -50,7 +50,7 @@ OwnedObjects::OwnedObjects(const S3Config& config, const S3Url& parent,
       bucket_(parent.bucket),
       prefix_(parent.key + test + "-" + RandomId() + "/") {
   S3Conn connection(config_, 0);
-  RequireUnversionedBucket(connection, bucket_);
+  RequireUnversionedBucket(connection, bucket_, prefix_);
   // Somebody has to find them if this process gets killed.
   std::printf("The objects of this run are below s3://%s/%s\n", bucket_.c_str(),
               prefix_.c_str());

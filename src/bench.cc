@@ -182,14 +182,16 @@ std::string DeleteObjects(Engine& engine, const BenchSource& bench,
   if (const auto& versions = bench.versions(); !versions.empty()) {
     DeleteSource source(url.bucket, versions.size(),
                         [&](size_t n) { return versions[n]; });
-    std::string problem = RunDeletes(engine, source, names);
-    // uploads whose answer never came, and with it the version
-    if (problem.empty() && bench.attempted() > versions.size()) {
-      problem = StrFormat("there may be old versions of up to %zu",
-                          bench.attempted() - versions.size()) +
-                names + "their uploads were interrupted";
+    const std::string problem = RunDeletes(engine, source, names);
+    // Without its ID, nobody can delete a version, except by deleting versions
+    // of which nobody knows whose they are.
+    const size_t unknown = bench.unknown_versions();
+    if (unknown == 0) {
+      return problem;
     }
-    return problem;
+    return problem + (problem.empty() ? "" : "; and ") +
+           StrFormat("up to %zu more versions may be left of", unknown) +
+           names + "the server didn't say which ones these uploads created";
   }
 
   DeleteSource all(url.bucket, bench.attempted(), [&](size_t n) {
@@ -279,7 +281,10 @@ int RunBench(const Options& opt) {
   const S3Url url = ParseS3Prefix(opt.args[0]);
   const double t0 = Now();
   const Session s(opt);
-  RequireUnversionedBucket(*ControlConnection(s), url.bucket);
+  BenchSource::Setup setup;
+  FillRandom(&setup.seed, sizeof(setup.seed));
+  RequireUnversionedBucket(*ControlConnection(s), url.bucket,
+                           BenchSource::PrefixOf(url, setup.seed));
   EngineConfig cfg;
   cfg.buffers = s.Plan(opt, opt.part_size);
   cfg.verbose = opt.verbose;
@@ -287,14 +292,12 @@ int RunBench(const Options& opt) {
   engine.OpenConnections(url.bucket);
   PrintBenchSetup(opt, s, engine, Now() - t0);
 
-  BenchSource::Setup setup;
   // Enough objects that no two requests share one, and at least 16 GiB so that
   // it isn't one hot spot
   setup.capacity =
       std::max<size_t>(engine.slots() * 2, 16384 * kMib / opt.part_size);
   setup.object_size = opt.part_size;
   setup.slots = engine.slots();
-  FillRandom(&setup.seed, sizeof setup.seed);
   BenchSource source(url, setup);
   engine.FillBuffers();
 

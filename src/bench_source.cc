@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "ops.h"
 #include "scratch.h"
 
 namespace verbs3 {
@@ -17,9 +18,9 @@ BenchSource::BenchSource(const S3Url& url, const Setup& setup)
       clock_(setup.clock),
       slots_(setup.slots) {}
 
-std::string BenchSource::prefix() const {
-  return url_.key + StrFormat("verbs3-bench-%016llx/",
-                              static_cast<unsigned long long>(seed_));
+std::string BenchSource::PrefixOf(const S3Url& url, uint64_t seed) {
+  return url.key + StrFormat("verbs3-bench-%016llx/",
+                             static_cast<unsigned long long>(seed));
 }
 
 std::string BenchSource::KeyOf(size_t object) const {
@@ -69,9 +70,29 @@ PhaseCounts BenchSource::Counts() const {
   return sum;
 }
 
-void BenchSource::Abandoned(const Task& t) {
-  if (put_) {
-    const std::lock_guard lock(mutex_);
+size_t BenchSource::unknown_versions() const {
+  size_t sum = in_doubt_.size();
+  for (const SlotCounts& s : slots_) {
+    sum += s.without_version;
+  }
+  return sum;
+}
+
+// Every attempt counts, because each one can create a version of its own.
+void BenchSource::AttemptEnded(const Task& t, const S3Response& r) {
+  if (!put_) {
+    return;
+  }
+  const Answer answer = Classify(r);
+  const std::string version = CreatedVersion(r);
+  if (answer == Answer::kSuccess && version.empty()) {  // almost always
+    slots_[t.slot].without_version++;
+    return;
+  }
+  const std::lock_guard lock(mutex_);
+  if (!version.empty()) {
+    versions_.push_back({t.req.key, version});
+  } else if (answer == Answer::kUnclear) {
     in_doubt_.push_back(t.item);
   }
 }
@@ -107,8 +128,11 @@ bool BenchSource::Next(Task& t, char* buf) {
 
 FinishAction BenchSource::Finish(Task& t, const S3Response& r, char* buf) {
   const double time = clock_();
-  if (put_) {
-    Remember(t.req.key, CreatedVersion(r));
+  if (put_ && !CreatedVersion(r).empty()) {
+    throw Error("s3://" + url_.bucket +
+                " keeps old versions of its objects, so the data of a "
+                "benchmark would stay there after its objects are deleted. Use "
+                "a bucket without versioning.");
   }
   uint64_t first, last;
   memcpy(&first, buf, sizeof first);
@@ -125,18 +149,6 @@ FinishAction BenchSource::Finish(Task& t, const S3Response& r, char* buf) {
     slot.latencies.Add(r.seconds);
   }
   return FinishAction::kComplete;
-}
-
-void BenchSource::Remember(const std::string& key, const std::string& version) {
-  if (version.empty()) {
-    return;
-  }
-  const std::lock_guard lock(mutex_);
-  versions_.push_back({key, version});
-  throw Error("s3://" + url_.bucket +
-              " keeps old versions of its objects, so the data of a benchmark "
-              "would stay there after its objects are deleted. Use a bucket "
-              "without versioning.");
 }
 
 }  // namespace verbs3

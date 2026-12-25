@@ -46,6 +46,16 @@ class Bench {
     }
     return static_cast<int>(tasks_[slot].item);
   }
+  // Ends an attempt of the request. By default it got no answer.
+  void EndAttempt(size_t slot, int status = 0,
+                  const std::string& version = "") {
+    S3Response response;
+    response.status = status;
+    if (!version.empty()) {
+      response.headers["x-amz-version-id"] = version;
+    }
+    source.AttemptEnded(tasks_[slot], response);
+  }
   void End(size_t slot = 0, double latency = 0.001) {
     if (tasks_[slot].req.method == "GET") {
       // What the server would deliver is what was uploaded.
@@ -55,6 +65,7 @@ class Bench {
     S3Response response;
     response.status = 200;
     response.seconds = latency;
+    source.AttemptEnded(tasks_[slot], response);
     source.Finish(tasks_[slot], response, buffers_[slot].data());
   }
   std::vector<int> BeginAndEnd(int count) {
@@ -129,10 +140,45 @@ TEST(UnansweredUploadsAreNotReadButDeleted) {
   bench.Begin(0);
   bench.End(0);
   bench.Begin(1);  // never ends
-  bench.source.Abandoned(bench.task(1));
+  bench.EndAttempt(1);
   EXPECT_EQ(bench.source.attempted(), 2u);
   EXPECT(bench.source.in_doubt() == std::vector<size_t>{1});
   EXPECT_ERROR(bench.Start(false), "not all uploads ended");
+}
+
+// R5: a later success says nothing about the attempts before it. Each of them
+// can have created a version, and nobody knows its ID.
+TEST(EveryUploadAttemptCounts) {
+  Bench bench(8);
+  bench.Start(true);
+  bench.Begin(0);
+  bench.EndAttempt(0);
+  bench.EndAttempt(0, 504);
+  bench.EndAttempt(0, 503);  // refused, so there is no version
+  bench.EndAttempt(0, 200, "v1");
+  bench.Begin(1);
+  bench.EndAttempt(1, 403);
+  bench.Begin(2);
+  bench.EndAttempt(2);
+  bench.Begin(3);
+  bench.End(3);  // successful, but without an ID
+  EXPECT(bench.source.in_doubt() == (std::vector<size_t>{0, 0, 2}));
+  EXPECT_EQ(bench.source.unknown_versions(), 4u);
+  EXPECT_EQ(bench.source.versions().size(), 1u);
+  EXPECT_EQ(bench.source.versions()[0].key, bench.source.KeyOf(0));
+  EXPECT_EQ(bench.source.versions()[0].id, "v1");
+}
+
+TEST(DownloadsCreateNothing) {
+  Bench bench(1);
+  bench.Start(true);
+  bench.BeginAndEnd(1);
+  bench.Start(false);
+  bench.Begin(0);
+  bench.EndAttempt(0);
+  bench.EndAttempt(0, 200, "v1");  // The version that it read.
+  EXPECT(bench.source.in_doubt().empty());
+  EXPECT(bench.source.versions().empty());
 }
 
 TEST(ReusedObjectsKeepTheirContents) {

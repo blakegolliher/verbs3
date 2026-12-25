@@ -13,6 +13,7 @@
 
 #include "cancel.h"
 #include "engine.h"
+#include "ops.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
@@ -299,9 +300,13 @@ class DoubtfulUploads : public Source {
     }
     return FinishAction::kComplete;
   }
+  void AttemptEnded(const Task&, const S3Response& response) override {
+    attempts.push_back(Classify(response));
+  }
   void Abandoned(const Task& task) override { doubtful.push_back(task.item); }
 
   std::vector<size_t> doubtful;
+  std::vector<Answer> attempts;  // of all tasks, in the order of their ends
   std::function<void()> on_success;
 
  private:
@@ -342,17 +347,35 @@ TEST(TasksWithoutAClearResultAreAbandoned) {
     std::vector<Fault> answers;  // in this order, with one request at a time
     double (*retry_delay)(int);
     std::vector<size_t> doubtful;
+    std::vector<Answer> attempts;
   };
   for (const Case& c : {
-           Case{"refused", {refused}, again, {}},
-           Case{"busy, then Ctrl-C", {busy}, InterruptAndWait, {}},
-           Case{"no answer, then Ctrl-C", {no_answer}, InterruptAndWait, {0}},
-           Case{"incomplete, then Ctrl-C", {incomplete}, InterruptAndWait, {0}},
-           Case{"no answer, then refused", {no_answer, refused}, again, {0}},
+           Case{"refused", {refused}, again, {}, {Answer::kPermanentError}},
+           Case{"busy, then Ctrl-C",
+                {busy},
+                InterruptAndWait,
+                {},
+                {Answer::kTransientError}},
+           Case{"no answer, then Ctrl-C",
+                {no_answer},
+                InterruptAndWait,
+                {0},
+                {Answer::kUnclear}},
+           Case{"incomplete, then Ctrl-C",
+                {incomplete},
+                InterruptAndWait,
+                {0},
+                {Answer::kSuccess}},
+           Case{"no answer, then refused",
+                {no_answer, refused},
+                again,
+                {0},
+                {Answer::kUnclear, Answer::kPermanentError}},
            Case{"the second succeeds, the next task fails",
                 {no_answer, Fault{}, refused},
                 again,
-                {}},
+                {},
+                {Answer::kUnclear, Answer::kSuccess, Answer::kPermanentError}},
        }) {
     FakeNic nic;
     FakeStore store(&nic);
@@ -369,6 +392,7 @@ TEST(TasksWithoutAClearResultAreAbandoned) {
         std::string(c.name) + ": " + std::to_string(source.doubtful.size()),
         std::string(c.name) + ": " + std::to_string(c.doubtful.size()));
     EXPECT(source.doubtful == c.doubtful);
+    EXPECT(source.attempts == c.attempts);
   }
 }
 
@@ -384,6 +408,7 @@ TEST(RequestsThatNeverLeftAreNotAbandoned) {
   EXPECT_ERROR(engine.Run(source), "interrupted");
   interrupted = false;
   EXPECT(source.doubtful.empty());
+  EXPECT(source.attempts == std::vector<Answer>{Answer::kTransientError});
 }
 
 // Two uploads that get no answer until the run is over
@@ -415,6 +440,8 @@ TEST(RunningRequestsAreAbandoned) {
   RunningUploads uploads;
   uploads.RunAndInterrupt();
   EXPECT(uploads.source.doubtful == (std::vector<size_t>{0, 1}));
+  EXPECT(uploads.source.attempts ==
+         (std::vector<Answer>{Answer::kUnclear, Answer::kUnclear}));
 }
 
 TEST(RequestsAreAbandonedAlsoIfTheirBufferCannotBeRevoked) {

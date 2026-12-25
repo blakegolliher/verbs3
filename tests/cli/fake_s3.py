@@ -236,11 +236,13 @@ class FakeS3(ThreadingHTTPServer):
             return Reply(204) if known else error(404, "NoSuchUpload")
         if "versionId" in request.query:
             self.versions.pop((request.key, request.query["versionId"]), None)
-            return Reply(204)
+            return Reply(204, headers={"x-amz-version-id": request.query["versionId"]})
         self.objects.pop(request.key, None)
-        if self.versioning:
-            self.versions[request.key, self._new_id()] = None
-        return Reply(204)
+        if not self.versioning:
+            return Reply(204)
+        marker = self._new_id()
+        self.versions[request.key, marker] = None
+        return Reply(204, headers={"x-amz-delete-marker": "true", "x-amz-version-id": marker})
 
 
 class _Handler(BaseHTTPRequestHandler):

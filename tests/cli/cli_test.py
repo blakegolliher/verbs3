@@ -79,5 +79,8 @@ class CliTest(unittest.TestCase):
         self.assertRegex(result.err, reason, self.describe(result))
 
     def describe(self, result):
-        requests = "\n".join(map(str, self.store.requests))
+        sent = list(map(str, self.store.requests))
+        if len(sent) > 40:
+            sent[20:-20] = [f"... {len(sent) - 40} more ..."]
+        requests = "\n".join(sent)
         return f"exit code {result.code}\n{result.out}{result.err}\nrequests:\n{requests}"

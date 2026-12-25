@@ -59,18 +59,27 @@ class BenchSource : public Source {
   // bucket are the first attempted() ones, no matter in which phase. That
   // includes uploads that failed or got no answer.
   size_t attempted() const { return attempted_; }
-  // Those of them that may still appear, because the run ended before their
-  // upload had a clear result. Not while a phase runs.
+  // The objects of all upload attempts that nobody knows the outcome of, even
+  // if a later attempt succeeded. The server may still be at work on them, so
+  // they may appear again after they are deleted. An object with several such
+  // attempts is there several times. Not while a phase runs.
   const std::vector<size_t>& in_doubt() const { return in_doubt_; }
-  std::string prefix() const;
+  // What every key starts with.
+  static std::string PrefixOf(const S3Url& url, uint64_t seed);
+  std::string prefix() const { return PrefixOf(url_, seed_); }
   std::string KeyOf(size_t object) const;
 
-  // Versions that uploads created, although the bucket shouldn't keep any. Not
-  // while a phase runs.
+  // Versions that upload attempts created, although the bucket shouldn't keep
+  // any. Not while a phase runs.
   struct Version {
-    std::string key, id;
+    std::string key;
+    std::string id;
   };
   const std::vector<Version>& versions() const { return versions_; }
+  // How many more upload attempts can have created a version, whose ID the
+  // server never told. Means nothing as long as versions() is empty: then the
+  // bucket doesn't keep any. Not while a phase runs.
+  size_t unknown_versions() const;
 
   // Both ends of an object carry a mark of its own. That is enough to notice a
   // download that delivered nothing or the wrong object, without reading all of
@@ -81,8 +90,8 @@ class BenchSource : public Source {
   static void Mark(char* data, size_t size, uint64_t value);
 
   bool Next(Task& t, char* buf) override;
+  void AttemptEnded(const Task& t, const S3Response& r) override;
   FinishAction Finish(Task& t, const S3Response& r, char* buf) override;
-  void Abandoned(const Task& t) override;
 
  private:
   // of one slot, so that threads don't wait for each other
@@ -90,10 +99,11 @@ class BenchSource : public Source {
     uint64_t ended = 0;     // successfully, in all of the phase
     uint64_t measured = 0;  // the same, in the measured time
     LatencyHistogram latencies;
+    // Uploads that succeeded without a version ID, in all phases.
+    size_t without_version = 0;
   };
 
   uint64_t Ended() const;
-  void Remember(const std::string& key, const std::string& version);
 
   const S3Url url_;
   const size_t capacity_, size_;
