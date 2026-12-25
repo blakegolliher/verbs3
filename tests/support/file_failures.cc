@@ -29,6 +29,9 @@ std::atomic<size_t> part_size_of_reads{1};
 // What ReadsAcrossParts() returns.
 std::atomic<int> reads_across_parts{0};
 
+// What ShortenWrites() got, or 0 unless writes are short.
+std::atomic<size_t> most_per_write{0};
+
 // What BeforeFileCall() got, or kNone once that has happened.
 std::atomic<FileCall> awaited_call{FileCall::kNone};
 void (*action_before)() = nullptr;
@@ -64,6 +67,11 @@ size_t MostToRead(size_t size, size_t offset) {
   return std::min<size_t>(size, most_per_read);
 }
 
+// Returns how many bytes a pwrite() of this size may take.
+size_t MostToWrite(size_t size) {
+  return most_per_write == 0 ? size : std::min<size_t>(size, most_per_write);
+}
+
 }  // namespace
 
 void FailFileCalls(FileCall call, int error, int working_calls) {
@@ -84,6 +92,8 @@ void ShortenReads(size_t most, size_t part_size) {
 
 int ReadsAcrossParts() { return reads_across_parts; }
 
+void ShortenWrites(size_t most) { most_per_write = most; }
+
 void BeforeFileCall(FileCall call, void (*action)()) {
   action_before = action;
   awaited_call = call;
@@ -93,6 +103,7 @@ void BeforeFileCall(FileCall call, void (*action)()) {
 
 using verbs3::FileCall;
 using verbs3::MostToRead;
+using verbs3::MostToWrite;
 using verbs3::MustFail;
 
 // The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
@@ -151,9 +162,14 @@ ssize_t __wrap_pread(int file, void* buffer, size_t size, off_t offset) {
 }
 
 ssize_t __wrap_pwrite(int file, const void* buffer, size_t size, off_t offset) {
-  return MustFail(FileCall::kPwrite)
-             ? -1
-             : __real_pwrite(file, buffer, size, offset);
+  if (MustFail(FileCall::kPwrite)) {
+    return -1;
+  }
+  const size_t most = MostToWrite(size);
+  if (most < size) {
+    __real_fcntl(file, F_SETFL, /*flags=*/0);
+  }
+  return __real_pwrite(file, buffer, most, offset);
 }
 
 int __wrap_ftruncate(int file, off_t size) {

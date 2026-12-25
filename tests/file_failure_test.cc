@@ -133,6 +133,15 @@ TEST(ShortReadsNeverGoBeyondTheirPart) {
   EXPECT(fixture.ReadObject() == fixture.data());
 }
 
+TEST(ShortWritesAreContinued) {
+  const Fixture fixture;
+  const std::string file = fixture.directory().PathOf("copy");
+  fixture.Upload();
+  ShortenWrites(/*most=*/1'000'003);
+  fixture.Copy(kObject, file);
+  EXPECT(fixture.directory().Read("copy") == fixture.data());
+}
+
 // Not every filesystem can do direct I/O.
 TEST(WorksWithoutDirectIo) {
   Fixture fixture;
@@ -164,8 +173,6 @@ TEST(DownloadsWorkWithoutReservedSpace) {
   }
 }
 
-// The name of the temporary file is longer than the final one, but no name can
-// have more than 255 bytes.
 // It can be left from a program that was killed. In a container, the next one
 // may have the same process ID.
 TEST(DownloadsWorkNextToAnOldTemporaryFile) {
@@ -178,6 +185,8 @@ TEST(DownloadsWorkNextToAnOldTemporaryFile) {
   EXPECT_EQ(fixture.directory().Read(old_name), "left over");
 }
 
+// The name of the temporary file is longer than the final one, but no name can
+// have more than 255 bytes.
 TEST(DownloadsWorkWithTheLongestPossibleName) {
   Fixture fixture;
   fixture.store().Put("object", "data");

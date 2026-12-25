@@ -43,6 +43,10 @@ void ShortenReads(size_t most, size_t part_size);
 // Returns how many of these calls there were.
 int ReadsAcrossParts();
 
+// Makes every later pwrite() take at most `most` bytes, with the same loss of
+// direct I/O.
+void ShortenWrites(size_t most);
+
 // Makes the next call of this function run `action` before its work. An earlier
 // action that is still waiting for its call is forgotten.
 void BeforeFileCall(FileCall call, void (*action)());
