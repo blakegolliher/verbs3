@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "sync.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "cancel.h"
+#include "file.h"
+#include "listing.h"
+#include "local_files.h"
+#include "run_stats.h"
+#include "s3_connection.h"
+#include "s3_operations.h"
+#include "s3_url.h"
+#include "session.h"
+#include "transfer.h"
+#include "upload.h"
+#include "util.h"
+
+namespace verbs3 {
+
+namespace {
+
+// Calls `visit` for every object below `to` that belongs to a file of the set,
+// with the index of that file.
+void ForEachStoredFile(
+    const FileSet& files, S3Connection& connection, const S3Url& to,
+    const std::function<void(size_t, const ListedObject&)>& visit) {
+  ListObjects(connection, to.bucket, to.key, [&](const ListedObject& object) {
+    if (!object.key.starts_with(to.key)) {
+      return;
+    }
+    const std::string_view name =
+        std::string_view(object.key).substr(to.key.size());
+    if (const std::optional<size_t> index = files.IndexOf(name)) {
+      visit(*index, object);
+    }
+  });
+}
+
+// Removes the files that the bucket has with the same size and a later date.
+// That is all it looks at, and a file can still change afterwards. Returns how
+// many files that were.
+size_t RemoveUnchanged(FileSet& files, S3Connection& connection,
+                       const S3Url& to) {
+  std::vector<bool> is_stored(files.files().size());
+  ForEachStoredFile(
+      files, connection, to, [&](size_t index, const ListedObject& object) {
+        const FileState& local = files.files()[index].state;
+        is_stored[index] = object.size == local.size &&
+                           object.modified > local.modified.tv_sec;
+      });
+  // The listing can take minutes, and what changed since then has to be
+  // uploaded.
+  return files.RemoveUnchanged(is_stored);
+}
+
+// Returns how many objects are missing or have the wrong size, after printing
+// each of them.
+size_t CountWrongObjects(const FileSet& files, S3Connection& connection,
+                         const S3Url& to) {
+  // By file. Nothing if there is no such object.
+  std::vector<std::optional<uint64_t>> stored_sizes(files.files().size());
+  ForEachStoredFile(files, connection, to,
+                    [&](size_t index, const ListedObject& object) {
+                      stored_sizes[index] = object.size;
+                    });
+  size_t wrong = 0;
+  for (size_t i = 0; i < stored_sizes.size(); ++i) {
+    const LocalFile& file = files.files()[i];
+    const std::optional<uint64_t> stored = stored_sizes[i];
+    if (stored == file.state.size) {
+      continue;
+    }
+    ++wrong;
+    const std::string problem =
+        stored ? "stored with " + std::to_string(*stored) +
+                     " bytes instead of " + std::to_string(file.state.size)
+               : "missing in the bucket";
+    fprintf(stderr, "verbs3: %s%s is %s\n", to.key.c_str(), file.name.c_str(),
+            problem.c_str());
+  }
+  return wrong;
+}
+
+void PrintSkipped(const FileSet& files, size_t unchanged) {
+  for (const std::string& name : files.skipped()) {
+    printf("Skipped %s\n", name.c_str());
+  }
+  if (unchanged > 0) {
+    printf("Skipped %zu unchanged file%s\n", unchanged,
+           unchanged == 1 ? "" : "s");
+  }
+}
+
+}  // namespace
+
+int RunSync(const Options& options) {
+  const std::string& directory = options.arguments[0];
+  if (IsS3Url(directory)) {
+    throw Error(
+        "sync only uploads: verbs3 sync <directory> s3://bucket/prefix/");
+  }
+  if (TypeOf(directory) != PathType::kDirectory) {
+    throw Error("not a directory: " + directory);
+  }
+  const S3Url to = ParseS3Prefix(options.arguments[1]);
+  FileSet files = FileSet::OfDirectory(directory);
+
+  const Session session(options);
+  const std::unique_ptr<S3Connection> connection =
+      OpenControlConnection(session);
+  const size_t unchanged =
+      options.skip_unchanged ? RemoveUnchanged(files, *connection, to) : 0;
+  PrintSkipped(files, unchanged);
+  ThrowIfInterrupted();
+  const size_t file_count = files.files().size();
+  if (file_count == 0) {
+    printf("Nothing to upload.\n");
+    return 0;
+  }
+
+  const RunStats stats = UploadFiles(options, session, files, to);
+  size_t wrong = 0;
+  VerifyUpload([&] { wrong = CountWrongObjects(files, *connection, to); });
+  PrintResult("Uploaded", stats, options.transport, file_count);
+  if (wrong > 0) {
+    throw Error(
+        StrFormat("%zu of %zu objects are missing or have the wrong size",
+                  wrong, file_count));
+  }
+  printf("Verified: all %zu objects are listed with the right size.\n",
+         file_count);
+  return 0;
+}
+
+}  // namespace verbs3

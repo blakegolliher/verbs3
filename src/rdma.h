@@ -6,8 +6,10 @@
 #ifndef VERBS3_RDMA_H_
 #define VERBS3_RDMA_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,7 +19,9 @@
 namespace verbs3 {
 
 struct RdmaSettings {
-  int traffic_class = -1;  // only used if the system sets none; -1: 0
+  // Only used if the system sets none. Nothing means that nobody chose one, and
+  // is the same as 0.
+  std::optional<int> traffic_class;
   uint32_t dc_key = kDefaultDcKey;
 };
 
@@ -26,29 +30,36 @@ struct RdmaSettings {
 class RdmaBuffer {
  public:
   virtual ~RdmaBuffer() = default;
-  // Throws Error if the NIC didn't confirm that the access ended. The
+  // Ends the access. Throws Error if the NIC didn't confirm that. The
   // destructor can't tell.
   virtual void Revoke() = 0;
-  // Describe `size` bytes at `offset`, to be reached through the given NIC. Can
-  // be called from any thread.
+  // Returns the token for `size` bytes at `offset`, to be reached through this
+  // NIC. Any thread can call it. Throws Error if that isn't in the buffer.
   virtual std::string Token(uint64_t offset, uint64_t size, size_t nic) = 0;
 };
 
+// Several NICs, each ready to serve RDMA requests. Their numbers are the
+// indexes in the list that OpenRdma() got. Any thread can call the functions.
 class Rdma {
  public:
   virtual ~Rdma() = default;
-  // on every NIC
-  virtual std::unique_ptr<RdmaBuffer> RegisterBuffer(void* buf,
+  // Registers the memory with every NIC. It must stay there for as long as the
+  // result exists, and this for longer than that. Throws Error.
+  virtual std::unique_ptr<RdmaBuffer> RegisterBuffer(void* data,
                                                      uint64_t size) = 0;
   // Returns the RDMA MTU of this NIC's port in bytes.
   virtual int Mtu(size_t nic) const = 0;
+  // Returns the settings of all NICs, for the user.
   virtual std::string Describe() const = 0;
 };
 
-// throws Error
+// Throws Error.
 std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>& nics,
                                const RdmaSettings& settings);
-void RequireRdmaLibraries();  // throws Error that says which package to install
+
+// Throws Error that says which package to install if the RDMA libraries are
+// missing.
+void RequireRdmaLibraries();
 
 }  // namespace verbs3
 

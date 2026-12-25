@@ -2,9 +2,13 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "counters.h"
 
-#include <unistd.h>
-
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "util.h"
 
@@ -16,13 +20,15 @@ struct CounterFile {
   const char* directory;
   const char* name;
   int bits;
-  uint64_t unit;        // bytes, or 1
-  const char* meaning;  // if it isn't 0
+  // Of the number, in bytes. 1 if it counts something else.
+  uint64_t unit;
+  // What it means if there was an increase.
+  const char* meaning;
 };
-constexpr const char* kLoss = "  (packet loss or retries)";
-constexpr const char* kCongestion = "  (congestion signals)";
+
+constexpr char kLoss[] = "  (packet loss or retries)";
+constexpr char kCongestion[] = "  (congestion signals)";
 constexpr CounterFile kFiles[] = {
-    // these two count words of 4 bytes
     {"counters", "port_xmit_data", 64, 4, ""},
     {"counters", "port_rcv_data", 64, 4, ""},
     {"hw_counters", "rx_read_requests", 32, 1, ""},
@@ -40,19 +46,42 @@ std::string DirectoryOf(const Nic& nic, const std::string& sysfs) {
          std::to_string(nic.port) + "/";
 }
 
+std::optional<uint64_t> ReadNumber(const std::string& path) {
+  return ParseByteCount(ReadLine(path));
+}
+
+// Waits until the driver doesn't answer from its cache any more. It does that
+// after each read for a number of milliseconds, which is longer than a small
+// transfer takes.
+void OutwaitCaches(const std::vector<std::string>& directories) {
+  constexpr uint64_t kMaxLifespan = 1000;
+  constexpr uint64_t kMargin = 5;
+  uint64_t lifespan = 0;
+  for (const std::string& directory : directories) {
+    lifespan = std::max(
+        lifespan, ReadNumber(directory + "hw_counters/lifespan").value_or(0));
+  }
+  // Twice, because the cache can have been filled at the end of the last time.
+  std::this_thread::sleep_for(std::chrono::milliseconds(
+      2 * (std::min(lifespan, kMaxLifespan) + kMargin)));
+}
+
 std::optional<uint64_t> ValueOf(const PortCounters* port,
-                                const CounterFile& file) {
+                                const std::string& name) {
   if (!port) {
     return std::nullopt;
   }
-  const auto found = port->values.find(file.name);
-  return found == port->values.end() ? std::nullopt
-                                     : std::optional(found->second);
+  const auto found = port->values.find(name);
+  if (found == port->values.end()) {
+    return std::nullopt;
+  }
+  return found->second;
 }
 
 std::optional<uint64_t> Increase(const std::optional<uint64_t>& before,
                                  const std::optional<uint64_t>& after,
                                  int bits) {
+  constexpr uint64_t kNumbersOf32Bits = uint64_t{1} << 32;
   if (!before || !after) {
     return std::nullopt;
   }
@@ -61,10 +90,29 @@ std::optional<uint64_t> Increase(const std::optional<uint64_t>& before,
   }
   // It either passed its last number, or it was reset. If it wasn't even half
   // way, it was reset.
-  if (bits == 32 && *before >= uint64_t{1} << 31) {
-    return *after + (uint64_t{1} << 32) - *before;
+  if (bits == 32 && *before >= kNumbersOf32Bits / 2) {
+    return *after + kNumbersOf32Bits - *before;
   }
   return std::nullopt;
+}
+
+// Returns null if there is no such port.
+const PortCounters* FindPort(const std::vector<PortCounters>& ports,
+                             const std::string& name) {
+  const auto found =
+      std::find_if(ports.begin(), ports.end(),
+                   [&](const PortCounters& port) { return port.port == name; });
+  return found == ports.end() ? nullptr : &*found;
+}
+
+std::string IncreaseText(const std::optional<uint64_t>& increase,
+                         const CounterFile& file) {
+  if (!increase) {
+    return "n/a, because it was reset or wasn't there all the time";
+  }
+  const std::string number =
+      file.unit > 1 ? HumanBytes(*increase) : std::to_string(*increase);
+  return "+" + number + (*increase > 0 ? file.meaning : "");
 }
 
 }  // namespace
@@ -72,33 +120,26 @@ std::optional<uint64_t> Increase(const std::optional<uint64_t>& before,
 std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics,
                                        const std::string& sysfs) {
   std::vector<PortCounters> ports;
-  std::vector<std::string> directories;
-  uint64_t lifespan = 0;
-  for (const Nic& n : nics) {
-    const std::string directory = DirectoryOf(n, sysfs);
+  std::vector<std::string> directories;  // With the same indexes.
+  for (const Nic& nic : nics) {
+    const std::string directory = DirectoryOf(nic, sysfs);
     if (std::find(directories.begin(), directories.end(), directory) !=
         directories.end()) {
       continue;
     }
     directories.push_back(directory);
-    ports.push_back({n.ibdev + " port " + std::to_string(n.port), {}});
-    lifespan = std::max(
-        lifespan, ParseByteCount(ReadLine(directory + "hw_counters/lifespan"))
-                      .value_or(0));
+    ports.push_back({nic.ibdev + " port " + std::to_string(nic.port), {}});
   }
   if (ports.empty()) {
     return ports;
   }
-  // The driver answers from a cache for `lifespan` milliseconds after each
-  // read, which is longer than a small transfer takes. Wait it out to get
-  // current values.
-  usleep(
-      static_cast<useconds_t>(2000 * (std::min<uint64_t>(lifespan, 1000) + 5)));
-  for (size_t i = 0; i < ports.size(); i++) {
-    for (const CounterFile& f : kFiles) {
-      if (const auto number = ParseByteCount(
-              ReadLine(directories[i] + f.directory + "/" + f.name))) {
-        ports[i].values[f.name] = *number;
+  OutwaitCaches(directories);
+  for (size_t i = 0; i < ports.size(); ++i) {
+    for (const CounterFile& file : kFiles) {
+      const std::optional<uint64_t> number =
+          ReadNumber(directories[i] + file.directory + "/" + file.name);
+      if (number) {
+        ports[i].values[file.name] = *number;
       }
     }
   }
@@ -110,19 +151,20 @@ std::vector<PortChanges> ChangesBetween(
     const std::vector<PortCounters>& after) {
   std::vector<PortChanges> changes;
   for (const PortCounters& earlier : before) {
-    const auto same =
-        std::find_if(after.begin(), after.end(),
-                     [&](const auto& p) { return p.port == earlier.port; });
-    const PortCounters* const later = same == after.end() ? nullptr : &*same;
+    const PortCounters* const later = FindPort(after, earlier.port);
     PortChanges port{earlier.port, {}};
-    for (const CounterFile& f : kFiles) {
-      const std::optional<uint64_t> a = ValueOf(&earlier, f);
-      const std::optional<uint64_t> b = ValueOf(later, f);
-      if (!a && !b) {  // this NIC doesn't have it
+    for (const CounterFile& file : kFiles) {
+      const std::optional<uint64_t> old_value = ValueOf(&earlier, file.name);
+      const std::optional<uint64_t> new_value = ValueOf(later, file.name);
+      if (!old_value && !new_value) {  // This NIC doesn't have it.
         continue;
       }
-      const std::optional<uint64_t> by = Increase(a, b, f.bits);
-      port.by[f.name] = by ? std::optional(*by * f.unit) : std::nullopt;
+      std::optional<uint64_t> increase =
+          Increase(old_value, new_value, file.bits);
+      if (increase) {
+        *increase *= file.unit;
+      }
+      port.increases[file.name] = increase;
     }
     changes.push_back(port);
   }
@@ -135,20 +177,14 @@ std::string CounterText(const std::vector<PortChanges>& changes,
   for (const PortChanges& port : changes) {
     text += "NIC counters of " + port.port + " for " + period +
             " (whole port, so other traffic counts too):\n";
-    if (port.by.empty()) {
+    if (port.increases.empty()) {
       text += "  none: this NIC doesn't have them\n";
     }
-    for (const CounterFile& f : kFiles) {
-      const auto found = port.by.find(f.name);
-      if (found == port.by.end()) {
-        continue;
-      }
-      text += StrFormat("  %-24s ", f.name);
-      if (const std::optional<uint64_t> by = found->second) {
-        text += "+" + (f.unit > 1 ? HumanBytes(*by) : std::to_string(*by)) +
-                (*by ? f.meaning : "") + "\n";
-      } else {
-        text += "n/a, because it was reset or wasn't there all the time\n";
+    for (const CounterFile& file : kFiles) {
+      const auto found = port.increases.find(file.name);
+      if (found != port.increases.end()) {
+        text += StrFormat("  %-24s %s\n", file.name,
+                          IncreaseText(found->second, file).c_str());
       }
     }
   }

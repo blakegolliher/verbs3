@@ -21,14 +21,16 @@ inline constexpr size_t kHugePage = 2 * 1024 * 1024;
 // multiple of kHugePage.
 class Mapping {
  public:
-  explicit Mapping(size_t size);  // throws Error
+  // Throws Error.
+  explicit Mapping(size_t size);
   ~Mapping();
   Mapping(const Mapping&) = delete;
   Mapping& operator=(const Mapping&) = delete;
 
-  char* data() const { return start_; }
-  size_t size() const { return length_; }
-  bool HasHugePages() const { return huge_; }
+  char* data() const { return data_; }
+  // Returns whether it has huge pages of its own, and not only those that the
+  // system may give it later.
+  bool HasHugePages() const { return has_huge_pages_; }
 
   // Gives the memory back but keeps the addresses until the program ends:
   // nothing else gets them, and every access fails. Throws Error if that isn't
@@ -36,9 +38,10 @@ class Mapping {
   void ReserveAddresses();
 
  private:
-  char* start_ = nullptr;  // null: only the addresses are left, or nothing
-  const size_t length_;
-  bool huge_ = true;
+  // Null if only the addresses are left.
+  char* data_ = nullptr;
+  const size_t size_;
+  bool has_huge_pages_ = false;
 };
 
 // A server that got a token may read or write the buffer until its registration
@@ -52,30 +55,37 @@ class Mapping {
 //   reserved.
 class TransferBuffer {
  public:
-  // null: only for HTTP. Throws Error.
+  // Without `rdma`, the buffer is only for HTTP. Otherwise it registers the
+  // memory there. Throws Error.
   TransferBuffer(size_t size, Rdma* rdma);
+  TransferBuffer(const TransferBuffer&) = delete;
+  TransferBuffer& operator=(const TransferBuffer&) = delete;
 
-  // How much of a buffer each NIC registers: all of it, or as much as a token
-  // can describe
+  // Returns how much of a buffer each NIC registers: all of it, or as much as a
+  // token can describe.
   static size_t RegisteredBytes(size_t size) {
     return std::min<size_t>(size, kMaxTokenBytes);
   }
 
   char* data() const { return memory_.data(); }
   bool HasHugePages() const { return memory_.HasHugePages(); }
+  // Returns the token for the first `size` bytes, to be reached through this
+  // NIC. Only for a buffer that is registered.
   std::string Token(size_t size, size_t nic) const {
-    return registration_->Token(0, size, nic);
+    return registration_->Token(/*offset=*/0, size, nic);
   }
 
-  // Throws Error if a late access can't be ruled out. The buffer then stays as
-  // it is until the program ends.
+  // Ends a buffer that a server may still use. Throws Error if a late access
+  // can't be ruled out. The buffer then stays as it is until the program ends.
   static void Retire(std::unique_ptr<TransferBuffer> buffer);
 
  private:
+  // Keeps the buffer until the program ends, with whatever is left of its
+  // registration.
   static void Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept;
 
   Mapping memory_;
-  // below the memory, so that it ends first
+  // Below the memory, so that it ends first.
   std::unique_ptr<RdmaBuffer> registration_;
   TransferBuffer* next_abandoned_ = nullptr;
 };

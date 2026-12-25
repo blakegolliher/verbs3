@@ -16,23 +16,36 @@
 
 namespace verbs3 {
 
-// What every command sets up first: configuration, NICs and, unless over TCP,
-// RDMA.
-struct Session {
-  S3Config s3;
-  // empty if TCP was asked for and the route uses no RDMA NIC
-  std::vector<Nic> nics;
-  std::unique_ptr<Rdma> rdma;  // null for TCP
+// What every command sets up first: the configuration, the NICs and, unless
+// everything goes over TCP, RDMA.
+class Session {
+ public:
+  // Throws Error.
+  explicit Session(const Options& options);
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
 
-  explicit Session(const Options& opt);  // throws Error
-  std::string About() const;             // NICs and RDMA settings, for the user
-  // The buffers for this many requests of up to this size, with all that the
-  // user chose. Throws Error.
-  BufferPlan Plan(const Options& opt, uint64_t request_size,
+  const S3Config& s3() const { return s3_; }
+  // Empty if TCP was asked for and the route uses no RDMA NIC. Otherwise
+  // Path::nic is an index of this.
+  const std::vector<Nic>& nics() const { return nics_; }
+  // Returns null for TCP.
+  Rdma* rdma() const { return rdma_.get(); }
+
+  // Returns the NICs and the RDMA settings, for the user.
+  std::string About() const;
+  // Returns the buffers for this many requests of up to this size, with all
+  // that the user chose. Throws Error.
+  BufferPlan Plan(const Options& options, uint64_t request_size,
                   uint64_t requests = UINT64_MAX) const;
 
  private:
-  void ChooseNics(const Options& opt);
+  // Decides which NICs to use, and which one each path goes through.
+  void ChooseNics(const Options& options);
+
+  S3Config s3_;
+  std::vector<Nic> nics_;
+  std::unique_ptr<Rdma> rdma_;
 };
 
 }  // namespace verbs3

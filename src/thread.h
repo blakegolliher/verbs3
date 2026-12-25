@@ -12,7 +12,8 @@
 
 namespace verbs3 {
 
-// Like the constructor of std::jthread, but the error says what failed
+// Starts a thread like the constructor of std::jthread, but throws an Error
+// that says what failed. The function must not throw.
 template <typename Function>
 std::jthread StartThread(Function&& function) {
   try {

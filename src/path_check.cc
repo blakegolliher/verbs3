@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "path_check.h"
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "buffer.h"
+#include "cancel.h"
+#include "counters.h"
+#include "protocol.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "s3_operations.h"
+#include "scratch.h"
+#include "util.h"
+
+namespace verbs3 {
+
+namespace {
+
+// Of the test object.
+constexpr size_t kSize = 1024 * 1024;
+
+// What a buffer has in it before a download.
+constexpr char kPattern = '\xa5';
+
+// For deleting the test object.
+constexpr double kDeleteSeconds = 30;
+
+const char* MethodOf(Transfer direction) {
+  return direction == Transfer::kUpload ? "PUT" : "GET";
+}
+
+// Returns what is wrong with a download of kSize bytes, or an empty string.
+std::string Compare(const char* received, const char* expected) {
+  const char* const end = received + kSize;
+  const char* const difference = std::mismatch(received, end, expected).first;
+  if (difference == end) {
+    return "";
+  }
+  if (std::count(received, end, kPattern) == std::ptrdiff_t{kSize}) {
+    return "NO DATA ARRIVED: the server reported success but never wrote to "
+           "our buffer. Check that client and server use the same RoCE MTU.";
+  }
+  return StrFormat("data differs from byte %td on", difference - received);
+}
+
+class PathCheck {
+ public:
+  // The target must outlive this.
+  PathCheck(const CheckTarget* target, size_t path_index);
+  CheckResult Run();
+
+ private:
+  // The steps of the test.
+  //
+  // Returns true if the upload worked.
+  bool UploadByRdma();
+  void CheckStoredSize();
+  void DownloadByRdma();
+  // Checks what the server stored without any RDMA.
+  void DownloadByHttp();
+  // Compares a download with what was uploaded. Returns true if it is the same.
+  bool CheckData(const std::string& step, const char* received);
+  // Deletes the object again. Returns false if it can still be there.
+  bool DeleteObjectAgain() noexcept;
+
+  // Sends the request that fills or reads the buffer. Returns the buffer if the
+  // server says that it did so. Otherwise returns null, and has retired the
+  // buffer, because the server may still use it then.
+  std::unique_ptr<TransferBuffer> MoveByRdma(
+      Transfer direction, std::unique_ptr<TransferBuffer> buffer);
+  S3Request MakeRequest(const std::string& method,
+                        const Payload& payload) const;
+  S3Response Send(const S3Request& request);
+  // Notes what the answer to the upload says about the object.
+  void NoteUpload(const S3Response& response);
+  // Checks that the NIC moved about kSize bytes in this direction.
+  void CheckCounters(Transfer direction,
+                     const std::vector<PortCounters>& before);
+
+  void LogToken(const std::string& token, Transfer direction) const;
+  void LogResponse(const S3Request& request, const S3Response& response) const;
+  static void PrintStep(const char* verdict, const std::string& step,
+                        const std::string& detail);
+  // Prints the step and counts it if it failed.
+  void AddStep(bool passed, const std::string& step, const std::string& detail);
+
+  const CheckTarget& target_;
+  S3Connection connection_;
+  // Only the one that this path uses.
+  const std::vector<Nic> nics_;
+  std::string key_;
+  std::vector<char> data_;
+
+  // An upload was sent, so the object may exist.
+  bool maybe_stored_ = false;
+  // There was never an answer to it.
+  bool is_unanswered_ = false;
+  // The server says that the object exists.
+  bool is_stored_ = false;
+  std::string version_;
+  CheckResult result_;
+};
+
+PathCheck::PathCheck(const CheckTarget* target, size_t path_index)
+    : target_(*target),
+      connection_(target->s3, path_index),
+      nics_{target->nics->at(connection_.path().nic)},
+      data_(kSize) {
+  connection_.CancelOn(&interrupted);
+  uint64_t name = 0;
+  FillRandom(&name, sizeof(name));
+  key_ = target_.parent.key + kCheckKeyStart + StrFormat("%016" PRIx64, name);
+  FillRandom(data_.data(), data_.size());
+}
+
+CheckResult PathCheck::Run() {
+  try {
+    if (UploadByRdma()) {
+      DownloadByRdma();
+    }
+    if (is_stored_) {
+      DownloadByHttp();
+    }
+  } catch (...) {
+    DeleteObjectAgain();
+    throw;
+  }
+  result_.object_left = !DeleteObjectAgain();
+  return result_;
+}
+
+// ---- The steps --------------------------------------------------------------
+
+bool PathCheck::UploadByRdma() {
+  auto buffer = std::make_unique<TransferBuffer>(kHugePage, target_.rdma);
+  std::memcpy(buffer->data(), data_.data(), kSize);
+  const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
+  // This stays true if there is never an answer.
+  maybe_stored_ = true;
+  is_unanswered_ = true;
+  buffer = MoveByRdma(Transfer::kUpload, std::move(buffer));
+  const bool has_moved = buffer != nullptr;
+  if (has_moved) {
+    CheckCounters(Transfer::kUpload, before);
+  }
+  if (!is_stored_) {
+    return false;
+  }
+  CheckStoredSize();
+  return has_moved;
+}
+
+// A server that ignored the token has stored an empty object.
+void PathCheck::CheckStoredSize() {
+  const S3Response response = Send(MakeRequest("HEAD", NoPayload{}));
+  const std::string length = response.Header("content-length");
+  AddStep(response.HttpSucceeded() && length == std::to_string(kSize),
+          "HEAD shows the full size",
+          response.HttpSucceeded() ? length + " bytes" : response.ErrorText());
+}
+
+void PathCheck::DownloadByRdma() {
+  auto buffer = std::make_unique<TransferBuffer>(kHugePage, target_.rdma);
+  std::memset(buffer->data(), kPattern, kSize);
+  const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
+  buffer = MoveByRdma(Transfer::kDownload, std::move(buffer));
+  if (!buffer) {
+    return;
+  }
+  CheckCounters(Transfer::kDownload, before);
+  if (!CheckData("RDMA download matches", buffer->data())) {
+    // The data may still be on its way.
+    TransferBuffer::Retire(std::move(buffer));
+  }
+}
+
+void PathCheck::DownloadByHttp() {
+  const std::string step = "Plain HTTP download matches";
+  std::vector<char> buffer(kSize, kPattern);
+  const S3Request request =
+      MakeRequest("GET", HttpDownload{buffer.data(), kSize});
+  const std::string problem = PayloadProblem(request, Send(request));
+  if (problem.empty()) {
+    CheckData(step, buffer.data());
+  } else {
+    AddStep(false, step, problem);
+  }
+}
+
+bool PathCheck::CheckData(const std::string& step, const char* received) {
+  const std::string difference = Compare(received, data_.data());
+  const bool is_same = difference.empty();
+  AddStep(is_same, step, is_same ? "all bytes identical" : difference);
+  return is_same;
+}
+
+bool PathCheck::DeleteObjectAgain() noexcept {
+  if (!maybe_stored_) {
+    return true;
+  }
+  const std::string& bucket = target_.parent.bucket;
+  std::string problem;
+  try {
+    // Another connection, which goes on after Ctrl-C.
+    S3Connection connection(target_.s3, 0);
+    connection.CancelAt(Now() + kDeleteSeconds);
+    problem = DeleteObject(connection, bucket, key_, version_);
+    if (is_unanswered_) {
+      connection.Pause(kLateUpload);
+      problem = DeleteObject(connection, bucket, key_, version_);
+    }
+  } catch (const std::exception& e) {
+    problem = e.what();
+  }
+  if (!problem.empty()) {
+    printf("  note  could not delete the test object s3://%s/%s: %s\n",
+           bucket.c_str(), key_.c_str(), problem.c_str());
+  }
+  return problem.empty();
+}
+
+void PathCheck::CheckCounters(Transfer direction,
+                              const std::vector<PortCounters>& before) {
+  const bool is_upload = direction == Transfer::kUpload;
+  const std::vector<PortChanges> changes =
+      ChangesBetween(before, ReadCounters(nics_, target_.sysfs));
+  const PortChanges& port = changes.front();  // There is only one NIC.
+  const auto increase_of = [&](const char* name) {
+    const auto found = port.increases.find(name);
+    return found == port.increases.end() ? std::nullopt : found->second;
+  };
+  // When the server is on this very NIC, as in local tests, all data counts as
+  // received only.
+  const bool is_local = connection_.path().ip == nics_.front().ipv4;
+  const char* const data_name =
+      is_upload && !is_local ? "port_xmit_data" : "port_rcv_data";
+  const char* const request_name =
+      is_upload ? "rx_read_requests" : "rx_write_requests";
+  const std::optional<uint64_t> bytes = increase_of(data_name);
+  const std::optional<uint64_t> requests = increase_of(request_name);
+
+  const std::string step =
+      std::string("NIC counters for the ") + MethodOf(direction);
+  if (!bytes || !requests) {
+    PrintStep("n/a", step,
+              std::string("this NIC doesn't tell: ") +
+                  (bytes ? request_name : data_name));
+    ++result_.unknown;
+    return;
+  }
+  AddStep(
+      *bytes >= kSize && *requests > 0, step,
+      StrFormat(
+          "%s +%s, %s +%" PRIu64 "%s", data_name, HumanBytes(*bytes).c_str(),
+          request_name, *requests,
+          *bytes > 2 * kSize ? "  (includes other traffic on this port)" : ""));
+}
+
+// ---- Requests ---------------------------------------------------------------
+
+S3Request PathCheck::MakeRequest(const std::string& method,
+                                 const Payload& payload) const {
+  S3Request request;
+  request.method = method;
+  request.bucket = target_.parent.bucket;
+  request.key = key_;
+  request.payload = payload;
+  return request;
+}
+
+std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(
+    Transfer direction, std::unique_ptr<TransferBuffer> buffer) {
+  const std::string token = buffer->Token(kSize, connection_.path().nic);
+  LogToken(token, direction);
+  const S3Request request =
+      MakeRequest(MethodOf(direction), RdmaTransfer{token, kSize});
+  std::string problem;
+  try {
+    const S3Response response = Send(request);
+    problem = PayloadProblem(request, response);
+    if (direction == Transfer::kUpload) {
+      NoteUpload(response);
+    }
+  } catch (...) {
+    TransferBuffer::Retire(std::move(buffer));
+    throw;
+  }
+  if (!problem.empty()) {
+    TransferBuffer::Retire(std::move(buffer));
+  }
+  AddStep(problem.empty(), request.method + " 1 MiB over RDMA", problem);
+  return buffer;
+}
+
+void PathCheck::NoteUpload(const S3Response& response) {
+  is_unanswered_ = Classify(response) == Answer::kUnclear;
+  is_stored_ = response.HttpSucceeded();
+  version_ = CreatedVersion(response);
+}
+
+S3Response PathCheck::Send(const S3Request& request) {
+  S3Response response = connection_.Run(request);
+  // The server can close the connection right when a request goes out. Asking
+  // again does no harm if RDMA isn't involved.
+  if (Classify(response) == Answer::kUnclear && !connection_.Cancelled() &&
+      !UsesRdma(request)) {
+    response = connection_.Run(request);
+  }
+  LogResponse(request, response);
+  if (connection_.Cancelled() && !response.HttpSucceeded()) {
+    throw Interrupted();
+  }
+  return response;
+}
+
+// ---- What the user gets to see ----------------------------------------------
+
+void PathCheck::LogToken(const std::string& token, Transfer direction) const {
+  if (target_.verbose == 0) {
+    return;
+  }
+  printf("        %s\n", DescribeToken(token).c_str());
+  printf(
+      "        the server is expected to issue RDMA %s (inferred from the "
+      "protocol)\n",
+      direction == Transfer::kUpload ? "READ, pulling from our buffer"
+                                     : "WRITE, pushing into our buffer");
+}
+
+void PathCheck::LogResponse(const S3Request& request,
+                            const S3Response& response) const {
+  if (target_.verbose > 1) {
+    printf("\n%s%s%s\n", response.request_head.c_str(),
+           response.response_head.c_str(), response.body.c_str());
+  } else if (target_.verbose > 0) {
+    printf(
+        "        %s %s: HTTP %d from %s in %.2f ms, x-amz-rdma-reply='%s', "
+        "x-amz-rdma-bytes-transferred='%s'\n",
+        request.method.c_str(), request.key.c_str(), response.status,
+        response.server_ip.c_str(), response.seconds * 1000,
+        response.Header("x-amz-rdma-reply").c_str(),
+        response.Header("x-amz-rdma-bytes-transferred").c_str());
+  }
+}
+
+void PathCheck::PrintStep(const char* verdict, const std::string& step,
+                          const std::string& detail) {
+  printf("  %-4s  %-34s %s\n", verdict, step.c_str(), detail.c_str());
+  fflush(stdout);
+}
+
+void PathCheck::AddStep(bool passed, const std::string& step,
+                        const std::string& detail) {
+  PrintStep(passed ? "PASS" : "FAIL", step, detail);
+  if (!passed) {
+    ++result_.failed;
+  }
+}
+
+}  // namespace
+
+CheckResult CheckPath(const CheckTarget& target, size_t path_index) {
+  return PathCheck(&target, path_index).Run();
+}
+
+}  // namespace verbs3

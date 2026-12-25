@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-//   soak_test s3://bucket/prefix/ <seconds> [nics]
+// Usage: soak_test s3://bucket/prefix/ <seconds> [nics]
 #include <cstdio>
 
-#include "engine.h"
 #include "hardware/hardware_tests.h"
+#include "options.h"
+#include "s3_url.h"
 #include "session.h"
 #include "util.h"
 
@@ -23,8 +24,7 @@ bool Test(int argc, char** argv) {
   options.nics = argc == 4 ? argv[3] : "";
   const Session session(options);
   std::fputs(session.About().c_str(), stdout);
-  return RunSoakTest({session.s3, session.nics, *session.rdma, parent},
-                     settings);
+  return RunSoakTest(TargetOf(session, parent), settings);
 }
 
 }  // namespace

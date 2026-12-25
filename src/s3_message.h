@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// Requests to an S3 server and its responses.
+#ifndef VERBS3_S3_MESSAGE_H_
+#define VERBS3_S3_MESSAGE_H_
+
+#include <curl/curl.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+
+#include "signing.h"
+
+namespace verbs3 {
+
+// Which way a payload goes.
+enum class Transfer { kNone, kUpload, kDownload };
+
+// What moves with a request besides its headers. The memory must stay valid
+// until the request is finished. It may be null if the size is 0. An empty
+// object is not the same as no payload: its size is known, and any data would
+// be an error.
+struct NoPayload {};
+// The body of a PUT or POST.
+struct HttpUpload {
+  const void* data;
+  size_t size;
+};
+// The body of a 2xx response to a GET, which must have exactly this size.
+struct HttpDownload {
+  void* data;
+  size_t size;
+};
+// For GET and PUT: the server moves the payload itself, and the HTTP bodies are
+// empty.
+struct RdmaTransfer {
+  std::string token;
+  // More than 0.
+  size_t size;
+};
+using Payload = std::variant<NoPayload, HttpUpload, HttpDownload, RdmaTransfer>;
+
+struct S3Request {
+  // GET, PUT, POST, HEAD or DELETE.
+  std::string method;
+  std::string bucket;
+  // Raw bytes, as in the query. May be empty.
+  std::string key;
+  StringPairs query;
+  StringPairs headers;
+  Payload payload;
+  // How much is kept of a body that isn't the payload.
+  size_t max_body = 64 * 1024;
+};
+
+// Returns true if the payload moves by RDMA.
+bool UsesRdma(const S3Request& request);
+
+struct ServerError {
+  std::string code;
+  std::string message;
+
+  std::string Text() const {
+    return message.empty() ? code : code + ": " + message;
+  }
+};
+
+// Returns the error that the body of a response states, or nothing if it isn't
+// one of S3's error documents.
+std::optional<ServerError> ParseServerError(const std::string& body);
+
+struct S3Response {
+  // False if there was no connection. Then the server knows nothing of the
+  // request.
+  bool sent = true;
+  CURLcode curl = CURLE_OK;
+  std::string curl_error;
+  // 0 without a response.
+  int status = 0;
+  // By lower-case name. Several headers with the same name become one, with a
+  // comma between their values.
+  StringMap headers;
+  // Empty if it was the payload.
+  std::string body;
+  // Bytes of the payload that came over HTTP.
+  size_t downloaded = 0;
+  // From S3Connection::Start() to Finish().
+  double seconds = 0;
+  std::string server_ip;
+  // Only with -v, and without secrets.
+  std::string request_head;
+  std::string response_head;
+
+  // Returns true for any 2xx. That says nothing about the operation: S3 can
+  // report an error in the body of a success.
+  bool HttpSucceeded() const { return curl == CURLE_OK && status / 100 == 2; }
+  // Returns the value of a header, or an empty string. The name can have any
+  // case.
+  std::string Header(const std::string& name) const;
+  // Returns one line for the user, or an empty string if HttpSucceeded().
+  std::string ErrorText() const;
+};
+
+// Returns an empty string if the request succeeded and all of its payload
+// moved, otherwise the reason, for the user.
+std::string PayloadProblem(const S3Request& request,
+                           const S3Response& response);
+// Does the same for a payload of `size` bytes that had to move by RDMA.
+std::string RdmaProblem(const S3Response& response, Transfer transfer,
+                        uint64_t size);
+
+}  // namespace verbs3
+
+#endif  // VERBS3_S3_MESSAGE_H_

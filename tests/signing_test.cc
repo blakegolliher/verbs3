@@ -13,28 +13,38 @@
 namespace verbs3 {
 namespace {
 
-// "GET Object" of the documentation, with its published result
+// Returns the signature of "GET Object" in the documentation, on this date.
+std::string SignExample(Signer& signer, const std::string& date) {
+  const std::string hash_of_nothing =
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  const std::string value =
+      signer.Authorization("GET", "/test.txt", /*query=*/"",
+                           {{"host", "examplebucket.s3.amazonaws.com"},
+                            {"range", "bytes=0-9"},
+                            {"x-amz-content-sha256", hash_of_nothing},
+                            {"x-amz-date", date}});
+  return value.substr(value.rfind('=') + 1);
+}
+
 TEST(SignatureIsThatOfTheDocumentation) {
   S3Config config;
   config.region = "us-east-1";
   config.access_key = "AKIAIOSFODNN7EXAMPLE";
   config.secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
-  const std::string hash_of_nothing =
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-  SigningKey cache;
-  const std::string value =
-      Authorization(config, cache, "GET", "/test.txt", "",
-                    {{"host", "examplebucket.s3.amazonaws.com"},
-                     {"range", "bytes=0-9"},
-                     {"x-amz-content-sha256", hash_of_nothing},
-                     {"x-amz-date", "20130524T000000Z"}});
-  EXPECT_EQ(value.substr(value.rfind('=') + 1),
-            "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
+  const std::string published =
+      "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41";
+  const std::string date = "20130524T000000Z";
+  Signer signer(&config);
+  EXPECT_EQ(SignExample(signer, date), published);
+  // It keeps a key for the day, and has to make another one for the next.
+  EXPECT_EQ(SignExample(signer, date), published);
+  EXPECT(SignExample(signer, "20130525T000000Z") != published);
+  EXPECT_EQ(SignExample(signer, date), published);
 }
 
 TEST(NamesAreEncodedForUrls) {
-  EXPECT_EQ(UriEncode("a b/\xc3\xbc+%~", true), "a%20b/%C3%BC%2B%25~");
-  EXPECT_EQ(UriEncode("a/b", false), "a%2Fb");
+  EXPECT_EQ(UriEncodePath("a b/\xc3\xbc+%~"), "a%20b/%C3%BC%2B%25~");
+  EXPECT_EQ(UriEncode("a/b"), "a%2Fb");
 }
 
 }  // namespace

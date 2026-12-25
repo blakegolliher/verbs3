@@ -19,21 +19,25 @@
 namespace verbs3 {
 
 using CancelFlag = std::atomic<bool>;
-static_assert(CancelFlag::is_always_lock_free, "the signal handler sets one");
+static_assert(CancelFlag::is_always_lock_free, "The signal handler sets one.");
 
 // Set by Ctrl-C and SIGTERM, and never cleared. What has to happen even then,
 // like deleting temporary objects, doesn't look at it, but has a deadline. A
 // second signal ends the program at once, also with exit code 130.
 extern CancelFlag interrupted;
 void InstallSignalHandlers();
-struct Interrupted : Error {
+
+// What a function throws that stopped because of `interrupted`.
+class Interrupted : public Error {
+ public:
+  // `details` follow the word "interrupted".
   explicit Interrupted(const std::string& details = "")
       : Error("interrupted" + details) {}
 };
 void ThrowIfInterrupted();
 
-// Seconds to wait before another attempt, after so many failed ones: 0.1, 0.4,
-// 1.6, and then 5 every time.
+// Returns how many seconds to wait before another attempt, after so many failed
+// ones: 0.1, 0.4, 1.6, and then 5 every time.
 double RetryDelay(int failures);
 
 }  // namespace verbs3

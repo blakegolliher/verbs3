@@ -9,51 +9,63 @@
 
 namespace verbs3 {
 
-// Random when the program starts, then another number for every request. Fresh
-// random numbers would cost much more than the stamps of a small request.
-static uint64_t NextSeed() {
-  static std::atomic<uint64_t> next = [] {
-    uint64_t start;
-    FillRandom(&start, sizeof(start));
-    return start;
-  }();
+namespace {
+
+uint64_t RandomNumber() {
+  uint64_t number = 0;
+  FillRandom(&number, sizeof(number));
+  return number;
+}
+
+// Returns a random number when the program starts, and then the next one for
+// every request. Fresh random numbers would cost much more than the stamps of a
+// small request.
+uint64_t NextSeed() {
+  static std::atomic<uint64_t> next = RandomNumber();
   return next++;
 }
 
-// Differs for every request and position, so a retry uses other stamps.
-static uint64_t StampAt(uint64_t seed, size_t i) {
-  return (seed ^ i) * 0x9E3779B97F4A7C15ull;
+// Returns a stamp that differs for every request and position, so a retry uses
+// other ones.
+uint64_t StampAt(uint64_t seed, size_t position) {
+  constexpr uint64_t kGoldenRatio = 0x9E3779B97F4A7C15ULL;
+  return (seed ^ position) * kGoldenRatio;
 }
 
-// Calls f(position, length) for every stamp. The last one is at the very end.
-// All have 8 bytes and none overlap: a shorter one would match real data by
-// chance now and then. Only a download of less than 8 bytes can't have that.
-template <typename F>
-static void EachStamp(size_t len, F f) {
-  if (len < 8) {
-    return f(0, len);
+// Calls `visit(position, size)` for every stamp. The last one is at the very
+// end. All have kStampSize bytes and none overlap: a shorter one would match
+// real data by chance now and then. Only a download that is smaller than that
+// can't have one.
+template <typename Visitor>
+void ForEachStamp(size_t buffer_size, const Visitor& visit) {
+  if (buffer_size < kStampSize) {
+    visit(0, buffer_size);
+    return;
   }
-  for (size_t i = 0; i + 16 <= len; i += kStampDistance) {
-    f(i, 8);
+  for (size_t position = 0; position + 2 * kStampSize <= buffer_size;
+       position += kStampDistance) {
+    visit(position, kStampSize);
   }
-  f(len - 8, 8);
+  visit(buffer_size - kStampSize, kStampSize);
 }
 
-uint64_t StampBuffer(char* buf, size_t len) {
+}  // namespace
+
+uint64_t StampBuffer(char* buffer, size_t size) {
   const uint64_t seed = NextSeed();
-  EachStamp(len, [&](size_t at, size_t n) {
-    const uint64_t v = StampAt(seed, at);
-    memcpy(buf + at, &v, n);
+  ForEachStamp(size, [&](size_t position, size_t stamp_size) {
+    const uint64_t stamp = StampAt(seed, position);
+    std::memcpy(buffer + position, &stamp, stamp_size);
   });
   return seed;
 }
 
-size_t UnchangedStamps(const char* buf, size_t len, uint64_t seed) {
+size_t UnchangedStamps(const char* buffer, size_t size, uint64_t seed) {
   size_t unchanged = 0;
-  EachStamp(len, [&](size_t at, size_t n) {
-    const uint64_t v = StampAt(seed, at);
-    if (memcmp(buf + at, &v, n) == 0) {
-      unchanged++;
+  ForEachStamp(size, [&](size_t position, size_t stamp_size) {
+    const uint64_t stamp = StampAt(seed, position);
+    if (std::memcmp(buffer + position, &stamp, stamp_size) == 0) {
+      ++unchanged;
     }
   });
   return unchanged;

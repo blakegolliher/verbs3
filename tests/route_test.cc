@@ -2,25 +2,35 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Which NIC serves which connection, and that a connection really uses the
-// address of its NIC. The system's NIC tables are files here.  W15.01
+// address of its NIC. The system's NIC tables are files here.
 #include "route.h"
 
 #include <dlfcn.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "engine.h"
-#include "ops.h"
+#include "nic.h"
+#include "s3_config.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "s3_operations.h"
+#include "source.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/fake_system.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace {
 
@@ -39,14 +49,13 @@ extern "C" int bind(int fd, const sockaddr* address, socklen_t size) noexcept {
 namespace verbs3 {
 namespace {
 
-const std::string kZeroGid = "0000:0000:0000:0000:0000:0000:0000:0000";
-
-// Two NICs like those of a real host, with the entries that don't count
+// Adds two NICs like those of a real host, with the entries that don't count.
 void AddTwoNics(FakeSystem& system) {
-  for (const int n : {0, 1}) {
-    const std::string device = "mlx5_" + std::to_string(n);
-    const std::string netdev = "ens" + std::to_string(n);
-    const std::string address = StrFormat("10.0.%d.7", n);
+  constexpr char kZeroGid[] = "0000:0000:0000:0000:0000:0000:0000:0000";
+  for (const int nic : {0, 1}) {
+    const std::string device = StrFormat("mlx5_%d", nic);
+    const std::string netdev = StrFormat("ens%d", nic);
+    const std::string address = StrFormat("10.0.%d.7", nic);
     system.AddGid(device, 1, 0, "fe80:0000:0000:0000:0a20:e7ff:fed5:6564",
                   netdev);
     system.AddGid(device, 1, 2, address, netdev, "IB/RoCE v1");
@@ -55,6 +64,7 @@ void AddTwoNics(FakeSystem& system) {
   }
 }
 
+// Returns "device/port/index network-device address".
 std::string Identity(const Nic& nic) {
   return StrFormat("%s/%d/%d %s %s", nic.ibdev.c_str(), nic.port, nic.gid_index,
                    nic.netdev.c_str(), nic.ipv4.c_str());
@@ -75,8 +85,8 @@ TEST(OnlyRoceV2AddressesCount) {
 TEST(OnePortCanHaveSeveralAddresses) {
   FakeSystem system;
   system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
-  system.AddGid("mlx5_0", 1, 3, "10.0.9.7", "ens0.9");  // a VLAN
-  system.AddGid("mlx5_0", 1, 5, "10.0.0.7", "ens0");    // the same once more
+  system.AddGid("mlx5_0", 1, 3, "10.0.9.7", "ens0.9");  // A VLAN.
+  system.AddGid("mlx5_0", 1, 5, "10.0.0.7", "ens0");    // The first once more.
   const std::vector<Nic> nics = system.Nics();
   EXPECT_EQ(nics.size(), 2u);
   EXPECT_EQ(Identity(nics.at(0)), "mlx5_0/1/1 ens0 10.0.0.7");
@@ -95,7 +105,7 @@ TEST(DetailsComeFromTheChosenPort) {
   EXPECT(!nic.has_unclear_traffic_class);
 }
 
-// Nothing that isn't a number, or that can't be right, may look like one.
+// What isn't a number, or can't be right, must not look like a detail.
 TEST(DetailsThatMakeNoSenseAreUnknown) {
   for (const char* text : {"", "-1", "x", "1x", "0x1", "1.5", "99999999999"}) {
     FakeSystem system;
@@ -145,14 +155,14 @@ TEST(TrafficClassIsSetOrNotOrUnclear) {
                {"Global tclass=-1", std::nullopt, true},
                {"Global tclass=", std::nullopt, true},
                {"Global tclass=0x6a", std::nullopt, true}};
-  for (const auto& c : cases) {
+  for (const auto& test_case : cases) {
     FakeSystem system;
     AddTwoNics(system);
     Nic nic = system.Nics().at(0);
-    system.Set("class/infiniband/mlx5_0/tc/1/traffic_class", c.line);
+    system.Set("class/infiniband/mlx5_0/tc/1/traffic_class", test_case.line);
     ReadDetails(nic, system.root());
-    EXPECT(nic.traffic_class == c.traffic_class);
-    EXPECT_EQ(nic.has_unclear_traffic_class, c.is_unclear);
+    EXPECT(nic.traffic_class == test_case.traffic_class);
+    EXPECT_EQ(nic.has_unclear_traffic_class, test_case.is_unclear);
   }
 }
 
@@ -182,6 +192,7 @@ TEST(OnlyIpv4AddressesInGidsCount) {
 
 // ---- What the user asks for ----
 
+// Returns the identities of the NICs that `--nics=<names>` means.
 std::string Chosen(const FakeSystem& system, const std::string& names) {
   std::string all;
   for (const Nic& nic : NicsNamed(names, system.Nics())) {
@@ -242,7 +253,9 @@ TEST(AddressOnTwoNicsIsRefused) {
 std::vector<Path> Servers(size_t count) {
   std::vector<Path> servers;
   for (size_t i = 0; i < count; ++i) {
-    servers.push_back({0, "192.0.2." + std::to_string(i + 1)});
+    Path path;
+    path.ip = "192.0.2." + std::to_string(i + 1);
+    servers.push_back(path);
   }
   return servers;
 }
@@ -257,8 +270,10 @@ std::vector<Nic> NicsWithAddresses(size_t count) {
   return nics;
 }
 
-size_t Difference(const std::map<std::string, size_t>& uses, size_t kinds) {
-  size_t least = uses.size() < kinds ? 0 : SIZE_MAX;
+// Returns how much more often the most used name was used than the least used
+// one. There are `names` of them, also if some are missing in `uses`.
+size_t Difference(const std::map<std::string, size_t>& uses, size_t names) {
+  size_t least = uses.size() < names ? 0 : SIZE_MAX;
   size_t most = 0;
   for (const auto& [name, count] : uses) {
     least = std::min(least, count);
@@ -275,64 +290,65 @@ TEST(EveryPairGetsConnectionsEvenly) {
         PathsThrough(NicsWithAddresses(nics), Servers(servers));
     EXPECT_EQ(paths.size(), servers * nics);
     std::set<std::string> pairs;
-    std::map<std::string, size_t> of_server;
-    std::map<std::string, size_t> of_nic;
-    bool even = true;
+    std::map<std::string, size_t> uses_of_server;
+    std::map<std::string, size_t> uses_of_nic;
+    bool is_even = true;
     for (const Path& path : paths) {
       EXPECT_EQ(path.source, "10.0.0." + std::to_string(path.nic + 1));
       pairs.insert(path.ip + " " + path.source);
-      ++of_server[path.ip];
-      ++of_nic[path.source];
+      ++uses_of_server[path.ip];
+      ++uses_of_nic[path.source];
       // Also after any number of them, because a job can have fewer
       // connections than there are pairs.
-      even &= Difference(of_server, servers) <= 1;
-      even &= Difference(of_nic, nics) <= 1;
+      is_even &= Difference(uses_of_server, servers) <= 1;
+      is_even &= Difference(uses_of_nic, nics) <= 1;
     }
     EXPECT_EQ(pairs.size(), servers * nics);
-    EXPECT(even);
+    EXPECT(is_even);
   }
 }
 
 TEST(AutomaticChoiceFollowsTheRoutes) {
   FakeSystem system;
   AddTwoNics(system);
-  std::map<std::string, std::string> route = {{"192.0.2.1", "10.0.1.7"},
-                                              {"192.0.2.2", "10.0.0.7"},
-                                              {"192.0.2.3", "10.0.1.7"}};
-  const auto local = [&](const std::string& server) {
-    return route.at(server);
+  std::map<std::string, std::string> local_addresses = {
+      {"192.0.2.1", "10.0.1.7"},
+      {"192.0.2.2", "10.0.0.7"},
+      {"192.0.2.3", "10.0.1.7"}};
+  const auto local_address = [&](const std::string& server) {
+    return local_addresses.at(server);
   };
-  std::vector<Path> servers = Servers(3);
-  const std::vector<Nic> nics = FollowRoutes(servers, system.Nics(), local);
-  EXPECT_EQ(nics.size(), 2u);
-  EXPECT_EQ(Identity(nics.at(0)), "mlx5_1/1/4 ens1 10.0.1.7");
-  EXPECT_EQ(Identity(nics.at(1)), "mlx5_0/1/4 ens0 10.0.0.7");
-  for (const Path& path : servers) {
+  const Routes routes = FollowRoutes(Servers(3), system.Nics(), local_address);
+  EXPECT_EQ(routes.nics.size(), 2u);
+  EXPECT_EQ(Identity(routes.nics.at(0)), "mlx5_1/1/4 ens1 10.0.1.7");
+  EXPECT_EQ(Identity(routes.nics.at(1)), "mlx5_0/1/4 ens0 10.0.0.7");
+  EXPECT_EQ(routes.paths.size(), 3u);
+  for (const Path& path : routes.paths) {
     // Every connection is bound to what was found here. If the route changes
     // afterwards, it still leaves from the address of its NIC.
-    EXPECT_EQ(path.source, route.at(path.ip));
-    EXPECT_EQ(nics.at(path.nic).ipv4, path.source);
+    EXPECT_EQ(path.source, local_addresses.at(path.ip));
+    EXPECT_EQ(routes.nics.at(path.nic).ipv4, path.source);
   }
-  route["192.0.2.3"] = "10.9.9.9";
-  std::vector<Path> unchanged = Servers(3);
-  EXPECT_ERROR(FollowRoutes(unchanged, system.Nics(), local), "10.9.9.9");
-  EXPECT_EQ(unchanged.at(0).source, "");
+  local_addresses["192.0.2.3"] = "10.9.9.9";
+  EXPECT_ERROR(FollowRoutes(Servers(3), system.Nics(), local_address),
+               "10.9.9.9");
 }
 
 TEST(RouteThroughAnAmbiguousAddressIsRefused) {
   FakeSystem system;
   system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
   system.AddGid("mlx5_1", 1, 1, "10.0.0.7", "ens1");
-  std::vector<Path> servers = Servers(1);
-  EXPECT_ERROR(FollowRoutes(servers, system.Nics(),
-                            [](const std::string&) { return "10.0.0.7"; }),
-               "mlx5_1 port 1");
+  EXPECT_ERROR(
+      FollowRoutes(Servers(1), system.Nics(),
+                   [](const std::string& /*server*/) { return "10.0.0.7"; }),
+      "mlx5_1 port 1");
 }
 
 // ---- What a connection really does. All of 127.0.0.0/8 is local. ----
 
-// The config of a store with one path per source address
-S3Config From(const FakeStore& store, const std::vector<std::string>& sources) {
+// Returns a configuration for the store with one path per source address.
+S3Config ConfigFrom(const FakeStore& store,
+                    const std::vector<std::string>& sources) {
   S3Config config = store.Config(sources.size());
   for (size_t i = 0; i < sources.size(); ++i) {
     config.paths[i].source = sources[i];
@@ -343,9 +359,9 @@ S3Config From(const FakeStore& store, const std::vector<std::string>& sources) {
 TEST(ConnectionsLeaveFromTheAddressOfTheirPath) {
   FakeStore store;
   store.Put("key", "data");
-  const S3Config config = From(store, {"127.0.0.2", "127.0.0.3", ""});
+  const S3Config config = ConfigFrom(store, {"127.0.0.2", "127.0.0.3", ""});
   for (const size_t i : {0u, 1u, 2u, 0u}) {
-    S3Conn connection(config, i);
+    S3Connection connection(&config, i);
     EXPECT(HeadObject(connection, "bucket", "key").has_value());
   }
   std::vector<std::string> clients;
@@ -359,11 +375,11 @@ TEST(ConnectionsLeaveFromTheAddressOfTheirPath) {
 
 TEST(AddressThatIsGoneFailsAtOnce) {
   FakeStore store;
-  const S3Config config = From(store, {"192.0.2.77"});
-  S3Conn connection(config, 0);
+  const S3Config config = ConfigFrom(store, {"192.0.2.77"});
+  S3Connection connection(&config, 0);
   const double start = Now();
   EXPECT_ERROR(HeadObject(connection, "bucket", "key"), "192.0.2.77");
-  EXPECT(Now() - start < 0.09);  // the pause before a second attempt is 0.1 s
+  EXPECT(Now() - start < 0.09);  // The pause before a second attempt is 0.1 s.
   EXPECT(store.log().empty());
 }
 
@@ -371,15 +387,16 @@ TEST(AddressThatIsGoneFailsAtOnce) {
 class Downloads : public Source {
  public:
   explicit Downloads(int count) : left_(count) {}
-  bool Next(Task& task, char*) override {
+
+  bool Next(Task& task, char* /*buffer*/) override {
     if (left_-- <= 0) {
       return false;
     }
-    task.req.method = "GET";
-    task.req.bucket = "bucket";
-    task.req.key = "key";
+    task.request.method = "GET";
+    task.request.bucket = "bucket";
+    task.request.key = "key";
     task.transfer = Transfer::kDownload;
-    task.len = 100;
+    task.size = 100;
     return true;
   }
 
@@ -387,17 +404,17 @@ class Downloads : public Source {
   std::atomic<int> left_;
 };
 
-// W15.01: the slots of a thread share their connections. Those of another NIC
+// The slots of a thread share their connections. Those of another NIC
 // must not be among them.
 TEST(NicsCanShareAServer) {
   FakeNic nic;
   FakeStore store(&nic);
   store.Put("key", std::string(100, 'x'));
-  const S3Config config = From(store, {"127.0.0.2", "127.0.0.3"});
+  const S3Config config = ConfigFrom(store, {"127.0.0.2", "127.0.0.3"});
   EngineConfig engine_config;
   engine_config.buffers.threads = 1;
   engine_config.buffers.concurrency = 8;
-  Engine engine(config, engine_config, &nic);
+  Engine engine(&config, engine_config, &nic);
   Downloads source(200);
   engine.Run(source);
   std::map<std::string, int> requests;
@@ -405,17 +422,18 @@ TEST(NicsCanShareAServer) {
     ++requests[request.client];
   }
   EXPECT_EQ(requests.size(), 2u);
-  EXPECT(requests["127.0.0.2"] > 0 && requests["127.0.0.3"] > 0);
+  EXPECT(requests["127.0.0.2"] > 0);
+  EXPECT(requests["127.0.0.3"] > 0);
 }
 
 TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
   FakeNic nic;
   FakeStore store(&nic);
   store.Put("key", std::string(100, 'x'));
-  const S3Config config = From(store, {"127.0.0.2"});
+  const S3Config config = ConfigFrom(store, {"127.0.0.2"});
   EngineConfig engine_config;
   for (const bool other_address : {false, true}) {
-    Engine engine(config, engine_config, &nic);
+    Engine engine(&config, engine_config, &nic);
     Downloads source(1);
     bind_does_nothing = other_address;
     if (other_address) {
@@ -425,7 +443,7 @@ TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
     }
     bind_does_nothing = false;
   }
-  EXPECT_EQ(store.Count("GET"), 2u);  // no second attempt
+  EXPECT_EQ(store.Count("GET"), 2u);  // No second attempt.
   EXPECT_EQ(nic.live_registrations(), 0u);
 }
 

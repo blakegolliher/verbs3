@@ -8,13 +8,20 @@
 
 namespace verbs3 {
 
-CancelFlag interrupted{false};
+namespace {
 
-static void OnSignal(int) {
+// 128 plus the number of SIGINT, as shells do it.
+constexpr int kInterruptedExitCode = 130;
+
+void OnSignal(int /*signal*/) {
   if (interrupted.exchange(true)) {
-    _exit(130);
+    _exit(kInterruptedExitCode);
   }
 }
+
+}  // namespace
+
+CancelFlag interrupted{false};
 
 void InstallSignalHandlers() {
   struct sigaction action{};

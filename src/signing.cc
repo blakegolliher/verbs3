@@ -6,102 +6,136 @@
 #include <openssl/hmac.h>
 
 #include <algorithm>
-#include <set>
+#include <string>
+#include <string_view>
 
 #include "util.h"
 
 namespace verbs3 {
 
-static std::string Hex(const std::string& bytes) {
-  std::string out;
-  for (const char byte : bytes) {
-    const unsigned value = static_cast<unsigned char>(byte);
-    out += {"0123456789abcdef"[value >> 4], "0123456789abcdef"[value & 15]};
-  }
-  return out;
-}
+namespace {
 
-static std::string Sha256(const void* data, size_t len) {
-  unsigned char hash[32];
-  if (EVP_Digest(data, len, hash, nullptr, EVP_sha256(), nullptr) != 1) {
+constexpr size_t kHashSize = 32;
+
+std::string Sha256(const void* data, size_t size) {
+  unsigned char hash[kHashSize];
+  if (EVP_Digest(data, size, hash, nullptr, EVP_sha256(), nullptr) != 1) {
     throw Error("OpenSSL can't calculate SHA-256");
   }
-  return {hash, hash + 32};
+  return {hash, hash + kHashSize};
 }
 
-static std::string HmacSha256(const std::string& key, const std::string& text) {
-  unsigned char mac[32];
+std::string HmacSha256(const std::string& key, const std::string& text) {
+  unsigned char code[kHashSize];
   const auto* const data = reinterpret_cast<const unsigned char*>(text.data());
   if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data,
-            text.size(), mac, nullptr)) {
+            text.size(), code, nullptr)) {
     throw Error("OpenSSL can't calculate HMAC-SHA-256");
   }
-  return {mac, mac + 32};
+  return {code, code + kHashSize};
+}
+
+std::string Hex(std::string_view bytes) {
+  constexpr char kDigits[] = "0123456789abcdef";
+  std::string text;
+  for (const char byte : bytes) {
+    const unsigned char value = static_cast<unsigned char>(byte);
+    text += {kDigits[value / 16], kDigits[value % 16]};
+  }
+  return text;
+}
+
+// Returns true for what a URL may contain as it is, wherever it stands.
+bool IsUnreserved(char character) {
+  constexpr std::string_view kUnreserved =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+  return kUnreserved.find(character) != std::string_view::npos;
+}
+
+void AppendEncoded(std::string& text, char character) {
+  constexpr char kDigits[] = "0123456789ABCDEF";
+  if (IsUnreserved(character)) {
+    text += character;
+    return;
+  }
+  const unsigned char value = static_cast<unsigned char>(character);
+  text += {'%', kDigits[value / 16], kDigits[value % 16]};
+}
+
+}  // namespace
+
+std::string UriEncode(std::string_view text) {
+  std::string encoded;
+  for (const char character : text) {
+    AppendEncoded(encoded, character);
+  }
+  return encoded;
+}
+
+std::string UriEncodePath(std::string_view path) {
+  std::string encoded;
+  for (const char character : path) {
+    if (character == '/') {
+      encoded += character;
+    } else {
+      AppendEncoded(encoded, character);
+    }
+  }
+  return encoded;
+}
+
+std::string CanonicalQuery(const StringPairs& query) {
+  StringPairs encoded;
+  for (const auto& [name, value] : query) {
+    encoded.emplace_back(UriEncode(name), UriEncode(value));
+  }
+  // By name. That isn't the order of "name=value": the name "a" comes before
+  // "a-b", but "a=" after "a-b=".
+  std::sort(encoded.begin(), encoded.end());
+  std::string text;
+  for (const auto& [name, value] : encoded) {
+    text += (text.empty() ? "" : "&") + name + "=" + value;
+  }
+  return text;
 }
 
 std::string Sha256Hex(const void* data, size_t size) {
   return Hex(Sha256(data, size));
 }
 
-std::string UriEncode(const std::string& s, bool keep_slash) {
-  static const std::string kPlain =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-  std::string out;
-  for (const char c : s) {
-    if (kPlain.find(c) != kPlain.npos || (keep_slash && c == '/')) {
-      out += c;
-    } else {
-      const unsigned value = static_cast<unsigned char>(c);
-      out +=
-          {'%', "0123456789ABCDEF"[value >> 4], "0123456789ABCDEF"[value & 15]};
-    }
-  }
-  return out;
-}
-
-// Sorted by name. That isn't the order of "name=value": the name "a" comes
-// before "a-b", but "a=" after "a-b=".
-std::string CanonicalQuery(const StringPairs& query) {
-  std::multiset<std::pair<std::string, std::string>> sorted;
-  for (const auto& [name, value] : query) {
-    sorted.emplace(UriEncode(name, false), UriEncode(value, false));
-  }
-  std::string out;
-  for (const auto& [name, value] : sorted) {
-    out += (out.empty() ? "" : "&") + name + "=" + value;
-  }
-  return out;
-}
-
-std::string Authorization(const S3Config& cfg, SigningKey& cache,
-                          const std::string& method, const std::string& path,
-                          const std::string& query, const StringMap& headers) {
-  const std::string time = headers.at("x-amz-date"), date = time.substr(0, 8);
-  if (date != cache.date) {
-    cache.key = "AWS4" + cfg.secret_key;
-    for (const std::string& part :
-         {date, cfg.region, std::string("s3"), std::string("aws4_request")}) {
-      cache.key = HmacSha256(cache.key, part);
-    }
-    cache.date = date;
+std::string Signer::Authorization(const std::string& method,
+                                  const std::string& path,
+                                  const std::string& query,
+                                  const StringMap& headers) {
+  const std::string& time = headers.at("x-amz-date");
+  const std::string date = time.substr(0, 8);
+  if (date != key_date_) {
+    const std::string date_key = HmacSha256("AWS4" + config_->secret_key, date);
+    const std::string region_key = HmacSha256(date_key, config_->region);
+    const std::string service_key = HmacSha256(region_key, "s3");
+    key_ = HmacSha256(service_key, "aws4_request");
+    key_date_ = date;
   }
 
-  std::string canonical = method + "\n" + path + "\n" + query + "\n", names;
+  std::string names;
+  std::string canonical = method + "\n" + path + "\n" + query + "\n";
   for (const auto& [name, value] : headers) {
     canonical += name + ":" + value + "\n";
     names += (names.empty() ? "" : ";") + name;
   }
   canonical += "\n" + names + "\n" + headers.at("x-amz-content-sha256");
   // Spaces in a row count as one. Only the values of headers have any.
-  const auto both_spaces = [](char a, char b) { return a == ' ' && b == ' '; };
+  const auto both_spaces = [](char left, char right) {
+    return left == ' ' && right == ' ';
+  };
   canonical.erase(std::unique(canonical.begin(), canonical.end(), both_spaces),
                   canonical.end());
 
-  const std::string scope = date + "/" + cfg.region + "/s3/aws4_request";
+  const std::string scope = date + "/" + config_->region + "/s3/aws4_request";
   const std::string signature =
-      HmacSha256(cache.key, "AWS4-HMAC-SHA256\n" + time + "\n" + scope + "\n" +
-                                Sha256Hex(canonical.data(), canonical.size()));
-  return "AWS4-HMAC-SHA256 Credential=" + cfg.access_key + "/" + scope +
+      HmacSha256(key_, "AWS4-HMAC-SHA256\n" + time + "\n" + scope + "\n" +
+                           Sha256Hex(canonical.data(), canonical.size()));
+  return "AWS4-HMAC-SHA256 Credential=" + config_->access_key + "/" + scope +
          ", SignedHeaders=" + names + ", Signature=" + Hex(signature);
 }
 

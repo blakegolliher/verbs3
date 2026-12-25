@@ -3,51 +3,90 @@
 //
 // What the hardware tests do to a bucket, modeled with a fake store and a fake
 // NIC. This shows that they delete only their own objects and that they can't
-// pass without doing their work. It proves nothing about RDMA.  W01.01-W01.03
+// pass without doing their work. It proves nothing about RDMA.
 #include <atomic>
 #include <csignal>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <map>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
 #include "memory_limits.h"
+#include "nic.h"
+#include "s3_config.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
 
 namespace verbs3 {
 
-// The same on every machine
+// Replaces the function of the program with one that says the same on every
+// machine.
 MemoryLimits CurrentMemoryLimits() { return {uint64_t{8} << 30, UINT64_MAX}; }
 
 namespace {
 
-const std::string kParent = "tests/";
-// Names that earlier versions of the tests would have deleted
-const std::map<std::string, std::string> kForeign = {
-    {"tests/soak/5", "sentinel"},
-    {"tests/faults/5", "sentinel"},
-    {"tests/revoked", "sentinel"},
-    {"tests/other-run/0", "sentinel"}};
+constexpr char kParent[] = "tests/";
 
-SoakSettings SmallSoak() { return {0.5, 2, 4, 64 << 10}; }
-FaultsSettings SmallFaults() { return {2, 4, 40, 64 << 10}; }
+constexpr SoakSettings kSmallSoak = {.seconds = 0.5,
+                                     .threads = 2,
+                                     .requests_per_thread = 4,
+                                     .largest_object = 64 << 10};
+constexpr FaultsSettings kSmallFaults = {.threads = 2,
+                                         .requests_per_thread = 4,
+                                         .objects = 40,
+                                         .object_size = 64 << 10};
 
-struct Lab {
-  FakeNic nic;
-  FakeStore store{&nic};
-  S3Config config = store.Config();
-  std::vector<Nic> nics;  // none, so that no port counters are read
+// Returns objects that no test may touch. Early versions of the tests would
+// have deleted them.
+std::map<std::string, std::string> ForeignObjects() {
+  return {{"tests/soak/5", "sentinel"},
+          {"tests/faults/5", "sentinel"},
+          {"tests/revoked", "sentinel"},
+          {"tests/other-run/0", "sentinel"}};
+}
 
-  Lab() {
-    for (const auto& [key, data] : kForeign) {
-      store.Put(key, data);
+// What the hardware tests get instead of a cluster and NICs.
+class Lab {
+ public:
+  Lab() : store_(&nic_), config_(store_.Config()) {
+    for (const auto& [key, data] : ForeignObjects()) {
+      store_.Put(key, data);
     }
   }
-  TestTarget target() { return {config, nics, nic, {"bucket", kParent}}; }
-  bool OnlyForeignLeft() const { return store.objects() == kForeign; }
+
+  FakeNic& nic() { return nic_; }
+  FakeStore& store() { return store_; }
+  TestTarget Target() {
+    return {.s3 = &config_,
+            .nics = &nics_,
+            .rdma = &nic_,
+            .parent = {.bucket = "bucket", .key = kParent}};
+  }
+  // Makes the target have two NICs. Connections take turns with the paths, and
+  // those of the second path go through `nic_of_second_path`.
+  void UseTwoNics(size_t nic_of_second_path) {
+    nics_.resize(2);
+    config_ = store_.Config(/*path_count=*/2);
+    config_.paths[1].nic = nic_of_second_path;
+  }
+
+  bool OnlyForeignObjectsLeft() const {
+    return store_.objects() == ForeignObjects();
+  }
+
+ private:
+  FakeNic nic_;
+  FakeStore store_;
+  S3Config config_;
+  // At first there is none, so that no port counters are read.
+  std::vector<Nic> nics_;
 };
 
 bool IsWrite(const StoreRequest& request) {
@@ -57,167 +96,171 @@ bool IsWrite(const StoreRequest& request) {
 
 TEST(HardwareTestsPassAndDeleteOnlyTheirOwnObjects) {
   Lab lab;
-  EXPECT(RunSoakTest(lab.target(), SmallSoak()));
-  EXPECT(lab.OnlyForeignLeft());
-  EXPECT(RunFaultsTest(lab.target(), SmallFaults()));
-  EXPECT(lab.OnlyForeignLeft());
-  EXPECT(RunRevokedTest(lab.target()));
-  EXPECT(lab.OnlyForeignLeft());
-  EXPECT_EQ(lab.nic.live_registrations(), 0u);
+  EXPECT(RunSoakTest(lab.Target(), kSmallSoak));
+  EXPECT(lab.OnlyForeignObjectsLeft());
+  EXPECT(RunFaultsTest(lab.Target(), kSmallFaults));
+  EXPECT(lab.OnlyForeignObjectsLeft());
+  EXPECT(RunRevokedTest(lab.Target()));
+  EXPECT(lab.OnlyForeignObjectsLeft());
+  EXPECT_EQ(lab.nic().live_registrations(), 0u);
 }
 
 TEST(TwoRunsAtOnceLeaveEachOtherAlone) {
   Lab lab;
-  bool first = false;
-  bool second = false;
-  std::thread other([&] { first = RunSoakTest(lab.target(), SmallSoak()); });
-  second = RunSoakTest(lab.target(), SmallSoak());
-  other.join();
-  EXPECT(first);
-  EXPECT(second);
-  EXPECT(lab.OnlyForeignLeft());
+  bool first_passed = false;
+  std::thread first(
+      [&] { first_passed = RunSoakTest(lab.Target(), kSmallSoak); });
+  const bool second_passed = RunSoakTest(lab.Target(), kSmallSoak);
+  first.join();
+  EXPECT(first_passed);
+  EXPECT(second_passed);
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
 TEST(FailedRunDeletesWhatItWroteAndFails) {
   std::atomic<int> uploads{0};
   Lab lab;
-  lab.store.set_faults([&](const StoreRequest& request) {
+  lab.store().set_faults([&](const StoreRequest& request) {
     Fault fault;
     if (request.method == "PUT" && ++uploads > 10) {
       fault.apply = false;
-      fault.reply = StoreReply{403, {}, "", {}};
+      fault.reply = EmptyReply(403);
     }
     return fault;
   });
-  EXPECT(!RunSoakTest(lab.target(), SmallSoak()));
+  EXPECT(!RunSoakTest(lab.Target(), kSmallSoak));
   EXPECT(uploads > 10);
-  EXPECT(lab.OnlyForeignLeft());
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
 TEST(ObjectsOfUnansweredUploadsAreDeletedToo) {
   Lab lab;
-  lab.store.set_faults([](const StoreRequest& request) {
+  lab.store().set_faults([](const StoreRequest& request) {
     Fault fault;
-    fault.answer = request.method != "PUT";  // stored, but nobody says so
+    // The object is stored, but nobody says so.
+    fault.answer = request.method != "PUT";
     return fault;
   });
-  EXPECT(!RunSoakTest(lab.target(), SmallSoak()));
-  EXPECT(lab.store.Count("PUT") > 0);
-  EXPECT(lab.OnlyForeignLeft());
+  EXPECT(!RunSoakTest(lab.Target(), kSmallSoak));
+  EXPECT(lab.store().Count("PUT") > 0);
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
 TEST(OnlyClaimedKeysAreDeleted) {
   Lab lab;
-  OwnedObjects owned(lab.config, {"bucket", kParent}, "soak");
-  lab.store.Put(owned.Claim("mine"), "data");
-  lab.store.Put(owned.prefix() + "not-claimed", "data");
+  const TestTarget target = lab.Target();
+  OwnedObjects owned(target.s3, target.parent, "soak");
+  lab.store().Put(owned.Claim("mine"), "data");
+  lab.store().Put(owned.prefix() + "not-claimed", "data");
   EXPECT(owned.DeleteAll());
-  EXPECT_EQ(lab.store.Count("DELETE"), 1u);
-  for (const StoreRequest& request : lab.store.log()) {
-    EXPECT(!request.Has("list-type"));  // it never lists a prefix
+  EXPECT_EQ(lab.store().Count("DELETE"), 1u);
+  for (const StoreRequest& request : lab.store().log()) {
+    EXPECT(!request.Has("list-type"));  // It never lists a prefix.
   }
-  EXPECT(lab.store.objects().count(owned.prefix() + "not-claimed") == 1);
+  EXPECT(lab.store().objects().contains(owned.prefix() + "not-claimed"));
 }
 
 TEST(VersionedBucketIsRefusedBeforeTheFirstWrite) {
   Lab lab;
   for (const char* status : {"Enabled", "Suspended"}) {
-    lab.store.set_versioning(status);
-    EXPECT_ERROR(RunSoakTest(lab.target(), SmallSoak()), status);
-    EXPECT_ERROR(RunFaultsTest(lab.target(), SmallFaults()), status);
-    EXPECT_ERROR(RunRevokedTest(lab.target()), status);
+    lab.store().set_versioning(status);
+    EXPECT_ERROR(RunSoakTest(lab.Target(), kSmallSoak), status);
+    EXPECT_ERROR(RunFaultsTest(lab.Target(), kSmallFaults), status);
+    EXPECT_ERROR(RunRevokedTest(lab.Target()), status);
   }
-  for (const StoreRequest& request : lab.store.log()) {
+  for (const StoreRequest& request : lab.store().log()) {
     EXPECT(!IsWrite(request));
   }
-  EXPECT(lab.OnlyForeignLeft());
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
 TEST(FailedCleanupFailsTheTest) {
   Lab lab;
-  lab.store.set_faults([](const StoreRequest& request) {
+  lab.store().set_faults([](const StoreRequest& request) {
     Fault fault;
     if (request.method == "DELETE") {
       fault.apply = false;
-      fault.reply = StoreReply{403, {}, "", {}};
+      fault.reply = EmptyReply(403);
     }
     return fault;
   });
-  EXPECT(!RunRevokedTest(lab.target()));
-  EXPECT(!RunSoakTest(lab.target(), SmallSoak()));
+  EXPECT(!RunRevokedTest(lab.Target()));
+  EXPECT(!RunSoakTest(lab.Target(), kSmallSoak));
 }
 
 TEST(SoakWithoutVerifiedDownloadsFails) {
   Lab lab;
-  SoakSettings settings = SmallSoak();
+  SoakSettings settings = kSmallSoak;
   settings.seconds = 1e-9;
-  EXPECT(!RunSoakTest(lab.target(), settings));
-  EXPECT_EQ(lab.store.Count("PUT"), 0u);
-  EXPECT_EQ(lab.store.Count("DELETE"), 0u);
+  EXPECT(!RunSoakTest(lab.Target(), settings));
+  EXPECT_EQ(lab.store().Count("PUT"), 0u);
+  EXPECT_EQ(lab.store().Count("DELETE"), 0u);
 }
 
 TEST(FailedSetupChangesNothing) {
   Lab lab;
-  lab.nic.registrations_until_failure = 3;
-  EXPECT_ERROR(RunSoakTest(lab.target(), SmallSoak()), "injected");
-  lab.nic.registrations_until_failure = 3;
-  EXPECT_ERROR(RunFaultsTest(lab.target(), SmallFaults()), "injected");
-  lab.nic.registrations_until_failure = 0;
-  EXPECT(!RunRevokedTest(lab.target()));
-  size_t writes = 0;
-  for (const StoreRequest& request : lab.store.log()) {
-    writes += IsWrite(request);
+  lab.nic().set_registrations_until_failure(3);
+  EXPECT_ERROR(RunSoakTest(lab.Target(), kSmallSoak), "injected");
+  lab.nic().set_registrations_until_failure(3);
+  EXPECT_ERROR(RunFaultsTest(lab.Target(), kSmallFaults), "injected");
+  lab.nic().set_registrations_until_failure(0);
+  EXPECT(!RunRevokedTest(lab.Target()));
+  for (const StoreRequest& request : lab.store().log()) {
+    EXPECT(!IsWrite(request));
   }
-  EXPECT_EQ(writes, 0u);
-  EXPECT(lab.OnlyForeignLeft());
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
+// The negative control: bad tokens work here, so nothing can be noticed.
 TEST(FaultsTestFailsIfAFaultGoesUnnoticed) {
-  // The negative control: bad tokens work here, so nothing can be noticed.
   Lab lab;
-  lab.nic.unprotected_nic = 0;
-  EXPECT(!RunFaultsTest(lab.target(), SmallFaults()));
-  EXPECT(lab.OnlyForeignLeft());
+  lab.nic().set_unprotected_nic(0);
+  EXPECT(!RunFaultsTest(lab.Target(), kSmallFaults));
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
-// W07.04: faults on one NIC say nothing about the other.
+// Faults on one NIC say nothing about the other.
 TEST(FaultsAreExpectedOnEveryNic) {
-  for (const int unprotected : {-1, 0, 1}) {
+  {
     Lab lab;
-    lab.nics.resize(2);
-    lab.config = lab.store.Config(2);
-    lab.config.paths[1].nic = 1;
-    lab.nic.unprotected_nic = unprotected;
-    EXPECT_EQ(RunFaultsTest(lab.target(), SmallFaults()), unprotected == -1);
-    EXPECT(lab.OnlyForeignLeft());
+    lab.UseTwoNics(/*nic_of_second_path=*/1);
+    EXPECT(RunFaultsTest(lab.Target(), kSmallFaults));
+    EXPECT(lab.OnlyForeignObjectsLeft());
+  }
+  for (const size_t unprotected_nic : {0u, 1u}) {
+    Lab lab;
+    lab.UseTwoNics(/*nic_of_second_path=*/1);
+    lab.nic().set_unprotected_nic(unprotected_nic);
+    EXPECT(!RunFaultsTest(lab.Target(), kSmallFaults));
+    EXPECT(lab.OnlyForeignObjectsLeft());
   }
   // Both have to be used at all.
   Lab lab;
-  lab.nics.resize(2);
-  lab.config = lab.store.Config(2);
-  EXPECT(!RunFaultsTest(lab.target(), SmallFaults()));
+  lab.UseTwoNics(/*nic_of_second_path=*/0);
+  EXPECT(!RunFaultsTest(lab.Target(), kSmallFaults));
 }
 
-// An upload that is refused for another reason would fail with any token.
+// A request that is refused for another reason would fail with any token.
 TEST(RevokedTokensHaveToBeTried) {
   for (const char* method : {"PUT", "GET"}) {
     for (const int status : {403, 404, 503}) {
+      std::atomic<int> downloads{0};
       Lab lab;
-      int downloads = 0;
-      lab.store.set_faults([&](const StoreRequest& request) {
+      lab.store().set_faults([&](const StoreRequest& request) {
         Fault fault;
         // The downloads take turns: one with the old token, one with the new.
-        const bool stale = request.key.ends_with("failed-upload") ||
-                           (request.method == "GET" && !request.key.empty() &&
-                            ++downloads % 2 == 1);
-        if (stale && request.method == method) {
+        const bool has_old_token =
+            request.key.ends_with("failed-upload") ||
+            (request.method == "GET" && !request.key.empty() &&
+             ++downloads % 2 == 1);
+        if (has_old_token && request.method == method) {
           fault.apply = false;
-          fault.reply = StoreReply{status, {}, "", {}};
+          fault.reply = EmptyReply(status);
         }
         return fault;
       });
-      EXPECT(!RunRevokedTest(lab.target()));
-      EXPECT(lab.OnlyForeignLeft());
+      EXPECT(!RunRevokedTest(lab.Target()));
+      EXPECT(lab.OnlyForeignObjectsLeft());
     }
   }
 }
@@ -226,28 +269,33 @@ TEST(RevokedTokensHaveToBeTried) {
 // nothing about the NIC.
 TEST(ConnectionsMayCloseAfterEveryTransfer) {
   Lab lab;
-  lab.store.set_faults([](const StoreRequest& request) {
+  lab.store().set_faults([](const StoreRequest& request) {
     Fault fault;
-    fault.last = request.headers.count("x-amz-rdma-token") > 0;
+    fault.last = request.headers.contains("x-amz-rdma-token");
     return fault;
   });
-  EXPECT(RunRevokedTest(lab.target()));
-  EXPECT(lab.OnlyForeignLeft());
+  EXPECT(RunRevokedTest(lab.Target()));
+  EXPECT(lab.OnlyForeignObjectsLeft());
 }
 
 TEST(InterruptedTestsDeleteTheirObjects) {
   std::atomic<int> uploads{0};
   Lab lab;
-  lab.store.set_faults([&](const StoreRequest& request) {
+  lab.store().set_faults([&](const StoreRequest& request) {
     if (request.method == "PUT" && ++uploads == 3) {
       interrupted = true;
     }
     return Fault{};
   });
+  SoakSettings long_soak = kSmallSoak;
+  long_soak.seconds = 60;
+  FaultsSettings many_faults = kSmallFaults;
+  many_faults.objects = 100000;
+  many_faults.object_size = 8192;
   const std::function<bool()> tests[] = {
-      [&] { return RunSoakTest(lab.target(), {60, 2, 4, 64 << 10}); },
-      [&] { return RunFaultsTest(lab.target(), {2, 4, 100000, 8192}); },
-      [&] { return RunRevokedTest(lab.target()); }};
+      [&] { return RunSoakTest(lab.Target(), long_soak); },
+      [&] { return RunFaultsTest(lab.Target(), many_faults); },
+      [&] { return RunRevokedTest(lab.Target()); }};
   for (const auto& test : tests) {
     uploads = 0;
     int exit_code = -1;
@@ -255,9 +303,9 @@ TEST(InterruptedTestsDeleteTheirObjects) {
         [&] { exit_code = HardwareTestMain("the test", test); });
     EXPECT_EQ(exit_code, 130);
     EXPECT(output.find("below s3://bucket/tests/") != std::string::npos);
-    // Some more until everybody has noticed it, but far from all
+    // There are some more until everybody has noticed it, but far from all.
     EXPECT(uploads >= 3 && uploads < 10000);
-    EXPECT(lab.OnlyForeignLeft());
+    EXPECT(lab.OnlyForeignObjectsLeft());
     interrupted = false;
   }
 }
@@ -270,24 +318,24 @@ TEST(CtrlCReachesEveryHardwareTest) {
   EXPECT_EQ(exit_code, 130);
 }
 
-// W13.02: asking for the versioning needs a permission of its own.
+// Asking for the versioning needs a permission of its own.
 TEST(OldVersionsAreNoticedWithoutAsking) {
   Lab lab;
-  lab.store.set_versioning("Enabled");
-  lab.store.set_faults([](const StoreRequest& request) {
+  lab.store().set_versioning("Enabled");
+  lab.store().set_faults([](const StoreRequest& request) {
     Fault fault;
     if (request.Has("versioning")) {
-      fault.reply = StoreReply{403, {}, "", {}};
+      fault.reply = EmptyReply(403);
     }
     return fault;
   });
   bool passed = true;
   const std::string output =
-      testing::OutputOf([&] { passed = RunRevokedTest(lab.target()); });
+      testing::OutputOf([&] { passed = RunRevokedTest(lab.Target()); });
   EXPECT(!passed);
   EXPECT(output.find("NOT DELETED") != std::string::npos);
   EXPECT(output.find("keeps old versions") != std::string::npos);
-  EXPECT(!RunSoakTest(lab.target(), SmallSoak()));
+  EXPECT(!RunSoakTest(lab.Target(), kSmallSoak));
 }
 
 TEST(BadArgumentsAreRefused) {

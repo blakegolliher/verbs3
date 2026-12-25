@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// Sends requests to an S3 server, with libcurl.
+#ifndef VERBS3_S3_CONNECTION_H_
+#define VERBS3_S3_CONNECTION_H_
+
+#include <curl/curl.h>
+
+#include <cstddef>
+#include <limits>
+#include <memory>
+#include <string>
+
+#include "cancel.h"
+#include "s3_config.h"
+#include "s3_message.h"
+#include "signing.h"
+#include "util.h"
+
+namespace verbs3 {
+
+// One connection, which carries one request at a time and stays open in
+// between. If it closes, the next request opens another one. A request that got
+// no answer isn't repeated here: whether that is safe is for the caller to
+// decide.
+//
+// Example:
+//   S3Connection connection(&config, 0);
+//   const S3Response response = connection.Run(request);
+class S3Connection {
+ public:
+  // Takes the path `index` modulo the number of paths. `config` must outlive
+  // this. Throws Error.
+  S3Connection(const S3Config* config, size_t index);
+  ~S3Connection() = default;
+  S3Connection(const S3Connection&) = delete;
+  S3Connection& operator=(const S3Connection&) = delete;
+
+  // An error of the server or the network is a part of the response. Throws
+  // Error if there is not even a request.
+  S3Response Run(const S3Request& request) {
+    return Finish(curl_easy_perform(Start(request)));
+  }
+
+  // Do the same in two steps, for curl_multi. The request must stay valid in
+  // between. Start() also throws Error if the payload doesn't suit the method.
+  CURL* Start(const S3Request& request);
+  S3Response Finish(CURLcode result);
+  CURL* handle() const { return easy_.get(); }
+  // Returns true, between Start() and Finish(), if the server can have the
+  // request.
+  bool sent() const { return send_count_ > 0; }
+
+  // Once `*flag` is true or the time (see Now()) is over, requests that only
+  // read end within a second. Others have 3 more seconds, which is enough for a
+  // healthy server to say what happened to them. The flag must outlive this.
+  void CancelOn(const CancelFlag* flag) { cancel_flag_ = flag; }
+  void CancelAt(double time) { deadline_ = time; }
+  bool Cancelled() const {
+    return (cancel_flag_ && *cancel_flag_) || Now() >= deadline_;
+  }
+
+  // Waits. Returns early if cancelled.
+  void Pause(double seconds);
+  // Returns how long all requests and pauses took so far.
+  double busy_seconds() const { return busy_seconds_; }
+
+  bool verbose() const { return config_->verbose > 0; }
+  const Path& path() const { return path_; }
+
+ private:
+  // The request line in the form that is signed, which must be the form that is
+  // sent: encoded, and the query without a '?'.
+  struct Target {
+    std::string path;
+    std::string query;
+  };
+
+  struct EasyDeleter {
+    void operator()(CURL* easy) const { curl_easy_cleanup(easy); }
+  };
+  struct HeaderListDeleter {
+    void operator()(curl_slist* list) const { curl_slist_free_all(list); }
+  };
+  using HeaderList = std::unique_ptr<curl_slist, HeaderListDeleter>;
+
+  static void Append(HeaderList& list, const std::string& line);
+
+  // Sets an option of libcurl, which needs a long for every number.
+  template <typename Value>
+  void Set(CURLoption option, Value value);
+  // Set what stays the same for all requests.
+  void ConfigureConnection();
+  void ConfigureTls();
+  void ConfigureCallbacks();
+
+  const Endpoint& endpoint() const {
+    return config_->endpoints.at(path_.endpoint);
+  }
+
+  // The steps of Start().
+  void ForgetLastRequest();
+  StringMap SignedHeaders(const S3Request& request, const Target& target);
+  void SetHeaders(const StringMap& headers);
+  void Configure(const S3Request& request, const Target& target);
+  void ConfigureSizes(const Payload& payload);
+
+  // The steps of Finish().
+  void ExplainFailure(CURLcode result);
+  void CheckLocalAddress();
+
+  // libcurl calls the functions that start with On. No exception can pass
+  // through it, so Contain() catches them, and Finish() reports them. It
+  // returns what `callback` does, or 0.
+  template <typename Callback>
+  size_t Contain(const Callback& callback) noexcept;
+  static int OnSend(void* self, char* server_ip, char* local_ip,
+                    int server_port, int local_port);
+  static size_t OnHeader(char* data, size_t size, size_t count, void* self);
+  static size_t OnBody(char* data, size_t size, size_t count, void* self);
+  static int OnProgress(void* self, curl_off_t download_total,
+                        curl_off_t downloaded, curl_off_t upload_total,
+                        curl_off_t uploaded);
+  static int OnDebug(CURL* easy, curl_infotype type, char* data, size_t size,
+                     void* self);
+  void AddHeader(const std::string& line);
+  // Returns false if this is not what we asked for.
+  bool AddBody(const char* data, size_t size);
+  // Returns true if the request in flight has to end now.
+  bool MustEnd();
+
+  const S3Config* const config_;
+  const Path& path_;  // A part of the configuration.
+  // libcurl keeps pointers to these three, so they are above the handle.
+  HeaderList connect_to_;
+  HeaderList header_list_;
+  char error_buffer_[CURL_ERROR_SIZE] = "";
+  std::unique_ptr<CURL, EasyDeleter> easy_;
+  Signer signer_;
+  const CancelFlag* cancel_flag_ = nullptr;
+  double deadline_ = std::numeric_limits<double>::infinity();
+
+  // The request in flight, and what is known about it.
+  const S3Request* request_ = nullptr;
+  S3Response response_;
+  double started_at_ = 0;
+  // When it was first seen that it is cancelled, or 0.
+  double cancelled_at_ = 0;
+  // How often libcurl wanted to send it.
+  int send_count_ = 0;
+  bool callback_failed_ = false;
+
+  double busy_seconds_ = 0;
+};
+
+}  // namespace verbs3
+
+#endif  // VERBS3_S3_CONNECTION_H_

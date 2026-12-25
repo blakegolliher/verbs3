@@ -6,32 +6,33 @@
 #ifndef VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_
 #define VERBS3_TESTS_HARDWARE_OWNED_OBJECTS_H_
 
+#include <cstddef>
 #include <mutex>
 #include <set>
 #include <string>
 
-#include "s3.h"
+#include "s3_config.h"
 #include "s3_url.h"
 
 namespace verbs3 {
 
+// Any thread can call the functions.
 class OwnedObjects {
  public:
   // Objects go to <parent><test>-<random number>/, which this prints. Throws
   // Error if the bucket keeps old versions of its objects: deleting them would
-  // only hide them. `config` has to outlive this object.
-  OwnedObjects(const S3Config& config, const S3Url& parent,
+  // only hide them. The configuration must outlive this.
+  OwnedObjects(const S3Config* config, const S3Url& parent,
                const std::string& test);
 
   // Records `name` as this run's own and returns its key. Call it before the
-  // write is sent: a write that gets no answer may have stored something too.
-  // Can be called from several threads.
+  // write is sent: a write that gets no answer may have stored something, too.
   std::string Claim(const std::string& name);
 
   // Deletes the claimed keys and nothing else, and looks whether they are gone,
-  // also as old versions.
-  // Prints what is left. True if nothing is. A write that never got an answer
-  // could still arrive later; no client can rule that out.
+  // also as old versions. Prints what is left, and returns true if nothing is.
+  // A write that never got an answer could still arrive later. No client can
+  // rule that out.
   bool DeleteAll();
 
   const std::string& bucket() const { return bucket_; }
@@ -43,7 +44,8 @@ class OwnedObjects {
   const std::string bucket_;
   const std::string prefix_;
   mutable std::mutex mutex_;
-  std::set<std::string> keys_;  // guarded by mutex_
+  // Guarded by mutex_.
+  std::set<std::string> keys_;
 };
 
 }  // namespace verbs3

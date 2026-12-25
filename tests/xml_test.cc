@@ -12,7 +12,6 @@ std::string Value(const std::string& document, const char* child) {
   return root ? root->Value(child) : "(broken)";
 }
 
-// W04.03
 TEST(ElementsAreFoundWhateverTheirPrefix) {
   EXPECT_EQ(Value("<A><Code>NoSuchKey</Code></A>", "Code"), "NoSuchKey");
   EXPECT_EQ(Value("<A xmlns='u'><Code>x</Code></A>", "Code"), "x");

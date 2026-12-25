@@ -7,17 +7,21 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "memory_limits.h"
 #include "route.h"
 #include "util.h"
 
 namespace verbs3 {
 
-// Keeps this process, and with it the memory that it touches first, on the NUMA
-// node of the NIC. That is only faster, so a failure doesn't matter.
-static void BindToNode(int node) {
-  // Such as "0-63,128-191"
+namespace {
+
+// Keeps this process, and with it the memory that it touches first, on a NUMA
+// node. That is only faster, so a failure doesn't matter.
+void BindToNode(int node) {
+  // Such as "0-63,128-191".
   const std::string list = ReadLine("/sys/devices/system/node/node" +
                                     std::to_string(node) + "/cpulist");
   cpu_set_t cpus;
@@ -36,73 +40,93 @@ static void BindToNode(int node) {
   sched_setaffinity(0, sizeof(cpus), &cpus);
 }
 
-static std::string TextOf(const std::optional<int>& number) {
+// Returns nothing if the NICs are on several nodes, or if that isn't known.
+std::optional<int> CommonNode(const std::vector<Nic>& nics) {
+  const std::optional<int> node = nics.front().numa_node;
+  const bool is_common =
+      std::all_of(nics.begin(), nics.end(),
+                  [&](const Nic& nic) { return nic.numa_node == node; });
+  return is_common ? node : std::nullopt;
+}
+
+std::string TextOf(const std::optional<int>& number) {
   return number ? std::to_string(*number) : "unknown";
 }
 
-void Session::ChooseNics(const Options& opt) {
-  const std::vector<Nic> available = RoceNics(opt.sysfs);
-  if (opt.nics.empty()) {
-    nics = FollowRoutes(s3.paths, available, LocalAddressFor);
-  } else {
-    nics = NicsNamed(opt.nics, available);
-    s3.paths = PathsThrough(nics, s3.paths);
+}  // namespace
+
+Session::Session(const Options& options)
+    : s3_(LoadS3Config(options.endpoints, options.profile, options.region)) {
+  s3_.insecure = options.insecure;
+  s3_.verbose = options.verbose;
+  const bool uses_rdma = options.UsesRdma();
+  if (uses_rdma) {
+    // Before anything else can fail because of it.
+    RequireRdmaLibraries();
   }
-  for (Nic& n : nics) {
-    ReadDetails(n, opt.sysfs);
+  try {
+    ChooseNics(options);
+  } catch (const Error&) {
+    if (uses_rdma || !options.nics.empty()) {
+      throw;
+    }
+    nics_.clear();
+  }
+  if (!nics_.empty()) {
+    // Before any thread starts or a buffer is touched.
+    if (const std::optional<int> node = CommonNode(nics_)) {
+      BindToNode(*node);
+    }
+  }
+  if (uses_rdma) {
+    rdma_ = OpenRdma(nics_, options.rdma_settings);
   }
 }
 
-Session::Session(const Options& opt)
-    : s3(LoadS3Config(opt.endpoint, opt.profile, opt.region)) {
-  s3.insecure = opt.insecure;
-  s3.verbose = opt.verbose;
-  const bool use_rdma = opt.UsesRdma();
-  if (use_rdma) {
-    RequireRdmaLibraries();  // before anything else can fail because of it
+void Session::ChooseNics(const Options& options) {
+  const std::vector<Nic> available = RoceNics(options.sysfs);
+  if (options.nics.empty()) {
+    Routes routes = FollowRoutes(s3_.paths, available, LocalAddressFor);
+    nics_ = std::move(routes.nics);
+    s3_.paths = std::move(routes.paths);
+  } else {
+    nics_ = NicsNamed(options.nics, available);
+    s3_.paths = PathsThrough(nics_, s3_.paths);
   }
-  try {
-    ChooseNics(opt);
-    // Before any thread starts or buffer is touched
-    const std::optional<int> node = nics[0].numa_node;
-    if (node && std::all_of(nics.begin(), nics.end(), [&](const Nic& nic) {
-          return nic.numa_node == node;
-        })) {
-      BindToNode(*node);
-    }
-  } catch (const Error&) {
-    if (use_rdma || !opt.nics.empty()) {
-      throw;
-    }
-    nics.clear();
-  }
-  if (use_rdma) {
-    rdma = OpenRdma(nics, opt.rdma_settings);
+  for (Nic& nic : nics_) {
+    ReadDetails(nic, options.sysfs);
   }
 }
 
 std::string Session::About() const {
-  std::string s;
-  for (size_t i = 0; i < nics.size(); ++i) {
-    const Nic& nic = nics[i];
-    s += StrFormat("NIC: %s port %d (%s, %s), %s, ", nic.ibdev.c_str(),
-                   nic.port, nic.netdev.c_str(), nic.ipv4.c_str(),
-                   nic.rate.empty() ? "unknown rate" : nic.rate.c_str());
-    if (rdma) {
-      s += StrFormat("RDMA MTU %d, ", rdma->Mtu(i));
+  std::string text;
+  for (size_t i = 0; i < nics_.size(); ++i) {
+    const Nic& nic = nics_[i];
+    text += StrFormat("NIC: %s port %d (%s, %s), %s, ", nic.ibdev.c_str(),
+                      nic.port, nic.netdev.c_str(), nic.ipv4.c_str(),
+                      nic.rate.empty() ? "unknown rate" : nic.rate.c_str());
+    if (rdma_) {
+      text += StrFormat("RDMA MTU %d, ", rdma_->Mtu(i));
     }
-    s += "Ethernet MTU " + TextOf(nic.ethernet_mtu) + ", GID index " +
-         std::to_string(nic.gid_index) + ", NUMA node " +
-         TextOf(nic.numa_node) + "\n";
+    text += "Ethernet MTU " + TextOf(nic.ethernet_mtu) + ", GID index " +
+            std::to_string(nic.gid_index) + ", NUMA node " +
+            TextOf(nic.numa_node) + "\n";
   }
-  return rdma ? s + "RDMA: " + rdma->Describe() + "\n" : s;
+  if (rdma_) {
+    text += "RDMA: " + rdma_->Describe() + "\n";
+  }
+  return text;
 }
 
-BufferPlan Session::Plan(const Options& opt, uint64_t request_size,
+BufferPlan Session::Plan(const Options& options, uint64_t request_size,
                          uint64_t requests) const {
-  return PlanBuffers({request_size, requests, opt.threads, opt.concurrency,
-                      rdma ? nics.size() : 0},
-                     CurrentMemoryLimits());
+  Job job;
+  job.request_size = request_size;
+  job.requests = requests;
+  job.threads = options.threads;
+  job.concurrency = options.concurrency;
+  job.registrations = rdma_ ? nics_.size() : 0;
+  return PlanBuffers(job, CurrentMemoryLimits());
 }
 
 }  // namespace verbs3

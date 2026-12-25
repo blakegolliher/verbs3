@@ -1,17 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "download.h"
+
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <optional>
+#include <string>
 
 #include "engine.h"
 #include "file.h"
-#include "ops.h"
+#include "plan.h"
+#include "progress.h"
 #include "protocol.h"
 #include "range.h"
+#include "s3_connection.h"
+#include "s3_operations.h"
+#include "source.h"
 #include "transfer.h"
 #include "util.h"
 
@@ -19,182 +31,225 @@ namespace verbs3 {
 
 namespace {
 
-// Downloads one object, part by part, into a temporary file. Finish() refuses
-// parts of another version. The Drain() that ends last, when to_write_ gets 0,
-// gives the file its final name, and only that makes the download a success.
-// Without it, the destructor removes the file.
+// Has the content of the later file, under another name in the same directory.
+// Deletes it again unless it was published.
+class TemporaryFile {
+ public:
+  // Throws Error if the disk hasn't enough space for `size` bytes. That is
+  // better than to find it out in the middle.
+  TemporaryFile(const std::string& final_path, uint64_t size);
+  ~TemporaryFile() {
+    if (!published_) {
+      unlink(path_.c_str());
+    }
+  }
+  TemporaryFile(const TemporaryFile&) = delete;
+  TemporaryFile& operator=(const TemporaryFile&) = delete;
+
+  // Writes whole blocks of the disk. Returns false if cancelled before the end.
+  // Can be called from several threads.
+  bool Write(const char* data, size_t size, uint64_t offset,
+             const S3Connection& control);
+  // Cuts off what is behind the last byte, and gives the file its final name as
+  // soon as all of it is on the disk. Does nothing if cancelled before that.
+  void Publish(const S3Connection& control);
+  bool published() const { return published_; }
+
+ private:
+  void Reserve();
+
+  const std::string final_path_;
+  const std::string path_;
+  const uint64_t size_;
+  FileDescriptor descriptor_;
+  std::atomic<bool> published_{false};
+};
+
+TemporaryFile::TemporaryFile(const std::string& final_path, uint64_t size)
+    : final_path_(final_path),
+      path_(final_path + ".verbs3-" + std::to_string(getpid())),
+      size_(size),
+      descriptor_(OpenAt(AT_FDCWD, path_, O_RDWR | O_CREAT | O_EXCL, 0666)) {
+  if (!descriptor_.is_open()) {
+    ThrowSystemError(errno, "cannot open " + path_);
+  }
+  try {
+    UseDirectIo(descriptor_, path_);
+    Reserve();
+  } catch (const Error&) {
+    unlink(path_.c_str());  // The destructor doesn't run then.
+    throw;
+  }
+}
+
+void TemporaryFile::Reserve() {
+  if (size_ == 0) {
+    return;
+  }
+  // This returns the error, and doesn't set errno.
+  const int error =
+      posix_fallocate(descriptor_.get(), 0, static_cast<off_t>(size_));
+  if (error != 0) {
+    ThrowSystemError(
+        error, "cannot reserve " + HumanBytes(size_) + " for " + final_path_);
+  }
+}
+
+bool TemporaryFile::Write(const char* data, size_t size, uint64_t offset,
+                          const S3Connection& control) {
+  size_t done = 0;
+  while (done < size) {
+    // The object may be entirely in memory by now, with much left to write.
+    if (control.Cancelled()) {
+      return false;
+    }
+    const ssize_t count = pwrite(descriptor_.get(), data + done,
+                                 std::min(kDiskChunk, size - done),
+                                 static_cast<off_t>(offset + done));
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0) {
+      ThrowSystemError(count < 0 ? errno : ENOSPC, "cannot write " + path_);
+    }
+    done += static_cast<size_t>(count);
+  }
+  return true;
+}
+
+void TemporaryFile::Publish(const S3Connection& control) {
+  if (ftruncate(descriptor_.get(), static_cast<off_t>(size_)) != 0 ||
+      fsync(descriptor_.get()) != 0) {
+    ThrowSystemError(errno, "cannot finish " + final_path_);
+  }
+  // This is the last chance, and that took a while.
+  if (control.Cancelled()) {
+    return;
+  }
+  if (rename(path_.c_str(), final_path_.c_str()) != 0) {
+    ThrowSystemError(errno, "cannot finish " + final_path_);
+  }
+  published_ = true;
+}
+
+// Downloads one object, part by part. Finish() refuses parts of another
+// version. The Drain() that ends last publishes the file, and only that makes
+// the download a success.
 class DownloadSource : public Source {
  public:
   DownloadSource(const S3Url& from, const ObjectInfo& object,
                  const std::string& path, uint64_t part_size)
       : url_(from),
         object_(object),
-        path_(path),
-        tmp_(path + StrFormat(".verbs3-%d", getpid())),
         part_size_(part_size),
-        parts_(PartCount(object.size, part_size)),
-        to_write_(parts_) {
-    file_ = OpenAt(AT_FDCWD, tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
-    if (!file_.is_open()) {
-      ThrowSystemError(errno, "cannot open " + tmp_);
-    }
-    try {
-      UseDirectIo(file_, tmp_);
-      Reserve();
-    } catch (const Error&) {
-      unlink(tmp_.c_str());
-      throw;
-    }
-  }
-  ~DownloadSource() override {
-    if (!IsComplete()) {
-      unlink(tmp_.c_str());
-    }
-  }
+        part_count_(PartCount(object.size, part_size)),
+        file_(path, object.size),
+        parts_left_to_write_(part_count_) {}
 
-  bool Next(Task& t, char*) override {
-    const uint64_t part = next_++;
-    if (part >= parts_) {
-      return false;
-    }
-    t.part = static_cast<uint32_t>(part);
-    t.offset = part * part_size_;
-    t.len = std::min(part_size_, object_.size - t.offset);
-    t.transfer = Transfer::kDownload;
-    t.req.method = "GET";
-    t.req.bucket = url_.bucket;
-    t.req.key = url_.key;
-    if (parts_ > 1) {
-      t.req.headers = RangeHeaders(RangeOf(t));
-    }
-    return true;
-  }
-
-  FinishAction Finish(Task& t, const S3Response& r, char*) override {
-    const Transport transport =
-        std::holds_alternative<RdmaTransfer>(t.req.payload) ? Transport::kRdma
-                                                            : Transport::kTcp;
-    const std::string problem = parts_ > 1
-                                    ? RangeProblem(RangeOf(t), r, transport)
-                                    : WholeProblem(object_, r, transport);
-    if (!problem.empty()) {
-      throw Error("GET s3://" + url_.bucket + "/" + url_.key + ": " + problem);
-    }
-    return FinishAction::kDrain;
-  }
-
-  void Drain(Task& t, char* buf, S3Conn& control) override {
-    // Whole blocks only; the surplus after the last byte is cut off below.
-    const size_t padded = RoundUp(t.len, kDiskBlock);
-    memset(buf + t.len, 0, padded - t.len);
-    for (size_t put = 0; put < padded;) {
-      // the object may be entirely in memory by now, with much left to write
-      if (control.Cancelled()) {
-        return;
-      }
-      const ssize_t n = pwrite(file_.get(), buf + put,
-                               std::min<uint64_t>(kDiskChunk, padded - put),
-                               static_cast<off_t>(t.offset + put));
-      if (n < 0 && errno == EINTR) {
-        continue;
-      }
-      if (n <= 0) {
-        ThrowSystemError(n < 0 ? errno : ENOSPC, "cannot write " + tmp_);
-      }
-      put += static_cast<size_t>(n);
-    }
-    if (--to_write_) {
-      return;
-    }
-    if (ftruncate(file_.get(), static_cast<off_t>(object_.size)) ||
-        fsync(file_.get())) {
-      ThrowSystemError(errno, "cannot finish " + path_);
-    }
-    if (control.Cancelled()) {  // the last chance, and that took a while
-      return;
-    }
-    if (rename(tmp_.c_str(), path_.c_str())) {
-      ThrowSystemError(errno, "cannot finish " + path_);
-    }
-    published_ = true;
-  }
-
-  size_t files_done() const override { return published_ ? 1 : 0; }
-  bool IsComplete() const override { return published_; }
+  bool Next(Task& task, char* buffer) override;
+  FinishAction Finish(Task& task, const S3Response& response,
+                      char* buffer) override;
+  void Drain(Task& task, char* buffer, S3Connection& control) override;
+  size_t files_done() const override { return file_.published() ? 1 : 0; }
+  bool IsComplete() const override { return file_.published(); }
 
  private:
-  // Finds out now, not in the middle, whether the disk has enough space.
-  void Reserve() {
-    if (object_.size == 0) {
-      return;
-    }
-    // Returns the error, and doesn't set errno.
-    const int error =
-        posix_fallocate(file_.get(), 0, static_cast<off_t>(object_.size));
-    if (error != 0) {
-      ThrowSystemError(error, "cannot reserve " + HumanBytes(object_.size) +
-                                  " for " + path_);
-    }
-  }
-
-  ObjectRange RangeOf(const Task& t) const {
-    return {t.offset, t.len, object_.size, object_.etag};
+  bool has_several_parts() const { return part_count_ > 1; }
+  ObjectRange RangeOf(const Task& task) const {
+    return {task.offset, task.size, object_.size, object_.etag};
   }
 
   const S3Url url_;
-  const ObjectInfo object_;  // when the download started
-  const std::string path_;
-  const std::string tmp_;
+  const ObjectInfo object_;  // As it was when the download started.
   const uint64_t part_size_;
-  const uint32_t parts_;
-  FileDescriptor file_;
-  std::atomic<uint64_t> next_{0};
-  std::atomic<uint32_t> to_write_;      // parts
-  std::atomic<bool> published_{false};  // the file has its final name
+  const uint32_t part_count_;
+  TemporaryFile file_;
+  std::atomic<uint64_t> next_part_{0};
+  std::atomic<uint32_t> parts_left_to_write_;
 };
+
+bool DownloadSource::Next(Task& task, char* /*buffer*/) {
+  const uint64_t part = next_part_++;
+  if (part >= part_count_) {
+    return false;
+  }
+  task.part = static_cast<uint32_t>(part);
+  task.offset = part * part_size_;
+  task.size = std::min(part_size_, object_.size - task.offset);
+  task.transfer = Transfer::kDownload;
+  task.request.method = "GET";
+  task.request.bucket = url_.bucket;
+  task.request.key = url_.key;
+  if (has_several_parts()) {
+    task.request.headers = RangeHeaders(RangeOf(task));
+  }
+  return true;
+}
+
+FinishAction DownloadSource::Finish(Task& task, const S3Response& response,
+                                    char* /*buffer*/) {
+  const Transport transport =
+      UsesRdma(task.request) ? Transport::kRdma : Transport::kTcp;
+  const std::string problem =
+      has_several_parts() ? RangeProblem(RangeOf(task), response, transport)
+                          : WholeProblem(object_, response, transport);
+  if (!problem.empty()) {
+    throw Error("GET s3://" + url_.bucket + "/" + url_.key + ": " + problem);
+  }
+  return FinishAction::kDrain;
+}
+
+void DownloadSource::Drain(Task& task, char* buffer, S3Connection& control) {
+  // Direct I/O needs whole blocks. Publish() cuts off the surplus.
+  const size_t padded_size = RoundUp(task.size, kDiskBlock);
+  std::memset(buffer + task.size, 0, padded_size - task.size);
+  if (!file_.Write(buffer, padded_size, task.offset, control)) {
+    return;
+  }
+  // The countdown is atomic, so the last one comes after all other writes.
+  if (--parts_left_to_write_ == 0) {
+    file_.Publish(control);
+  }
+}
+
+// Throws Error if several requests could return parts of different versions of
+// the object.
+void RequireOneVersion(const S3Url& url, const ObjectInfo& object,
+                       uint64_t part_size) {
+  if (object.size <= part_size || IdentifiesVersion(object.etag)) {
+    return;
+  }
+  const std::string advice =
+      object.size <= kMaxTokenBytes
+          ? ". Download it in one request, with --part-size " +
+                std::to_string(object.size)
+          : ", and it is too large for one request";
+  throw Error("the server gives no strong ETag for s3://" + url.bucket + "/" +
+              url.key +
+              ", so several requests could return parts of different versions "
+              "of it" +
+              advice);
+}
 
 }  // namespace
 
-int DownloadOne(const Options& opt, const S3Url& from,
-                const std::string& path) {
-  if (from.key.empty() || from.key.ends_with('/')) {
-    throw Error("cp downloads one object, not a prefix");
-  }
-  const std::string to = TypeOf(path) == PathType::kDirectory
-                             ? JoinPath(path, BaseName(from.key))
-                             : path;
-  // It gets replaced, which would be the end of a pipe or of /dev/null.
-  if (const PathType type = TypeOf(to);
-      type != PathType::kMissing && type != PathType::kRegularFile) {
-    throw Error(to + " is not a regular file");
-  }
-  const Session s(opt);
-  const double t0 = Now();
-  const auto object = HeadObject(*ControlConnection(s), from.bucket, from.key);
+RunStats DownloadObject(const Options& options, const Session& session,
+                        const S3Url& from, const std::string& path) {
+  const double start = Now();
+  const std::optional<ObjectInfo> object =
+      HeadObject(*OpenControlConnection(session), from.bucket, from.key);
   if (!object) {
     throw Error("no such object: s3://" + from.bucket + "/" + from.key);
   }
-  const uint64_t part = ChoosePartSize(opt, object->size);
-  if (object->size > part && !IdentifiesVersion(object->etag)) {
-    throw Error(
-        "the server gives no strong ETag for s3://" + from.bucket + "/" +
-        from.key +
-        ", so several requests could return parts of different versions of it" +
-        (object->size <= kMaxTokenBytes
-             ? ". Download it in one request, with --part-size " +
-                   std::to_string(object->size)
-             : ", and it is too large for one request"));
-  }
-  Totals t;
-  Add(t, object->size, part);
-  Engine engine(s.s3, EngineConfigFor(opt, s, t, part), s.rdma.get());
-  PrintSetup(opt, s, engine, Now() - t0);
+  const Workload workload = DivideIntoParts(options, {object->size});
+  RequireOneVersion(from, *object, workload.part_size);
+  Engine engine(&session.s3(), EngineConfigFor(options, session, workload),
+                session.rdma());
+  PrintSetup(options, session, engine, Now() - start);
 
-  DownloadSource source(from, *object, to, part);
+  DownloadSource source(from, *object, path, workload.part_size);
   const Progress progress{"Downloading", object->size, 1};
-  const RunStats st = RunTransfer(opt, s, engine, source, &progress);
-  PrintResult("Downloaded", st, opt.transport, 1);
-  return 0;
+  return RunTransfer(options, session, engine, source, progress);
 }
 
 }  // namespace verbs3

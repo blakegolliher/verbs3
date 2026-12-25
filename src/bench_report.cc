@@ -3,6 +3,10 @@
 #include "bench_report.h"
 
 #include <algorithm>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "util.h"
 
@@ -10,97 +14,128 @@ namespace verbs3 {
 
 namespace {
 
+// Nothing if it wasn't measured.
 using Value = std::optional<double>;
 
-Value BytesPerSecond(const PhaseResult& r) {
-  return r.counts.requests
-             ? Value(static_cast<double>(r.counts.bytes) / r.seconds)
-             : std::nullopt;
+struct Row {
+  std::string label;
+  int decimals;
+  std::function<Value(const PhaseResult&)> value;
+};
+
+Value Divide(const Value& number, double divisor) {
+  return number ? Value(*number / divisor) : std::nullopt;
 }
 
-Value RequestsPerSecond(const PhaseResult& r) {
-  return r.counts.requests
-             ? Value(static_cast<double>(r.counts.requests) / r.seconds)
-             : std::nullopt;
+Value PerSecond(const PhaseResult& result, uint64_t count) {
+  if (result.counts.requests == 0) {
+    return std::nullopt;
+  }
+  return static_cast<double>(count) / result.seconds;
 }
 
-Value Milliseconds(const Value& seconds) {
-  return seconds ? Value(*seconds * 1000) : std::nullopt;
+Value BytesPerSecond(const PhaseResult& result) {
+  return PerSecond(result, result.counts.bytes);
 }
 
-double Machine(const CpuCores& c) { return c.user + c.kernel + c.interrupts; }
+double WholeMachine(const CpuUsage& cores) {
+  return cores.user + cores.kernel + cores.interrupts;
+}
 
-// A row with one value of the CPU use
-auto Cores(double (*get)(const CpuCores&)) {
-  return [get](const PhaseResult& r) {
-    return r.cpu ? Value(get(*r.cpu)) : std::nullopt;
+Value CoresPer10GigabytesPerSecond(const PhaseResult& result) {
+  const Value rate = Divide(BytesPerSecond(result), 10e9);
+  if (!result.cores || !rate) {
+    return std::nullopt;
+  }
+  return WholeMachine(*result.cores) / *rate;
+}
+
+// Returns a row with the share of the latencies in milliseconds.
+Row LatencyRow(const std::string& label, double share) {
+  return {label, 2, [share](const PhaseResult& result) {
+            return Divide(result.counts.latencies.Percentile(share), 1e-3);
+          }};
+}
+
+// Returns a row with something about the CPU use.
+Row CoresRow(const std::string& label, double (*select)(const CpuUsage&)) {
+  return {label, 2, [select](const PhaseResult& result) {
+            return result.cores ? Value(select(*result.cores)) : std::nullopt;
+          }};
+}
+
+std::vector<Row> Rows() {
+  return {
+      {"Throughput (GB/s)", 2,
+       [](const PhaseResult& result) {
+         return Divide(BytesPerSecond(result), 1e9);
+       }},
+      {"Throughput (Gb/s)", 1,
+       [](const PhaseResult& result) {
+         return Divide(BytesPerSecond(result), 1e9 / 8);
+       }},
+      {"Requests per second", 0,
+       [](const PhaseResult& result) {
+         return PerSecond(result, result.counts.requests);
+       }},
+      LatencyRow("Latency p50 (ms)", 0.5),
+      LatencyRow("Latency p99 (ms)", 0.99),
+      CoresRow("CPU cores, whole machine", WholeMachine),
+      CoresRow("  user", [](const CpuUsage& cores) { return cores.user; }),
+      CoresRow("  kernel", [](const CpuUsage& cores) { return cores.kernel; }),
+      CoresRow("  interrupts",
+               [](const CpuUsage& cores) { return cores.interrupts; }),
+      {"CPU cores per 10 GB/s", 2, CoresPer10GigabytesPerSecond},
+      CoresRow("CPU cores, verbs3 only",
+               [](const CpuUsage& cores) { return cores.process; }),
+      {"Different objects", 0,
+       [](const PhaseResult& result) {
+         return static_cast<double>(result.counts.objects);
+       }},
+      {"Retries", 0,
+       [](const PhaseResult& result) {
+         return static_cast<double>(result.retries);
+       }},
   };
 }
 
-Value CoresPer10Gb(const PhaseResult& r) {
-  const Value rate = BytesPerSecond(r);
-  return r.cpu && rate ? Value(Machine(*r.cpu) / (*rate / 1e10)) : std::nullopt;
+std::string Notes(const std::vector<PhaseResult>& results) {
+  std::string notes;
+  if (std::any_of(
+          results.begin(), results.end(),
+          [](const PhaseResult& result) { return result.retries > 0; })) {
+    notes +=
+        "\nThe latency is that of the last attempt of a request. Earlier "
+        "attempts and the pauses after them are not in it.\n";
+  }
+  for (const PhaseResult& result : results) {
+    if (result.counts.requests == 0) {
+      notes += "\nNo request of " + result.name +
+               " ended in the measured time. Use a longer --duration or a "
+               "smaller --part-size.\n";
+    }
+  }
+  return notes;
 }
 
 }  // namespace
 
 std::string ResultTable(const std::vector<PhaseResult>& results) {
   std::string table = StrFormat("\n%-26s", "");
-  for (const PhaseResult& r : results) {
-    table += StrFormat("%12s", r.name.c_str());
+  for (const PhaseResult& result : results) {
+    table += StrFormat("%12s", result.name.c_str());
   }
   table += "\n";
-  const auto row = [&](const char* label, int digits, auto get) {
-    table += StrFormat("%-26s", label);
-    for (const PhaseResult& r : results) {
-      const Value value = get(r);
-      table += value ? StrFormat("%12.*f", digits, *value)
+  for (const Row& row : Rows()) {
+    table += StrFormat("%-26s", row.label.c_str());
+    for (const PhaseResult& result : results) {
+      const Value value = row.value(result);
+      table += value ? StrFormat("%12.*f", row.decimals, *value)
                      : StrFormat("%12s", "n/a");
     }
     table += "\n";
-  };
-  const auto scaled = [](Value value, double unit) {
-    return value ? Value(*value / unit) : std::nullopt;
-  };
-  row("Throughput (GB/s)", 2,
-      [&](const PhaseResult& r) { return scaled(BytesPerSecond(r), 1e9); });
-  row("Throughput (Gb/s)", 1,
-      [&](const PhaseResult& r) { return scaled(BytesPerSecond(r), 1e9 / 8); });
-  row("Requests per second", 0, RequestsPerSecond);
-  row("Latency p50 (ms)", 2, [](const PhaseResult& r) {
-    return Milliseconds(r.counts.latencies.Percentile(0.5));
-  });
-  row("Latency p99 (ms)", 2, [](const PhaseResult& r) {
-    return Milliseconds(r.counts.latencies.Percentile(0.99));
-  });
-  row("CPU cores, whole machine", 2, Cores(Machine));
-  row("  user", 2, Cores([](const CpuCores& c) { return c.user; }));
-  row("  kernel", 2, Cores([](const CpuCores& c) { return c.kernel; }));
-  row("  interrupts", 2, Cores([](const CpuCores& c) { return c.interrupts; }));
-  row("CPU cores per 10 GB/s", 2, CoresPer10Gb);
-  row("CPU cores, verbs3 only", 2,
-      Cores([](const CpuCores& c) { return c.process; }));
-  row("Different objects", 0, [](const PhaseResult& r) {
-    return Value(static_cast<double>(r.counts.objects));
-  });
-  row("Retries", 0, [](const PhaseResult& r) {
-    return Value(static_cast<double>(r.retries));
-  });
-
-  if (std::any_of(results.begin(), results.end(),
-                  [](const PhaseResult& r) { return r.retries > 0; })) {
-    table +=
-        "\nThe latency is that of the last attempt of a request. Earlier "
-        "attempts and the pauses after them are not in it.\n";
   }
-  for (const PhaseResult& r : results) {
-    if (r.counts.requests == 0) {
-      table += "\nNo request of " + r.name +
-               " ended in the measured time. Use a longer --duration or a "
-               "smaller --part-size.\n";
-    }
-  }
-  return table;
+  return table + Notes(results);
 }
 
 }  // namespace verbs3

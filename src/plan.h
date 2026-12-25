@@ -16,25 +16,30 @@
 namespace verbs3 {
 
 inline constexpr int kDefaultThreads = 8;
-inline constexpr uint64_t kDiskBlock = 4096;  // alignment of direct disk I/O
-inline constexpr uint64_t kMaxParts = 10000;  // of one object. A limit of S3.
+// Direct disk I/O takes only memory and offsets that are aligned to this.
+inline constexpr uint64_t kDiskBlock = 4096;
+// A limit of S3 for one object.
+inline constexpr uint64_t kMaxParts = 10000;
 
-// The size of the parts for files of up to `largest_file` bytes: `wanted` in
-// whole disk blocks, or more if S3 would not allow that many parts. Throws
-// Error if there is none, because an RDMA token can't describe more than 4 GiB
-// - 64 KiB.
+// Returns the size of the parts for files of up to `largest_file` bytes:
+// `wanted` in whole disk blocks, or more if S3 would not allow that many parts.
+// Throws Error if there is none, because an RDMA token can't describe more than
+// 4 GiB - 64 KiB.
 uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file);
 
-// 1 for an empty file, because that takes a request too
+// Returns how many parts a file has. An empty one has 1, because that takes a
+// request, too.
 uint32_t PartCount(uint64_t file_size, uint64_t part_size);
 
 struct Job {
-  uint64_t request_size = 0;       // the most payload of a single request
-  uint64_t requests = UINT64_MAX;  // in all; UINT64_MAX: without an end
-  // The most that the user wants. 0: chosen here, depending on the job and the
-  // limits.
+  // The most payload of a single request.
+  uint64_t request_size = 0;
+  // How many there are in all. UINT64_MAX means that there is no end.
+  uint64_t requests = UINT64_MAX;
+  // The most that the user wants. 0 leaves the choice to PlanBuffers().
   int threads = 0;
-  int concurrency = 0;  // requests in flight per thread
+  // Requests in flight per thread. The same goes for this.
+  int concurrency = 0;
   // How often every buffer is registered: once per NIC, and 0 times for TCP.
   // Every registration counts as locked memory of its own, even though all are
   // for the same memory.
@@ -45,15 +50,18 @@ struct BufferPlan {
   int threads = 1;
   int concurrency = 1;
   uint64_t request_size = 0;
-  // Empty, or the reason why this is less than what would be fastest
+  // Why there is less in flight than what would be fastest. Empty if that isn't
+  // so.
   std::string limit;
 
-  // requests in flight, each with a buffer
+  // Returns the number of requests in flight. Each has a buffer.
   size_t slots() const {
     return static_cast<size_t>(threads) * static_cast<size_t>(concurrency);
   }
-  // more than the request, because it is made of whole huge pages
+  // Returns the size of each buffer. It is made of whole huge pages, so that
+  // can be more than the request.
   size_t BufferSize() const;
+  // Returns the size of all buffers.
   uint64_t Bytes() const {
     return slots() * static_cast<uint64_t>(BufferSize());
   }

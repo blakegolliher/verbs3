@@ -4,12 +4,19 @@
 // The engine against a fake store and a fake NIC.
 #include "engine.h"
 
+#include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
+#include "protocol.h"
+#include "s3_config.h"
+#include "s3_message.h"
+#include "source.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
@@ -17,36 +24,41 @@
 namespace verbs3 {
 namespace {
 
+using Objects = std::map<std::string, std::string>;
+
 // Uploads or downloads the given objects, one request for each.
 class ListSource : public Source {
  public:
-  ListSource(Transfer transfer, std::map<std::string, std::string>& objects)
-      : transfer_(transfer), objects_(objects) {
-    for (const auto& [key, data] : objects) {
+  // The objects must outlive this.
+  ListSource(Transfer transfer, const Objects* objects)
+      : transfer_(transfer), objects_(*objects) {
+    for (const auto& [key, data] : objects_) {
       keys_.push_back(key);
     }
   }
 
   bool Next(Task& task, char* buffer) override {
-    const size_t i = next_++;
-    if (i >= keys_.size()) {
+    const size_t index = next_++;
+    if (index >= keys_.size()) {
       return false;
     }
-    const std::string& data = objects_.at(keys_[i]);
-    task.req.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
-    task.req.bucket = "bucket";
-    task.req.key = keys_[i];
+    const std::string& key = keys_[index];
+    const std::string& data = objects_.at(key);
+    task.request.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.request.bucket = "bucket";
+    task.request.key = key;
     task.transfer = transfer_;
-    task.len = data.size();
+    task.size = data.size();
     if (transfer_ == Transfer::kUpload) {
       std::memcpy(buffer, data.data(), data.size());
     }
     return true;
   }
 
-  FinishAction Finish(Task& task, const S3Response&, char* buffer) override {
+  FinishAction Finish(Task& task, const S3Response& /*response*/,
+                      char* buffer) override {
     if (transfer_ == Transfer::kDownload) {
-      EXPECT(std::string(buffer, task.len) == objects_.at(task.req.key));
+      EXPECT(std::string(buffer, task.size) == objects_.at(task.request.key));
     }
     ++finished_;
     return FinishAction::kComplete;
@@ -56,7 +68,7 @@ class ListSource : public Source {
 
  private:
   const Transfer transfer_;
-  const std::map<std::string, std::string>& objects_;
+  const Objects& objects_;
   std::vector<std::string> keys_;
   std::atomic<size_t> next_{0};
   std::atomic<size_t> finished_{0};
@@ -70,17 +82,16 @@ EngineConfig SmallEngine() {
   return config;
 }
 
-// W02: there is no payload that RDMA could move, and a token for 0 bytes would
+// There is no payload that RDMA could move, and a token for 0 bytes would
 // be meaningless.
 TEST(EmptyObjectsNeedNoToken) {
   FakeNic nic;
   FakeStore store(&nic);
-  std::map<std::string, std::string> objects = {{"empty", ""},
-                                                {"full", "some data here"}};
+  const Objects objects = {{"empty", ""}, {"full", "some data here"}};
   const S3Config config = store.Config();
-  Engine engine(config, SmallEngine(), &nic);
+  Engine engine(&config, SmallEngine(), &nic);
   for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
-    ListSource source(transfer, objects);
+    ListSource source(transfer, &objects);
     engine.Run(source);
     EXPECT_EQ(source.finished(), 2u);
   }
@@ -92,33 +103,33 @@ TEST(EmptyObjectsNeedNoToken) {
   }
 }
 
-// W07.04: such a server stores the empty body and answers 200 with an ETag.
+// Such a server stores the empty body and answers 200 with an ETag.
 TEST(ServerThatIgnoresTheTokenIsNoticed) {
   FakeNic nic;
-  FakeStore store;  // without the NIC
-  std::map<std::string, std::string> objects = {{"object", "some data"}};
+  FakeStore store;  // Knows nothing of the NIC.
+  const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
-  Engine engine(config, SmallEngine(), &nic);
+  Engine engine(&config, SmallEngine(), &nic);
 
-  ListSource upload(Transfer::kUpload, objects);
+  ListSource upload(Transfer::kUpload, &objects);
   EXPECT_ERROR(engine.Run(upload), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("PUT"), 1u);
-  EXPECT_EQ(store.log()[0].headers.count("x-amz-rdma-token"), 1u);
+  EXPECT_EQ(store.log().front().headers.count("x-amz-rdma-token"), 1u);
   EXPECT_EQ(store.objects().at("object"), "");
 
   store.Put("object", "some data");
-  ListSource download(Transfer::kDownload, objects);
+  ListSource download(Transfer::kDownload, &objects);
   EXPECT_ERROR(engine.Run(download), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("GET"), 1u);
   EXPECT_EQ(upload.finished() + download.finished(), 0u);
 }
 
-// W08.02: a server can still be at work on a request whose connection has
+// A server can still be at work on a request whose connection has
 // closed. That must not reach the buffer of another object.
 TEST(LateRdmaReachesNoOtherObject) {
   FakeNic nic;
   FakeStore store(&nic);
-  std::map<std::string, std::string> objects = {
+  const Objects objects = {
       {"1", "the first"}, {"2", "the second"}, {"3", "the third"}};
   const S3Config config = store.Config();
   EngineConfig one_slot = SmallEngine();
@@ -130,8 +141,9 @@ TEST(LateRdmaReachesNoOtherObject) {
     std::optional<size_t> late_bytes;
     store.set_faults([&](const StoreRequest& request) {
       const std::lock_guard lock(mutex);
-      TokenInfo token;
-      EXPECT(DecodeToken(request.headers.at("x-amz-rdma-token"), token));
+      const std::optional<TokenInfo> token =
+          ParseToken(request.Header("x-amz-rdma-token"));
+      EXPECT(token.has_value());
       Fault fault;
       if (request.key == "2" && !lost) {
         lost = token;
@@ -143,8 +155,8 @@ TEST(LateRdmaReachesNoOtherObject) {
       }
       return fault;
     });
-    Engine engine(config, one_slot, &nic);
-    ListSource source(transfer, objects);
+    Engine engine(&config, one_slot, &nic);
+    ListSource source(transfer, &objects);
     EXPECT_EQ(engine.Run(source).retries.requests, 1u);
     EXPECT_EQ(source.finished(), 3u);
     EXPECT(late_bytes.has_value());
@@ -153,30 +165,29 @@ TEST(LateRdmaReachesNoOtherObject) {
   EXPECT(store.objects() == objects);
 }
 
-// W02
 TEST(DownloadOfAnEmptyObjectRefusesData) {
   FakeStore store;
   store.Put("object", "data");
-  std::map<std::string, std::string> expected = {{"object", ""}};
+  const Objects expected = {{"object", ""}};
   const S3Config config = store.Config();
-  Engine engine(config, SmallEngine(), nullptr);
-  ListSource source(Transfer::kDownload, expected);
+  Engine engine(&config, SmallEngine(), nullptr);
+  ListSource source(Transfer::kDownload, &expected);
   EXPECT_ERROR(engine.Run(source), "more than the expected 0 bytes");
   EXPECT_EQ(source.finished(), 0u);
 }
 
-// W19.01: an engine without registered buffers can't start to use RDMA. It must
+// An engine without registered buffers can't start to use RDMA. It must
 // say so, because going on over TCP would look like a success of RDMA.
 TEST(RdmaNeedsRegisteredBuffers) {
   FakeStore store;
-  std::map<std::string, std::string> objects = {{"object", "some data"}};
+  const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
-  Engine engine(config, SmallEngine(), nullptr);
+  Engine engine(&config, SmallEngine(), nullptr);
   EXPECT_ERROR(engine.SetTransport(Transport::kRdma), "no RDMA");
   EXPECT(store.log().empty());
 
   engine.SetTransport(Transport::kTcp);
-  ListSource source(Transfer::kUpload, objects);
+  ListSource source(Transfer::kUpload, &objects);
   engine.Run(source);
   EXPECT_EQ(source.finished(), 1u);
   EXPECT(store.objects() == objects);
@@ -185,16 +196,16 @@ TEST(RdmaNeedsRegisteredBuffers) {
 TEST(TransportCanChangeBetweenRuns) {
   FakeNic nic;
   FakeStore store(&nic);
-  std::map<std::string, std::string> objects = {{"object", "some data"}};
+  const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
-  Engine engine(config, SmallEngine(), &nic);  // starts with RDMA
-  ListSource first(Transfer::kUpload, objects);
+  Engine engine(&config, SmallEngine(), &nic);  // Starts with RDMA.
+  ListSource first(Transfer::kUpload, &objects);
   engine.Run(first);
   engine.SetTransport(Transport::kTcp);
-  ListSource second(Transfer::kUpload, objects);
+  ListSource second(Transfer::kUpload, &objects);
   engine.Run(second);
   engine.SetTransport(Transport::kRdma);
-  ListSource third(Transfer::kDownload, objects);
+  ListSource third(Transfer::kDownload, &objects);
   engine.Run(third);
 
   const std::vector<StoreRequest> log = store.log();
@@ -207,27 +218,27 @@ TEST(TransportCanChangeBetweenRuns) {
 // Hands out one task that no slot can do.
 class ImpossibleSource : public Source {
  public:
-  ImpossibleSource(Transfer transfer, size_t len)
-      : transfer_(transfer), len_(len) {}
-  bool Next(Task& task, char*) override {
-    task.req.method = "GET";
-    task.req.bucket = "bucket";
-    task.req.key = "object";
+  ImpossibleSource(Transfer transfer, size_t size)
+      : transfer_(transfer), size_(size) {}
+
+  bool Next(Task& task, char* /*buffer*/) override {
+    task.request.method = "GET";
+    task.request.bucket = "bucket";
+    task.request.key = "object";
     task.transfer = transfer_;
-    task.len = len_;
+    task.size = size_;
     return true;
   }
 
  private:
   const Transfer transfer_;
-  const size_t len_;
+  const size_t size_;
 };
 
-// W19.01
 TEST(TasksHaveToFitIntoTheBuffer) {
   FakeStore store;
   const S3Config config = store.Config();
-  Engine engine(config, SmallEngine(), nullptr);
+  Engine engine(&config, SmallEngine(), nullptr);
   const size_t size = engine.buffers().BufferSize();
   store.Put("object", std::string(size, 'x'));
   ImpossibleSource too_long(Transfer::kDownload, size + 1);
@@ -236,8 +247,8 @@ TEST(TasksHaveToFitIntoTheBuffer) {
   EXPECT_ERROR(engine.Run(without_transfer), "doesn't fit");
   EXPECT(store.log().empty());
 
-  std::map<std::string, std::string> objects = store.objects();
-  ListSource largest(Transfer::kDownload, objects);
+  const Objects objects = store.objects();
+  ListSource largest(Transfer::kDownload, &objects);
   engine.Run(largest);
   EXPECT_EQ(largest.finished(), 1u);
 }

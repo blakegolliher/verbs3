@@ -2,15 +2,21 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "util.h"
 
-#include <unistd.h>
-
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <optional>
 #include <random>
+#include <string>
+#include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace verbs3 {
 
@@ -18,39 +24,43 @@ void ThrowSystemError(int error, const std::string& what) {
   throw Error(what + ": " + std::generic_category().message(error));
 }
 
-std::string StrFormat(const char* fmt, ...) {
-  va_list ap, ap2;
-  va_start(ap, fmt);
-  va_copy(ap2, ap);
-  const int n = vsnprintf(nullptr, 0, fmt, ap);
-  va_end(ap);
-  std::string s(static_cast<size_t>(std::max(n, 0)), '\0');
-  vsnprintf(s.data(), s.size() + 1, fmt, ap2);
-  va_end(ap2);
-  return s;
+std::string StrFormat(const char* format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  va_list same_arguments;
+  va_copy(same_arguments, arguments);
+  const int size = vsnprintf(nullptr, 0, format, arguments);
+  va_end(arguments);
+  std::string text(static_cast<size_t>(std::max(size, 0)), '\0');
+  // The string has room for the zero at the end.
+  vsnprintf(text.data(), text.size() + 1, format, same_arguments);
+  va_end(same_arguments);
+  return text;
 }
 
-std::string HumanBytes(uint64_t n) {
-  static const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
-  double v = static_cast<double>(n);
-  int u = 0;
-  while (v >= 1024 && u < 5) {
-    v /= 1024;
-    u++;
+std::string HumanBytes(uint64_t bytes) {
+  constexpr const char* kUnits[] = {"KiB", "MiB", "GiB", "TiB", "PiB"};
+  if (bytes < 1024) {
+    return std::to_string(bytes) + " B";
   }
-  return u ? StrFormat("%.1f %s", v, units[u])
-           : StrFormat("%llu B", static_cast<unsigned long long>(n));
+  double number = static_cast<double>(bytes) / 1024;
+  size_t unit = 0;
+  while (number >= 1024 && unit + 1 < std::size(kUnits)) {
+    number /= 1024;
+    ++unit;
+  }
+  return StrFormat("%.1f %s", number, kUnits[unit]);
 }
 
-std::optional<uint64_t> ParseByteCount(std::string_view s) {
-  uint64_t n = 0;
-  const char* const end = s.data() + s.size();
-  // takes no sign and no spaces
-  const auto [stop, error] = std::from_chars(s.data(), end, n);
+std::optional<uint64_t> ParseByteCount(std::string_view text) {
+  uint64_t number = 0;
+  const char* const end = text.data() + text.size();
+  // This takes no sign and no spaces.
+  const auto [stop, error] = std::from_chars(text.data(), end, number);
   if (error != std::errc() || stop != end) {
-    return {};
+    return std::nullopt;
   }
-  return n;
+  return number;
 }
 
 std::optional<int> ParseInt(std::string_view text, int min, int max) {
@@ -76,41 +86,48 @@ std::vector<std::string> Split(const std::string& text, char separator) {
   }
 }
 
-std::string ToLower(std::string s) {
-  for (char& c : s) {
-    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+std::string ToLower(std::string text) {
+  for (char& character : text) {
+    character =
+        static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
   }
-  return s;
+  return text;
 }
 
-std::string Trim(const std::string& s) {
-  const size_t b = s.find_first_not_of(" \t\r\n");
-  return b == s.npos ? "" : s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
+std::string Trim(const std::string& text) {
+  constexpr char kSpaces[] = " \t\r\n";
+  const size_t first = text.find_first_not_of(kSpaces);
+  if (first == std::string::npos) {
+    return "";
+  }
+  const size_t last = text.find_last_not_of(kSpaces);
+  return text.substr(first, last - first + 1);
 }
 
 std::string FirstNonEmpty(std::initializer_list<std::string> choices) {
-  for (const std::string& s : choices) {
-    if (!s.empty()) {
-      return s;
+  for (const std::string& choice : choices) {
+    if (!choice.empty()) {
+      return choice;
     }
   }
   return "";
 }
 
 std::string ReadLine(const std::string& path) {
-  std::ifstream f(path);
+  std::ifstream file(path);
   std::string line;
-  std::getline(f, line);
+  std::getline(file, line);
   return Trim(line);
 }
 
-void FillRandom(void* buf, size_t len) {
-  std::random_device rd;
-  std::mt19937_64 rng((static_cast<uint64_t>(rd()) << 32) | rd());
-  auto* p = static_cast<unsigned char*>(buf);
-  for (size_t i = 0; i < len; i += 8) {
-    const uint64_t v = rng();
-    memcpy(p + i, &v, std::min<size_t>(8, len - i));
+void FillRandom(void* data, size_t size) {
+  std::random_device device;
+  const uint64_t high_half = device();
+  std::mt19937_64 generator((high_half << 32) | device());
+  char* const bytes = static_cast<char*>(data);
+  for (size_t i = 0; i < size; i += sizeof(uint64_t)) {
+    const uint64_t number = generator();
+    std::memcpy(bytes + i, &number, std::min(sizeof(number), size - i));
   }
 }
 

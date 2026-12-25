@@ -4,7 +4,12 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 #include "util.h"
@@ -13,240 +18,280 @@ namespace verbs3 {
 
 namespace {
 
-constexpr int kMaxDepth = 32;  // S3 needs 5. The limit protects the stack.
+// S3 needs 5. The limit protects the stack.
+constexpr int kMaxDepth = 32;
 constexpr std::string_view kSpace = " \t\r\n";
+constexpr std::string_view kCommentStart = "<!--";
+constexpr std::string_view kInstructionStart = "<?";
 constexpr std::pair<std::string_view, char> kEntities[] = {
     {"lt", '<'}, {"gt", '>'}, {"amp", '&'}, {"quot", '"'}, {"apos", '\''}};
 
-std::string Utf8(uint32_t c) {
-  // The six bits from `shift` on, as a byte that continues a character
-  const auto more = [c](int shift) {
-    return static_cast<char>(0x80 | (c >> shift & 63));
+// Returns the character with this number in UTF-8.
+std::string Utf8(uint32_t code) {
+  // Returns the six bits from `shift` on, as a byte that continues a character.
+  const auto continuation = [code](int shift) {
+    return static_cast<char>(0x80 | ((code >> shift) & 0x3f));
   };
-  if (c < 0x80) {
-    return {static_cast<char>(c)};
+  if (code < 0x80) {
+    return {static_cast<char>(code)};
   }
-  if (c < 0x800) {
-    return {static_cast<char>(0xc0 | c >> 6), more(0)};
+  if (code < 0x800) {
+    return {static_cast<char>(0xc0 | (code >> 6)), continuation(0)};
   }
-  if (c < 0x10000) {
-    return {static_cast<char>(0xe0 | c >> 12), more(6), more(0)};
+  if (code < 0x10000) {
+    return {static_cast<char>(0xe0 | (code >> 12)), continuation(6),
+            continuation(0)};
   }
-  return {static_cast<char>(0xf0 | c >> 18), more(12), more(6), more(0)};
+  return {static_cast<char>(0xf0 | (code >> 18)), continuation(12),
+          continuation(6), continuation(0)};
 }
 
-// Reads from the front of `rest_`. Every function returns false if the document
-// is broken.
+// Returns the character that "&name;" stands for, or nothing if it is unknown.
+std::optional<std::string> ResolveEntity(std::string_view name) {
+  for (const auto& [known, character] : kEntities) {
+    if (name == known) {
+      return std::string(1, character);
+    }
+  }
+  if (!name.starts_with('#')) {
+    return std::nullopt;
+  }
+  const bool is_hex = name.starts_with("#x");
+  name.remove_prefix(is_hex ? 2 : 1);
+  const char* const end = name.data() + name.size();
+  uint32_t code = 0;
+  const auto [stop, error] =
+      std::from_chars(name.data(), end, code, is_hex ? 16 : 10);
+  const bool is_surrogate = code >= 0xd800 && code < 0xe000;
+  if (error != std::errc() || stop != end || code == 0 || code > 0x10ffff ||
+      is_surrogate) {
+    return std::nullopt;
+  }
+  return Utf8(code);
+}
+
+// Reads a document from its front. What returns a bool or an optional returns
+// false or nothing if the document is broken, and it makes no sense to go on
+// then.
 class XmlParser {
  public:
+  // The text of the document must outlive this.
   explicit XmlParser(std::string_view document) : rest_(document) {}
 
-  bool Parse(XmlElement& root) {
-    Skip("\xef\xbb\xbf");  // byte order mark
-    return SkipBetweenElements() && ParseElement(root, 0) &&
-           SkipBetweenElements() && rest_.empty();
-  }
+  std::optional<XmlElement> Parse();
 
  private:
-  bool Skip(std::string_view text) {
-    if (!rest_.starts_with(text)) {
-      return false;
-    }
-    rest_.remove_prefix(text.size());
-    return true;
+  // Skips the text if it is next. Returns whether it was.
+  bool SkipIf(std::string_view text);
+  void SkipSpace();
+  // Skips a comment or a processing instruction, such as <?xml ...?>.
+  bool SkipNonElement();
+  // Skips everything that can stand before or after the root element.
+  bool SkipBetweenElements();
+  // Skips everything up to the end of a start tag.
+  bool SkipAttributes();
+
+  bool IsAtSpace() const {
+    return !rest_.empty() && kSpace.find(rest_.front()) != kSpace.npos;
+  }
+  bool IsAtNonElement() const {
+    return rest_.starts_with(kCommentStart) ||
+           rest_.starts_with(kInstructionStart);
   }
 
-  void SkipSpace() {
-    rest_.remove_prefix(
-        std::min(rest_.find_first_not_of(kSpace), rest_.size()));
-  }
-
-  // Everything before `end`, which is skipped too
-  bool ReadUntil(std::string_view end, std::string_view& out) {
-    const size_t size = rest_.find(end);
-    if (size == rest_.npos) {
-      return false;
-    }
-    out = rest_.substr(0, size);
-    rest_.remove_prefix(size + end.size());
-    return true;
-  }
-
-  // A comment or a processing instruction like <?xml ...?>
-  bool SkipNonElement(bool& found) {
-    std::string_view ignored;
-    found = true;
-    if (Skip("<!--")) {
-      return ReadUntil("-->", ignored);
-    }
-    if (Skip("<?")) {
-      return ReadUntil("?>", ignored);
-    }
-    found = false;
-    return true;
-  }
-
-  // Spaces are allowed also before the declaration: servers send them to keep a
-  // slow request alive.
-  bool SkipBetweenElements() {
-    for (bool found = true; found;) {
-      SkipSpace();
-      if (!SkipNonElement(found)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  // With its prefix, because the end tag must repeat it
-  bool ReadName(std::string_view& name) {
-    name = rest_.substr(0, rest_.find_first_of(" \t\r\n/>=<&\"'"));
-    rest_.remove_prefix(name.size());
-    return !name.empty();
-  }
-
-  bool SkipAttributes() {
-    for (;;) {
-      const bool separated =
-          !rest_.empty() && kSpace.find(rest_[0]) != kSpace.npos;
-      SkipSpace();
-      if (rest_.empty() || rest_[0] == '>' || rest_[0] == '/') {
-        return !rest_.empty();
-      }
-      std::string_view name, value;
-      if (!separated || !ReadName(name)) {
-        return false;
-      }
-      SkipSpace();
-      if (!Skip("=")) {
-        return false;
-      }
-      SkipSpace();
-      const std::string_view quote = rest_.substr(0, 1);
-      if ((quote != "\"" && quote != "'") || !Skip(quote) ||
-          !ReadUntil(quote, value)) {
-        return false;
-      }
-    }
-  }
-
-  bool ParseElement(XmlElement& element, int depth) {
-    std::string_view name;
-    if (depth == kMaxDepth || !Skip("<") || !ReadName(name) ||
-        !SkipAttributes()) {
-      return false;
-    }
-    element.name = name.substr(name.find(':') + 1);
-    if (Skip("/>")) {
-      return true;
-    }
-    if (!Skip(">") || !ParseContent(element, depth) || !Skip(name)) {
-      return false;
-    }
-    SkipSpace();
-    return Skip(">");
-  }
-
-  // Up to the "</" of the element's own end tag
-  bool ParseContent(XmlElement& element, int depth) {
-    while (!Skip("</")) {
-      std::string_view text;
-      bool other = false;
-      if (rest_.empty() || !SkipNonElement(other)) {
-        return false;
-      }
-      if (other) {
-        continue;
-      }
-      if (Skip("<![CDATA[")) {
-        if (!ReadUntil("]]>", text)) {
-          return false;
-        }
-        element.text += text;
-      } else if (rest_[0] == '<') {
-        if (!ParseElement(element.children.emplace_back(), depth + 1)) {
-          return false;
-        }
-      } else if (rest_[0] == '&') {
-        if (!ParseEntity(element.text)) {
-          return false;
-        }
-      } else {
-        text = rest_.substr(0, rest_.find_first_of("<&"));
-        element.text += text;
-        rest_.remove_prefix(text.size());
-      }
-    }
-    return true;
-  }
-
-  bool ParseEntity(std::string& out) {
-    std::string_view name;
-    if (!Skip("&") || !ReadUntil(";", name)) {
-      return false;
-    }
-    for (const auto& [known, character] : kEntities) {
-      if (name == known) {
-        out += character;
-        return true;
-      }
-    }
-    if (!name.starts_with('#')) {
-      return false;
-    }
-    const bool is_hex = name.starts_with("#x");
-    name.remove_prefix(is_hex ? 2 : 1);
-    uint32_t code = 0;
-    const auto [stop, error] = std::from_chars(
-        name.data(), name.data() + name.size(), code, is_hex ? 16 : 10);
-    const bool surrogate = code >= 0xd800 && code < 0xe000;
-    if (error != std::errc() || stop != name.data() + name.size() ||
-        code == 0 || code > 0x10ffff || surrogate) {
-      return false;
-    }
-    out += Utf8(code);
-    return true;
-  }
+  // Returns everything before `end`, which is skipped, too.
+  std::optional<std::string_view> ReadUntil(std::string_view end);
+  // Returns the name with its prefix, because the end tag must repeat it.
+  std::optional<std::string_view> ReadName();
+  // `depth` is the number of elements around it.
+  std::optional<XmlElement> ReadElement(int depth);
+  // Reads up to the "</" of the element's own end tag.
+  bool ReadContent(int depth, XmlElement& element);
 
   std::string_view rest_;
 };
 
-}  // namespace
-
-const XmlElement* XmlElement::Child(std::string_view child_name) const {
-  const auto found =
-      std::find_if(children.begin(), children.end(),
-                   [&](const XmlElement& e) { return e.name == child_name; });
-  return found == children.end() ? nullptr : &*found;
-}
-
-std::string XmlElement::Value(std::string_view child_name) const {
-  const XmlElement* found = Child(child_name);
-  return found ? Trim(found->text) : "";
-}
-
-std::optional<XmlElement> ParseXml(std::string_view document) {
-  XmlElement root;
-  if (!XmlParser(document).Parse(root)) {
-    return {};
+std::optional<XmlElement> XmlParser::Parse() {
+  SkipIf("\xef\xbb\xbf");  // A byte order mark.
+  if (!SkipBetweenElements()) {
+    return std::nullopt;
+  }
+  std::optional<XmlElement> root = ReadElement(/*depth=*/0);
+  if (!root || !SkipBetweenElements() || !rest_.empty()) {
+    return std::nullopt;
   }
   return root;
 }
 
-std::string XmlEscape(std::string_view text) {
-  std::string out;
-  for (const char c : text) {
-    if (c == '<') {
-      out += "&lt;";
-    } else if (c == '>') {
-      out += "&gt;";
-    } else if (c == '&') {
-      out += "&amp;";
-    } else {
-      out += c;
+bool XmlParser::SkipIf(std::string_view text) {
+  if (!rest_.starts_with(text)) {
+    return false;
+  }
+  rest_.remove_prefix(text.size());
+  return true;
+}
+
+void XmlParser::SkipSpace() {
+  rest_.remove_prefix(std::min(rest_.find_first_not_of(kSpace), rest_.size()));
+}
+
+bool XmlParser::SkipNonElement() {
+  const bool is_comment = SkipIf(kCommentStart);
+  return ReadUntil(is_comment ? "-->" : "?>").has_value();
+}
+
+// Spaces are allowed also before the declaration: servers send them to keep a
+// slow request alive.
+bool XmlParser::SkipBetweenElements() {
+  SkipSpace();
+  while (IsAtNonElement()) {
+    if (!SkipNonElement()) {
+      return false;
+    }
+    SkipSpace();
+  }
+  return true;
+}
+
+bool XmlParser::SkipAttributes() {
+  while (true) {
+    const bool is_separated = IsAtSpace();
+    SkipSpace();
+    if (rest_.starts_with('>') || rest_.starts_with('/')) {
+      return true;
+    }
+    if (!is_separated || !ReadName()) {
+      return false;
+    }
+    SkipSpace();
+    if (!SkipIf("=")) {
+      return false;
+    }
+    SkipSpace();
+    const std::string_view quote = rest_.substr(0, 1);
+    if (quote != "\"" && quote != "'") {
+      return false;
+    }
+    SkipIf(quote);
+    if (!ReadUntil(quote)) {
+      return false;
     }
   }
-  return out;
+}
+
+std::optional<std::string_view> XmlParser::ReadUntil(std::string_view end) {
+  const size_t size = rest_.find(end);
+  if (size == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const std::string_view text = rest_.substr(0, size);
+  rest_.remove_prefix(size + end.size());
+  return text;
+}
+
+std::optional<std::string_view> XmlParser::ReadName() {
+  const std::string_view name =
+      rest_.substr(0, rest_.find_first_of(" \t\r\n/>=<&\"'"));
+  if (name.empty()) {
+    return std::nullopt;
+  }
+  rest_.remove_prefix(name.size());
+  return name;
+}
+
+std::optional<XmlElement> XmlParser::ReadElement(int depth) {
+  if (depth == kMaxDepth || !SkipIf("<")) {
+    return std::nullopt;
+  }
+  const std::optional<std::string_view> name = ReadName();
+  if (!name || !SkipAttributes()) {
+    return std::nullopt;
+  }
+  XmlElement element;
+  element.name = name->substr(name->find(':') + 1);  // npos + 1 is 0.
+  if (SkipIf("/>")) {
+    return element;
+  }
+  if (!SkipIf(">") || !ReadContent(depth, element) || !SkipIf(*name)) {
+    return std::nullopt;
+  }
+  SkipSpace();
+  if (!SkipIf(">")) {
+    return std::nullopt;
+  }
+  return element;
+}
+
+bool XmlParser::ReadContent(int depth, XmlElement& element) {
+  while (!SkipIf("</")) {
+    if (rest_.empty()) {
+      return false;
+    }
+    if (IsAtNonElement()) {
+      if (!SkipNonElement()) {
+        return false;
+      }
+    } else if (SkipIf("<![CDATA[")) {
+      const std::optional<std::string_view> text = ReadUntil("]]>");
+      if (!text) {
+        return false;
+      }
+      element.text += *text;
+    } else if (rest_.front() == '<') {
+      std::optional<XmlElement> child = ReadElement(depth + 1);
+      if (!child) {
+        return false;
+      }
+      element.children.push_back(std::move(*child));
+    } else if (SkipIf("&")) {
+      const std::optional<std::string_view> name = ReadUntil(";");
+      const std::optional<std::string> character =
+          name ? ResolveEntity(*name) : std::nullopt;
+      if (!character) {
+        return false;
+      }
+      element.text += *character;
+    } else {
+      const std::string_view text = rest_.substr(0, rest_.find_first_of("<&"));
+      element.text += text;
+      rest_.remove_prefix(text.size());
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+const XmlElement* XmlElement::Child(std::string_view child_name) const {
+  const auto found = std::find_if(
+      children.begin(), children.end(),
+      [&](const XmlElement& child) { return child.name == child_name; });
+  return found == children.end() ? nullptr : &*found;
+}
+
+std::string XmlElement::Value(std::string_view child_name) const {
+  const XmlElement* const child = Child(child_name);
+  return child == nullptr ? "" : Trim(child->text);
+}
+
+std::optional<XmlElement> ParseXml(std::string_view document) {
+  return XmlParser(document).Parse();
+}
+
+std::string XmlEscape(std::string_view text) {
+  std::string escaped;
+  for (const char character : text) {
+    if (character == '<') {
+      escaped += "&lt;";
+    } else if (character == '>') {
+      escaped += "&gt;";
+    } else if (character == '&') {
+      escaped += "&amp;";
+    } else {
+      escaped += character;
+    }
+  }
+  return escaped;
 }
 
 }  // namespace verbs3

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// The command line
+// The command line.
 #ifndef VERBS3_OPTIONS_H_
 #define VERBS3_OPTIONS_H_
 
@@ -16,7 +16,9 @@
 namespace verbs3 {
 
 enum class Command {
-  kNone,  // there is none, or one that doesn't exist, which is args[0] then
+  // There is none, or one that doesn't exist. Then that is the first of
+  // Options::arguments.
+  kNone,
   kHelp,
   kVersion,
   kCheck,
@@ -27,23 +29,34 @@ enum class Command {
 
 struct Options {
   Command command = Command::kNone;
-  std::vector<std::string> args;
-  std::string endpoint, profile, region;
-  int threads = 0;      // 0: chosen by PlanBuffers()
-  int concurrency = 0;  // the same
-  uint64_t part_size = 128 * kMib;
-  Transport transport = Transport::kRdma;
-  bool compare = false;  // bench: first RDMA and then TCP
-  bool skip_unchanged = false;
-  double duration = 10;  // of each bench phase
+  // What follows the command, without the options.
+  std::vector<std::string> arguments;
+
+  // Comma-separated URLs.
+  std::string endpoints;
+  std::string profile;
+  std::string region;
   bool insecure = false;
-  // comma-separated names or addresses; empty: follow the routes to the server
+
+  Transport transport = Transport::kRdma;
+  // 0 leaves the choice to PlanBuffers(), also for the next one.
+  int threads = 0;
+  int concurrency = 0;
+  uint64_t part_size = 128 * kMib;
+  bool skip_unchanged = false;
+  // Lets bench run RDMA and then TCP.
+  bool compare = false;
+  // The seconds of each bench phase.
+  double duration = 10;
+
+  // Comma-separated names or addresses. Empty means those that the routes to
+  // the server use.
   std::string nics;
   RdmaSettings rdma_settings;
   int verbose = 0;
 
-  // These two aren't on the command line. Only tests change them.
-  //
+  // ---- Not on the command line. Only tests change these. ----
+
   // Each phase of bench runs for this many seconds before measuring starts.
   // Counting from a standing start would miss the requests that are in flight
   // at the end, which is a lot of data with large parts. And after some idle
@@ -62,11 +75,12 @@ struct Options {
 // than once, the last one counts. Nothing else is ignored.
 Options ParseArguments(const std::vector<std::string>& arguments);
 
-std::string Usage();  // what --help prints
+// Returns what --help prints.
+std::string Usage();
 
-// "16M", "16MiB" and "16777216" are the same. Fractions are possible, and the
-// result is rounded down to whole bytes. Throws Error, also for 0 and for more
-// than 64 bits.
+// Returns the number of bytes. "16M", "16MiB" and "16777216" are the same.
+// Fractions are possible, and the result is rounded down to whole bytes. Throws
+// Error, also for 0 and for more than 64 bits.
 uint64_t ParseSize(const std::string& text);
 
 }  // namespace verbs3

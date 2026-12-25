@@ -3,32 +3,55 @@
 #include "support/fake_store.h"
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
+#include <algorithm>
+#include <cinttypes>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
 
+#include "file.h"
+#include "protocol.h"
+#include "signing.h"
 #include "util.h"
 #include "xml.h"
 
 namespace verbs3 {
+
 namespace {
 
+constexpr char kHost[] = "127.0.0.1";
+constexpr char kTokenHeader[] = "x-amz-rdma-token";
+constexpr char kReplyHeader[] = "x-amz-rdma-reply";
+
 std::string Decode(const std::string& text) {
-  std::string out;
+  std::string decoded;
   for (size_t i = 0; i < text.size(); ++i) {
     if (text[i] == '%' && i + 2 < text.size()) {
-      out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
+      decoded +=
+          static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
       i += 2;
     } else {
-      out += text[i];
+      decoded += text[i];
     }
   }
-  return out;
+  return decoded;
 }
 
-// Reads more into `buffer`. False when the connection has ended.
+// Reads more into `buffer`. Returns false when the connection has ended.
 bool Receive(int connection, std::string& buffer) {
   char chunk[65536];
   const ssize_t received = recv(connection, chunk, sizeof(chunk), 0);
@@ -39,19 +62,20 @@ bool Receive(int connection, std::string& buffer) {
   return true;
 }
 
-bool Send(int connection, const std::string& data) {
-  for (size_t sent = 0; sent < data.size();) {
-    const ssize_t n =
-        send(connection, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
-    if (n <= 0) {
+// Returns false if the connection has ended.
+bool Send(int connection, std::string_view data) {
+  while (!data.empty()) {
+    const ssize_t sent =
+        send(connection, data.data(), data.size(), MSG_NOSIGNAL);
+    if (sent <= 0) {
       return false;
     }
-    sent += static_cast<size_t>(n);
+    data.remove_prefix(static_cast<size_t>(sent));
   }
   return true;
 }
 
-// "/bucket/key?name=value" into key and query
+// Takes a target such as "/bucket/key?name=value" apart.
 void ParseTarget(const std::string& target, StoreRequest& request) {
   const size_t mark = target.find('?');
   const std::string path = target.substr(0, mark);
@@ -62,24 +86,28 @@ void ParseTarget(const std::string& target, StoreRequest& request) {
   if (mark == std::string::npos) {
     return;
   }
-  std::istringstream list(target.substr(mark + 1));
-  for (std::string item; std::getline(list, item, '&');) {
-    const size_t equals = item.find('=');
-    request.query[Decode(item.substr(0, equals))] =
-        equals == std::string::npos ? "" : Decode(item.substr(equals + 1));
+  for (const std::string& parameter : Split(target.substr(mark + 1), '&')) {
+    const size_t equals = parameter.find('=');
+    request.query[Decode(parameter.substr(0, equals))] =
+        equals == std::string::npos ? "" : Decode(parameter.substr(equals + 1));
   }
 }
 
-// Reads one request. `buffer` keeps what belongs to the next one.
-bool ReadRequest(int connection, std::string& buffer, StoreRequest& request) {
-  size_t end = 0;
-  while ((end = buffer.find("\r\n\r\n")) == std::string::npos) {
+// Returns the next request, or nothing when the connection has ended. `buffer`
+// keeps what belongs to the one after it.
+std::optional<StoreRequest> ReadRequest(int connection, std::string& buffer) {
+  constexpr std::string_view kHeadEnd = "\r\n\r\n";
+  size_t head_size = buffer.find(kHeadEnd);
+  while (head_size == std::string::npos) {
     if (!Receive(connection, buffer)) {
-      return false;
+      return std::nullopt;
     }
+    head_size = buffer.find(kHeadEnd);
   }
-  std::istringstream head(buffer.substr(0, end));
-  buffer.erase(0, end + 4);
+  std::istringstream head(buffer.substr(0, head_size));
+  buffer.erase(0, head_size + kHeadEnd.size());
+
+  StoreRequest request;
   std::string target;
   std::string line;
   head >> request.method >> target;
@@ -90,20 +118,20 @@ bool ReadRequest(int connection, std::string& buffer, StoreRequest& request) {
         Trim(line.substr(colon + 1));
   }
   ParseTarget(target, request);
-  const auto length = request.headers.find("content-length");
-  const size_t size =
-      length == request.headers.end() ? 0 : std::stoul(length->second);
+
+  const std::string stated_size = request.Header("content-length");
+  const size_t size = stated_size.empty() ? 0 : std::stoul(stated_size);
   while (buffer.size() < size) {
     if (!Receive(connection, buffer)) {
-      return false;
+      return std::nullopt;
     }
   }
   request.body = buffer.substr(0, size);
   buffer.erase(0, size);
-  return true;
+  return request;
 }
 
-std::string Serialize(const StoreReply& reply, bool head_only) {
+std::string Serialize(const StoreReply& reply, bool with_body) {
   std::string text = "HTTP/1.1 " + std::to_string(reply.status) + " Fake\r\n";
   for (const auto& [name, value] : reply.headers) {
     text += name + ": " + value + "\r\n";
@@ -111,11 +139,31 @@ std::string Serialize(const StoreReply& reply, bool head_only) {
   text += "Content-Length: " +
           reply.content_length.value_or(std::to_string(reply.body.size())) +
           "\r\n\r\n";
-  return head_only ? text : text + reply.body;
+  return with_body ? text + reply.body : text;
 }
 
 StoreReply ErrorReply(int status, const std::string& code) {
-  return {status, {}, "<Error><Code>" + code + "</Code></Error>", {}};
+  StoreReply reply = EmptyReply(status);
+  reply.body = "<Error><Code>" + code + "</Code></Error>";
+  return reply;
+}
+
+// Reduces the reply for a whole object to the range that was asked for.
+StoreReply ReplyWithRange(const StoreReply& whole, const std::string& range) {
+  uint64_t first = 0;
+  uint64_t last = 0;
+  if (std::sscanf(range.c_str(), "bytes=%" SCNu64 "-%" SCNu64, &first, &last) !=
+          2 ||
+      first >= whole.body.size()) {
+    return ErrorReply(416, "InvalidRange");
+  }
+  StoreReply reply = whole;
+  reply.status = 206;
+  reply.body = whole.body.substr(first, last - first + 1);
+  reply.headers["Content-Range"] =
+      StrFormat("bytes %" PRIu64 "-%" PRIu64 "/%zu", first,
+                first + reply.body.size() - 1, whole.body.size());
+  return reply;
 }
 
 }  // namespace
@@ -124,36 +172,52 @@ std::string FakeEtag(const std::string& data) {
   return StrFormat("\"%016zx\"", std::hash<std::string>()(data));
 }
 
-FakeStore::FakeStore(FakeNic* nic) : nic_(nic) {
-  listener_ = socket(AF_INET, SOCK_STREAM, 0);
-  sockaddr_in address{};
+StoreReply EmptyReply(int status) {
+  StoreReply reply;
+  reply.status = status;
+  return reply;
+}
+
+std::string StoreRequest::Header(const std::string& name) const {
+  const auto found = headers.find(name);
+  return found == headers.end() ? "" : found->second;
+}
+
+// ---- The server -------------------------------------------------------------
+
+FakeStore::FakeStore(FakeNic* nic, void (*on_thread_start)())
+    : nic_(nic),
+      on_thread_start_(on_thread_start),
+      listener_(socket(AF_INET, SOCK_STREAM, 0)) {
+  constexpr int kBacklog = 512;
+  sockaddr_in address = {};
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   socklen_t size = sizeof(address);
-  auto* generic = reinterpret_cast<sockaddr*>(&address);
-  if (bind(listener_, generic, size) != 0 || listen(listener_, 512) != 0 ||
-      getsockname(listener_, generic, &size) != 0) {
+  auto* const generic = reinterpret_cast<sockaddr*>(&address);
+  if (bind(listener_.get(), generic, size) != 0 ||
+      listen(listener_.get(), kBacklog) != 0 ||
+      getsockname(listener_.get(), generic, &size) != 0) {
     throw Error("the fake store can't listen on a loopback port");
   }
   port_ = ntohs(address.sin_port);
   acceptor_ = std::thread([this] {
-    if (on_thread_start != nullptr) {
-      on_thread_start();
+    if (on_thread_start_ != nullptr) {
+      on_thread_start_();
     }
     Accept();
   });
 }
 
 FakeStore::~FakeStore() {
-  shutdown(listener_, SHUT_RDWR);
+  shutdown(listener_.get(), SHUT_RDWR);
   acceptor_.join();
-  close(listener_);
   std::vector<std::thread> threads;
   {
     const std::lock_guard lock(mutex_);
-    for (const int connection : connections_) {
-      if (connection >= 0) {
-        shutdown(connection, SHUT_RDWR);
+    for (const FileDescriptor& connection : connections_) {
+      if (connection.is_open()) {
+        shutdown(connection.get(), SHUT_RDWR);
       }
     }
     threads.swap(threads_);
@@ -163,17 +227,97 @@ FakeStore::~FakeStore() {
   }
 }
 
-S3Config FakeStore::Config(size_t paths) const {
+void FakeStore::Accept() {
+  while (true) {
+    sockaddr_in peer = {};
+    socklen_t size = sizeof(peer);
+    FileDescriptor connection(
+        accept(listener_.get(), reinterpret_cast<sockaddr*>(&peer), &size));
+    if (!connection.is_open()) {
+      return;
+    }
+    char client[INET_ADDRSTRLEN] = "";
+    inet_ntop(AF_INET, &peer.sin_addr, client, sizeof(client));
+    const int on = 1;
+    setsockopt(connection.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+
+    const std::lock_guard lock(mutex_);
+    connections_.push_back(std::move(connection));
+    threads_.emplace_back(
+        [this, index = connections_.size() - 1, client = std::string(client)] {
+          if (on_thread_start_ != nullptr) {
+            on_thread_start_();
+          }
+          Serve(index, client);
+        });
+  }
+}
+
+void FakeStore::Serve(size_t connection, const std::string& client) {
+  int descriptor = -1;
+  {
+    const std::lock_guard lock(mutex_);
+    descriptor = connections_[connection].get();
+  }
+  std::string buffer;
+  bool can_go_on = true;
+  while (can_go_on) {
+    std::optional<StoreRequest> request = ReadRequest(descriptor, buffer);
+    if (!request) {
+      break;
+    }
+    request->client = client;
+    can_go_on = ServeRequest(descriptor, *request, buffer);
+  }
+  const std::lock_guard lock(mutex_);
+  connections_[connection].Close();
+}
+
+bool FakeStore::ServeRequest(int connection, StoreRequest& request,
+                             std::string& buffer) {
+  FaultPlan plan;
+  {
+    const std::lock_guard lock(mutex_);
+    plan = plan_;
+    log_.push_back(request);
+    log_.back().body.clear();
+  }
+  const Fault fault = plan ? plan(request) : Fault();
+  StoreReply reply;
+  if (fault.apply) {
+    reply = Handle(request, fault);
+  }
+  std::this_thread::sleep_for(fault.delay);
+  const bool is_sent =
+      fault.answer &&
+      Send(connection, Serialize(fault.reply.value_or(reply),
+                                 /*with_body=*/request.method != "HEAD"));
+  ++answered_;
+  if (is_sent && fault.last) {
+    ReadRequest(connection, buffer);
+  }
+  return is_sent && !fault.last;
+}
+
+// ---- For tests --------------------------------------------------------------
+
+S3Config FakeStore::Config(size_t path_count) const {
+  Endpoint endpoint;
+  endpoint.host = kHost;
+  endpoint.port = port_;
+  endpoint.ips = {kHost};
+  Path path;
+  path.ip = kHost;
   S3Config config;
-  config.endpoints = {{false, "127.0.0.1", port_, {"127.0.0.1"}}};
-  config.paths.assign(paths, Path{0, "127.0.0.1"});
+  config.endpoints = {endpoint};
+  config.paths.assign(path_count, path);
   config.region = "us-east-1";
   config.access_key = "fake";
   config.secret_key = "fake";
   return config;
 }
 
-void FakeStore::set_faults(std::function<Fault(const StoreRequest&)> plan) {
+void FakeStore::set_faults(FaultPlan plan) {
   const std::lock_guard lock(mutex_);
   plan_ = std::move(plan);
 }
@@ -205,108 +349,73 @@ std::vector<StoreRequest> FakeStore::log() const {
 
 size_t FakeStore::Count(const std::string& method) const {
   const std::lock_guard lock(mutex_);
-  size_t count = 0;
-  for (const StoreRequest& request : log_) {
-    count += request.method == method;
-  }
-  return count;
+  return static_cast<size_t>(std::count_if(
+      log_.begin(), log_.end(),
+      [&](const StoreRequest& request) { return request.method == method; }));
 }
 
-void FakeStore::Accept() {
-  for (;;) {
-    sockaddr_in peer{};
-    socklen_t size = sizeof(peer);
-    const int connection =
-        accept(listener_, reinterpret_cast<sockaddr*>(&peer), &size);
-    if (connection < 0) {
-      return;
-    }
-    char client[INET_ADDRSTRLEN] = "";
-    inet_ntop(AF_INET, &peer.sin_addr, client, sizeof(client));
-    const int on = 1;
-    setsockopt(connection, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-    const std::lock_guard lock(mutex_);
-    connections_.push_back(connection);
-    threads_.emplace_back([this, connection, client = std::string(client)] {
-      if (on_thread_start != nullptr) {
-        on_thread_start();
-      }
-      Serve(connection, client);
-    });
-  }
-}
-
-void FakeStore::Serve(int connection, const std::string& client) {
-  std::string buffer;
-  for (;;) {
-    StoreRequest request;
-    if (!ReadRequest(connection, buffer, request)) {
-      break;
-    }
-    request.client = client;
-    std::function<Fault(const StoreRequest&)> plan;
-    {
-      const std::lock_guard lock(mutex_);
-      plan = plan_;
-      log_.push_back(request);
-      log_.back().body.clear();
-    }
-    const Fault fault = plan ? plan(request) : Fault{};
-    StoreReply reply;
-    if (fault.apply) {
-      reply = Handle(request, fault);
-    }
-    std::this_thread::sleep_for(fault.delay);
-    const bool sent =
-        fault.answer && Send(connection, Serialize(fault.reply.value_or(reply),
-                                                   request.method == "HEAD"));
-    ++answered_;
-    if (!sent) {
-      break;
-    }
-    if (fault.last) {
-      ReadRequest(connection, buffer, request);
-      break;
-    }
-  }
-  const std::lock_guard lock(mutex_);
-  for (int& known : connections_) {
-    if (known == connection) {
-      known = -1;
-    }
-  }
-  close(connection);
-}
+// ---- What it does -----------------------------------------------------------
 
 StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
-  StoreReply reply;
-  const auto token = request.headers.find("x-amz-rdma-token");
-  TokenInfo info;
-  if (request.method == "PUT" && nic_ && token != request.headers.end() &&
-      DecodeToken(token->second, info)) {
-    request.body = nic_->Read(info);
-    if (request.body.size() != info.size) {
-      // A failed RDMA READ is an error on the server too.
-      reply = ErrorReply(500, "InternalError");
-      reply.headers["x-amz-rdma-reply"] = "500";
-      return reply;
+  bool has_moved = false;
+  if (request.method == "PUT" && nic_ != nullptr) {
+    if (const auto token = ParseToken(request.Header(kTokenHeader))) {
+      request.body = nic_->Read(*token);
+      if (request.body.size() != token->size) {
+        // A failed RDMA READ is an error on the server, too.
+        StoreReply reply = ErrorReply(500, "InternalError");
+        reply.headers[kReplyHeader] = "500";
+        return reply;
+      }
+      has_moved = true;
     }
-    reply.headers["x-amz-rdma-reply"] = "200";
   }
 
   const std::lock_guard lock(mutex_);
-  if (request.method == "GET" && request.Has("list-type")) {
-    return List(request);
+  StoreReply reply;
+  if (request.Has("uploads") || request.Has("uploadId")) {
+    reply = HandleUpload(request);
+  } else if (request.key.empty()) {
+    reply = HandleBucket(request);
+  } else {
+    reply = HandleObject(request, fault);
   }
-  if (request.method == "GET" && request.Has("versioning")) {
+  if (has_moved && reply.status == 200) {
+    reply.headers[kReplyHeader] = "200";
+  }
+  return reply;
+}
+
+StoreReply FakeStore::HandleBucket(const StoreRequest& request) {
+  StoreReply reply;
+  if (request.Has("versioning")) {
     reply.body = "<VersioningConfiguration>";
     if (!versioning_.empty()) {
       reply.body += "<Status>" + versioning_ + "</Status>";
     }
     reply.body += "</VersioningConfiguration>";
-    return reply;
+  } else if (request.Has("list-type")) {
+    reply.body =
+        "<ListBucketResult><IsTruncated>false</IsTruncated>"
+        "<EncodingType>url</EncodingType>";
+    const std::string prefix =
+        request.Has("prefix") ? request.query.at("prefix") : "";
+    for (const auto& [key, data] : objects_) {
+      if (key.starts_with(prefix)) {
+        reply.body += "<Contents><Key>" + UriEncodePath(key) +
+                      "</Key><LastModified>2026-01-01T00:00:00.000Z"
+                      "</LastModified><Size>" +
+                      std::to_string(data.size()) + "</Size></Contents>";
+      }
+    }
+    reply.body += "</ListBucketResult>";
   }
-  if (request.method == "POST" && request.Has("uploads")) {
+  return reply;
+}
+
+StoreReply FakeStore::HandleUpload(StoreRequest& request) {
+  StoreReply reply;
+  if (request.Has("uploads")) {
     const std::string id = "upload-" + std::to_string(next_upload_++);
     uploads_[id].key = request.key;
     reply.body =
@@ -314,82 +423,74 @@ StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
         id + "</UploadId></InitiateMultipartUploadResult>";
     return reply;
   }
-  if (request.Has("uploadId")) {
-    const auto upload = uploads_.find(request.query["uploadId"]);
-    if (upload == uploads_.end()) {
-      return ErrorReply(404, "NoSuchUpload");
-    }
-    if (request.method == "POST") {
-      return Complete(request);
-    }
-    if (request.method == "DELETE") {
-      uploads_.erase(upload);
-      reply.status = 204;
-    } else if (request.method == "PUT") {
-      const int part = std::stoi(request.query["partNumber"]);
-      reply.headers["ETag"] = FakeEtag(request.body);
-      upload->second.parts[part] = std::move(request.body);
-    }
-    return reply;
+  const std::string id = request.query.at("uploadId");
+  if (!uploads_.contains(id)) {
+    return ErrorReply(404, "NoSuchUpload");
   }
-  if (request.method == "PUT") {
-    reply.headers["ETag"] = FakeEtag(request.body);
-    objects_[request.key] = std::move(request.body);
-    if (!versioning_.empty()) {
-      reply.headers["x-amz-version-id"] = "some-version";
-    }
-  } else if (request.method == "DELETE") {
-    objects_.erase(request.key);
+  if (request.method == "POST") {
+    return Complete(id);
+  }
+  if (request.method == "DELETE") {
+    uploads_.erase(id);
     reply.status = 204;
-    if (!versioning_.empty() && !request.Has("versionId")) {
-      reply.headers["x-amz-delete-marker"] = "true";
-    }
-  } else if (!request.key.empty()) {
-    return Get(request, fault);
+  } else if (request.method == "PUT") {
+    const int part = std::stoi(request.query.at("partNumber"));
+    reply.headers["ETag"] = FakeEtag(request.body);
+    uploads_[id].parts[part] = std::move(request.body);
   }
   return reply;
 }
 
-// GET and HEAD of an object. Runs under the mutex.
+StoreReply FakeStore::HandleObject(StoreRequest& request, const Fault& fault) {
+  const bool has_versions = !versioning_.empty();
+  StoreReply reply;
+  if (request.method == "PUT") {
+    reply.headers["ETag"] = FakeEtag(request.body);
+    if (has_versions) {
+      reply.headers["x-amz-version-id"] = "some-version";
+    }
+    objects_[request.key] = std::move(request.body);
+    return reply;
+  }
+  if (request.method == "DELETE") {
+    objects_.erase(request.key);
+    reply.status = 204;
+    if (has_versions && !request.Has("versionId")) {
+      reply.headers["x-amz-delete-marker"] = "true";
+    }
+    return reply;
+  }
+  return Get(request, fault);
+}
+
+// Serves GET and HEAD.
 StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
   const auto found = objects_.find(request.key);
   if (found == objects_.end()) {
     return ErrorReply(404, "NoSuchKey");
   }
   const std::string& data = found->second;
-  StoreReply reply;
-  reply.headers["ETag"] = FakeEtag(data);
-  if (const auto match = request.headers.find("if-match");
-      match != request.headers.end() && match->second != FakeEtag(data)) {
+  const std::string etag = FakeEtag(data);
+  const std::string wanted_etag = request.Header("if-match");
+  if (!wanted_etag.empty() && wanted_etag != etag) {
     return ErrorReply(412, "PreconditionFailed");
   }
+  StoreReply reply;
+  reply.headers["ETag"] = etag;
   if (request.method == "HEAD") {
     reply.content_length = std::to_string(data.size());
     return reply;
   }
   reply.body = data;
-  if (const auto range = request.headers.find("range");
-      range != request.headers.end()) {
-    unsigned long long first = 0;
-    unsigned long long last = 0;
-    if (sscanf(range->second.c_str(), "bytes=%llu-%llu", &first, &last) != 2 ||
-        first >= data.size()) {
-      return ErrorReply(416, "InvalidRange");
-    }
-    reply.status = 206;
-    reply.body = data.substr(first, last - first + 1);
-    reply.headers["Content-Range"] =
-        StrFormat("bytes %llu-%llu/%zu", first, first + reply.body.size() - 1,
-                  data.size());
+  if (const std::string range = request.Header("range"); !range.empty()) {
+    reply = ReplyWithRange(reply, range);
   }
-  const auto token = request.headers.find("x-amz-rdma-token");
-  TokenInfo info;
-  if (nic_ && token != request.headers.end() &&
-      DecodeToken(token->second, info)) {
+  const auto token = ParseToken(request.Header(kTokenHeader));
+  if (nic_ != nullptr && token && reply.status / 100 == 2) {
     // Like real servers, it reports success even if the RDMA WRITE failed.
     const uint64_t size = fault.rdma_bytes.value_or(reply.body.size());
-    nic_->Write(info, std::string_view(reply.body).substr(0, size));
-    reply.headers["x-amz-rdma-reply"] = std::to_string(reply.status);
+    nic_->Write(*token, std::string_view(reply.body).substr(0, size));
+    reply.headers[kReplyHeader] = std::to_string(reply.status);
     reply.headers["x-amz-rdma-bytes-transferred"] =
         std::to_string(reply.body.size());
     reply.body.clear();
@@ -397,37 +498,18 @@ StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
   return reply;
 }
 
-StoreReply FakeStore::List(const StoreRequest& request) {
-  StoreReply reply;
-  reply.body =
-      "<ListBucketResult><IsTruncated>false</IsTruncated>"
-      "<EncodingType>url</EncodingType>";
-  const std::string prefix =
-      request.Has("prefix") ? request.query.at("prefix") : "";
-  for (const auto& [key, data] : objects_) {
-    if (key.starts_with(prefix)) {
-      reply.body += "<Contents><Key>" + UriEncode(key, true) +
-                    "</Key><LastModified>2026-01-01T00:00:00.000Z"
-                    "</LastModified><Size>" +
-                    std::to_string(data.size()) + "</Size></Contents>";
-    }
-  }
-  reply.body += "</ListBucketResult>";
-  return reply;
-}
-
-StoreReply FakeStore::Complete(const StoreRequest& request) {
-  const auto upload = uploads_.find(request.query.at("uploadId"));
+StoreReply FakeStore::Complete(const std::string& upload_id) {
+  const Upload& upload = uploads_.at(upload_id);
   std::string data;
-  for (const auto& [number, part] : upload->second.parts) {
+  for (const auto& [number, part] : upload.parts) {
     data += part;
   }
-  objects_[upload->second.key] = data;
+  objects_[upload.key] = data;
   StoreReply reply;
   reply.body = "<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>" +
-               XmlEscape(upload->second.key) + "</Key><ETag>" + FakeEtag(data) +
+               XmlEscape(upload.key) + "</Key><ETag>" + FakeEtag(data) +
                "</ETag></CompleteMultipartUploadResult>";
-  uploads_.erase(upload);
+  uploads_.erase(upload_id);
   return reply;
 }
 

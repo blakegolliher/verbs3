@@ -33,37 +33,50 @@ find_path(VERBS_INCLUDE infiniband/mlx5dv.h REQUIRED)
 add_library(core STATIC
   src/arrival.cc
   src/bench.cc
+  src/bench_cleanup.cc
   src/bench_report.cc
   src/bench_source.cc
   src/buffer.cc
   src/cancel.cc
   src/check.cc
   src/counters.cc
+  src/cp.cc
+  src/cpu_usage.cc
   src/download.cc
   src/engine.cc
   src/file.cc
   src/io_pool.cc
   src/latency_histogram.cc
+  src/listing.cc
   src/local_files.cc
   src/memory_limits.cc
   src/nic.cc
-  src/ops.cc
   src/options.cc
+  src/path_check.cc
   src/plan.cc
+  src/progress.cc
   src/protocol.cc
   src/range.cc
   src/rdma.cc
+  src/request_log.cc
   src/route.cc
-  src/s3.cc
+  src/run_state.cc
+  src/run_stats.cc
   src/s3_config.cc
+  src/s3_connection.cc
+  src/s3_message.cc
+  src/s3_operations.cc
   src/s3_url.cc
   src/scratch.cc
   src/session.cc
   src/signing.cc
+  src/slot_buffer.cc
+  src/sync.cc
   src/transfer.cc
   src/upload.cc
   src/util.cc
   src/verbs_loader.cc
+  src/worker.cc
   src/xml.cc)
 target_compile_options(core PRIVATE ${WARNINGS})
 target_include_directories(core PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -81,8 +94,8 @@ enable_testing()
 # Every header must compile alone. The second list is what the command line and the planning are made of. It has to do
 # without libcurl, so that those can be tested, and read, without the network.
 file(GLOB HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
-set(HEADERS_WITHOUT_CURL buffer commands counters file local_files memory_limits nic options plan protocol rdma route
-  s3_config s3_url signing util xml)
+set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage file listing local_files memory_limits nic options path_check
+  plan protocol rdma route run_stats s3_config s3_url session signing sync util xml)
 set(HEADER_CHECKS)
 foreach(header ${HEADERS})
   get_filename_component(name ${header} NAME_WE)
@@ -109,9 +122,9 @@ foreach(t revoked faults soak) # these need an object store and an RDMA NIC
 endforeach()
 
 # Offline tests with a fake store and a fake NIC
-add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_store.cc
+add_library(test_support STATIC tests/support/fake_home.cc tests/support/fake_nic.cc tests/support/fake_store.cc
   tests/support/fake_system.cc tests/support/locked_memory.cc tests/support/temporary_directory.cc
-  tests/support/testing_main.cc)
+  tests/support/testing.cc tests/support/testing_main.cc)
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)

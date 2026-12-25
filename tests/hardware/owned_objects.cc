@@ -2,9 +2,16 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "hardware/owned_objects.h"
 
+#include <cinttypes>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <mutex>
+#include <string>
 
-#include "ops.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "s3_operations.h"
 #include "scratch.h"
 #include "util.h"
 
@@ -16,11 +23,12 @@ constexpr int kDeleteAttempts = 3;
 std::string RandomId() {
   uint64_t id = 0;
   FillRandom(&id, sizeof(id));
-  return StrFormat("%016llx", static_cast<unsigned long long>(id));
+  return StrFormat("%016" PRIx64, id);
 }
 
-// Returns why the object may still exist, or nothing if it is gone.
-std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
+// Returns why the object may still exist, or an empty string if it is gone.
+std::string DeleteAndConfirm(S3Connection& connection,
+                             const std::string& bucket,
                              const std::string& key) {
   S3Request request;
   request.bucket = bucket;
@@ -44,12 +52,12 @@ std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
 
 }  // namespace
 
-OwnedObjects::OwnedObjects(const S3Config& config, const S3Url& parent,
+OwnedObjects::OwnedObjects(const S3Config* config, const S3Url& parent,
                            const std::string& test)
-    : config_(config),
+    : config_(*config),
       bucket_(parent.bucket),
       prefix_(parent.key + test + "-" + RandomId() + "/") {
-  S3Conn connection(config_, 0);
+  S3Connection connection(&config_, 0);
   RequireUnversionedBucket(connection, bucket_, prefix_);
   // Somebody has to find them if this process gets killed.
   std::printf("The objects of this run are below s3://%s/%s\n", bucket_.c_str(),
@@ -73,7 +81,7 @@ bool OwnedObjects::DeleteAll() {
   if (keys_.empty()) {
     return true;
   }
-  S3Conn connection(config_, 0);
+  S3Connection connection(&config_, 0);
   size_t left = 0;
   for (const std::string& key : keys_) {
     const std::string problem = DeleteAndConfirm(connection, bucket_, key);

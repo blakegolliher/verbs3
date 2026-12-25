@@ -2,20 +2,23 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // One connection: which requests it sends, and how to read an answer.
-#include "s3.h"
+#include <curl/curl.h>
 
 #include <atomic>
+#include <cstddef>
 #include <string>
 
-#include "ops.h"
-#include "support/fake_nic.h"
+#include "s3_config.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "s3_operations.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
 
 namespace verbs3 {
 namespace {
 
-S3Request Request(const std::string& method, const Payload& payload) {
+S3Request MakeRequest(const std::string& method, const Payload& payload) {
   S3Request request;
   request.method = method;
   request.bucket = "bucket";
@@ -24,76 +27,76 @@ S3Request Request(const std::string& method, const Payload& payload) {
   return request;
 }
 
-// W19.01: libcurl would leave such a body out, or put the answer where nobody
+// Libcurl would leave such a body out, or put the answer where nobody
 // looks for it. So these requests must not get as far as the server.
 TEST(RequestsCarryOnlyWhatTheirMethodCan) {
   FakeStore store;
   const S3Config config = store.Config();
-  S3Conn connection(config, 0);
-  char data[4] = {'d', 'a', 't', 'a'};
-  const HttpUpload upload{data, sizeof(data)};
-  const HttpDownload download{data, sizeof(data)};
-  const RdmaTransfer rdma{"token", sizeof(data)};
+  S3Connection connection(&config, 0);
+  std::string data = "data";
+  const HttpUpload upload{data.data(), data.size()};
+  const HttpDownload download{data.data(), data.size()};
+  const RdmaTransfer rdma{"token", data.size()};
 
   for (const char* method : {"GET", "HEAD", "DELETE"}) {
-    EXPECT_ERROR(connection.Run(Request(method, upload)), "can't carry");
+    EXPECT_ERROR(connection.Run(MakeRequest(method, upload)), "can't carry");
   }
   for (const char* method : {"PUT", "POST", "HEAD", "DELETE"}) {
-    EXPECT_ERROR(connection.Run(Request(method, download)), "can't carry");
+    EXPECT_ERROR(connection.Run(MakeRequest(method, download)), "can't carry");
   }
   for (const char* method : {"POST", "HEAD", "DELETE"}) {
-    EXPECT_ERROR(connection.Run(Request(method, rdma)), "can't carry");
+    EXPECT_ERROR(connection.Run(MakeRequest(method, rdma)), "can't carry");
   }
   // There is nothing to move, or no way to do it.
   for (const char* method : {"GET", "PUT"}) {
-    EXPECT_ERROR(connection.Run(Request(method, RdmaTransfer{"token", 0})),
+    EXPECT_ERROR(connection.Run(MakeRequest(method, RdmaTransfer{"token", 0})),
                  "can't carry");
-    EXPECT_ERROR(connection.Run(Request(method, RdmaTransfer{"", 4})),
+    EXPECT_ERROR(connection.Run(MakeRequest(method, RdmaTransfer{"", 4})),
                  "can't carry");
   }
-  EXPECT_ERROR(connection.Run(Request("PUT", HttpUpload{nullptr, 4})),
+  EXPECT_ERROR(connection.Run(MakeRequest("PUT", HttpUpload{nullptr, 4})),
                "can't carry");
-  EXPECT_ERROR(connection.Run(Request("GET", HttpDownload{nullptr, 4})),
+  EXPECT_ERROR(connection.Run(MakeRequest("GET", HttpDownload{nullptr, 4})),
                "can't carry");
   EXPECT(store.log().empty());
 
   // The same connection still does everything that makes sense.
-  EXPECT(connection.Run(Request("PUT", upload)).HttpSucceeded());
+  EXPECT(connection.Run(MakeRequest("PUT", upload)).HttpSucceeded());
   EXPECT(store.objects().at("object") == "data");
   data[0] = 'x';
-  EXPECT_EQ(connection.Run(Request("GET", download)).downloaded, 4u);
-  EXPECT(std::string(data, 4) == "data");
-  EXPECT(
-      connection.Run(Request("PUT", HttpUpload{nullptr, 0})).HttpSucceeded());
+  EXPECT_EQ(connection.Run(MakeRequest("GET", download)).downloaded, 4u);
+  EXPECT_EQ(data, "data");
+  EXPECT(connection.Run(MakeRequest("PUT", HttpUpload{nullptr, 0}))
+             .HttpSucceeded());
   EXPECT(store.objects().at("object").empty());
-  EXPECT_EQ(connection.Run(Request("GET", HttpDownload{nullptr, 0})).status,
+  EXPECT_EQ(connection.Run(MakeRequest("GET", HttpDownload{nullptr, 0})).status,
             200);
   for (const char* method : {"HEAD", "GET", "DELETE"}) {
-    EXPECT(connection.Run(Request(method, NoPayload{})).HttpSucceeded());
+    EXPECT(connection.Run(MakeRequest(method, NoPayload{})).HttpSucceeded());
   }
 }
 
-// W04.03, W05.02, W08.02: libcurl would send a request again by itself, over a
+// Libcurl would send a request again by itself, over a
 // new connection. The server can have done the work of the first one already,
 // or still be at it, so only the caller can decide what happens next. Old
 // versions of libcurl can't be stopped. Then the second answer must not count.
 TEST(LostRequestIsNotRepeatedInSecret) {
-  const size_t sent = LIBCURL_VERSION_NUM >= 0x075000 ? 1 : 2;
+  constexpr size_t kSent = LIBCURL_VERSION_NUM >= 0x075000 ? 1 : 2;
   for (const char* method : {"GET", "HEAD", "PUT", "POST", "DELETE"}) {
     FakeStore store;
     const S3Config config = store.Config();
-    S3Conn connection(config, 0);
+    S3Connection connection(&config, 0);
     // libcurl does it only on a connection that has worked before.
-    EXPECT_EQ(connection.Run(Request("GET", NoPayload{})).status, 404);
+    EXPECT_EQ(connection.Run(MakeRequest("GET", NoPayload{})).status, 404);
 
-    std::atomic<bool> closed = false;
-    store.set_faults([&](const StoreRequest&) {
+    std::atomic<bool> has_closed = false;
+    store.set_faults([&](const StoreRequest& /*request*/) {
       Fault fault;
-      fault.answer = closed.exchange(true);
+      fault.answer = has_closed.exchange(true);
       return fault;
     });
-    const S3Response lost = connection.Run(Request(method, NoPayload{}));
-    EXPECT_EQ(store.log().size(), 1 + sent);
+    const S3Response lost = connection.Run(MakeRequest(method, NoPayload{}));
+    EXPECT_EQ(store.log().size(), 1 + kSent);
     EXPECT_EQ(lost.status, 0);
     EXPECT(!lost.HttpSucceeded());
     EXPECT(Classify(lost) == Answer::kUnclear);
@@ -101,29 +104,28 @@ TEST(LostRequestIsNotRepeatedInSecret) {
 
     // The next request is not affected.
     store.set_faults(nullptr);
-    EXPECT(connection.Run(Request("DELETE", NoPayload{})).HttpSucceeded());
+    EXPECT(connection.Run(MakeRequest("DELETE", NoPayload{})).HttpSucceeded());
   }
 }
 
-// W05.02
 TEST(CompletionWithoutAnAnswerIsUnknown) {
   FakeStore store;
   const S3Config config = store.Config();
-  S3Conn connection(config, 0);
+  S3Connection connection(&config, 0);
   const std::string id = CreateUpload(connection, "bucket", "object");
-  S3Request part = Request("PUT", HttpUpload{"data", 4});
+  S3Request part = MakeRequest("PUT", HttpUpload{"data", 4});
   part.query = {{"partNumber", "1"}, {"uploadId", id}};
   const std::string etag = connection.Run(part).Header("etag");
 
-  std::atomic<bool> closed = false;
-  store.set_faults([&](const StoreRequest&) {
+  std::atomic<bool> has_closed = false;
+  store.set_faults([&](const StoreRequest& /*request*/) {
     Fault fault;
-    fault.answer = closed.exchange(true);
+    fault.answer = has_closed.exchange(true);
     return fault;
   });
   EXPECT_ERROR(CompleteUpload(connection, "bucket", "object", id, {etag}),
                "it is unknown whether");
-  EXPECT(store.objects().at("object") == "data");  // it was completed
+  EXPECT(store.objects().at("object") == "data");  // It was completed.
 }
 
 // The connection can break after the request was sent, and then the address of
@@ -138,30 +140,31 @@ TEST(SentRequestIsUnclearAlsoIfItsAddressIsGone) {
   EXPECT(!Retryable(response, true));
 }
 
-// W05.02: what never left can't have had an effect.
+// What never left can't have had an effect.
 TEST(RequestWithoutAConnectionIsNotUnclear) {
   S3Config config;
   {
     const FakeStore store;
     config = store.Config();
-  }  // nobody listens on that port any more
-  S3Conn connection(config, 0);
-  const S3Response response = connection.Run(Request("PUT", NoPayload{}));
+  }
+  // Nobody listens on that port any more.
+  S3Connection connection(&config, 0);
+  const S3Response response = connection.Run(MakeRequest("PUT", NoPayload{}));
   EXPECT_EQ(response.status, 0);
   EXPECT(Classify(response) == Answer::kTransientError);
 }
 
-// W19.01
 TEST(HeaderNamesHaveNoCase) {
   FakeStore store;
-  store.set_faults([](const StoreRequest&) {
+  store.set_faults([](const StoreRequest& /*request*/) {
     Fault fault;
-    fault.reply = StoreReply{200, {{"X-Amz-Mixed-CASE", "Value"}}, "", {}};
+    fault.reply = EmptyReply(200);
+    fault.reply->headers["X-Amz-Mixed-CASE"] = "Value";
     return fault;
   });
   const S3Config config = store.Config();
-  S3Conn connection(config, 0);
-  const S3Response response = connection.Run(Request("GET", NoPayload{}));
+  S3Connection connection(&config, 0);
+  const S3Response response = connection.Run(MakeRequest("GET", NoPayload{}));
   for (const char* name :
        {"x-amz-mixed-case", "X-AMZ-MIXED-CASE", "X-Amz-Mixed-CASE"}) {
     EXPECT_EQ(response.Header(name), "Value");
@@ -169,38 +172,42 @@ TEST(HeaderNamesHaveNoCase) {
   EXPECT_EQ(response.Header("x-amz-mixed"), "");
 }
 
-// When can a transfer by RDMA be trusted?
 TEST(RdmaNeedsAConfirmation) {
   struct Case {
-    const char* what;
-    long status;
-    const char* reply;  // empty: no such header
-    const char* bytes;  // the same
-    bool put;
-    bool accepted;
+    const char* description;
+    Transfer direction;
+    int status;
+    // Of the headers for RDMA. Empty if there is no such header.
+    const char* reply;
+    const char* bytes;
+    bool is_accepted;
   };
+  constexpr Transfer kUpload = Transfer::kUpload;
+  constexpr Transfer kDownload = Transfer::kDownload;
   const Case cases[] = {
-      {"GET confirmed", 200, "200", "4096", false, true},
-      {"GET without a byte count", 200, "200", "", false, false},
-      {"GET with too few bytes", 200, "200", "4095", false, false},
-      {"PUT without a byte count", 200, "200", "", true, true},
-      {"PUT with too few bytes", 200, "200", "0", true, false},
-      {"token ignored", 200, "", "", true, false},
-      {"declined behind HTTP 200", 200, "501", "", true, false},
-      {"HTTP error", 500, "200", "4096", false, false},
+      {"GET confirmed", kDownload, 200, "200", "4096", true},
+      {"GET without a byte count", kDownload, 200, "200", "", false},
+      {"GET with too few bytes", kDownload, 200, "200", "4095", false},
+      {"PUT without a byte count", kUpload, 200, "200", "", true},
+      {"PUT with too few bytes", kUpload, 200, "200", "0", false},
+      {"token ignored", kUpload, 200, "", "", false},
+      {"declined behind HTTP 200", kUpload, 200, "501", "", false},
+      {"HTTP error", kDownload, 500, "200", "4096", false},
   };
-  for (const Case& c : cases) {
+  for (const Case& test_case : cases) {
     S3Response response;
-    response.status = c.status;
-    if (*c.reply != '\0') {
-      response.headers["x-amz-rdma-reply"] = c.reply;
+    response.status = test_case.status;
+    if (*test_case.reply != '\0') {
+      response.headers["x-amz-rdma-reply"] = test_case.reply;
     }
-    if (*c.bytes != '\0') {
-      response.headers["x-amz-rdma-bytes-transferred"] = c.bytes;
+    if (*test_case.bytes != '\0') {
+      response.headers["x-amz-rdma-bytes-transferred"] = test_case.bytes;
     }
-    const bool accepted = RdmaProblem(response, c.put, 4096).empty();
-    EXPECT_EQ(std::string(c.what) + (accepted ? ": yes" : ": no"),
-              std::string(c.what) + (c.accepted ? ": yes" : ": no"));
+    const bool is_accepted =
+        RdmaProblem(response, test_case.direction, 4096).empty();
+    const std::string description = test_case.description;
+    EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
+              description + (test_case.is_accepted ? ": yes" : ": no"));
   }
 }
 

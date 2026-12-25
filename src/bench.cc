@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-//
-// verbs3 bench: memory to memory, no disk
-#include <sys/resource.h>
-#include <unistd.h>
+#include "bench.h"
 
 #include <algorithm>
-#include <atomic>
-#include <fstream>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <functional>
-#include <mutex>
 #include <optional>
+#include <string>
+#include <thread>
+#include <vector>
 
+#include "bench_cleanup.h"
 #include "bench_report.h"
 #include "bench_source.h"
-#include "commands.h"
+#include "cancel.h"
+#include "cpu_usage.h"
 #include "engine.h"
-#include "ops.h"
+#include "plan.h"
+#include "protocol.h"
+#include "run_stats.h"
 #include "s3_url.h"
 #include "scratch.h"
 #include "session.h"
+#include "source.h"
 #include "thread.h"
 #include "transfer.h"
 #include "util.h"
@@ -28,298 +35,165 @@ namespace verbs3 {
 
 namespace {
 
-// Deleting the objects takes a few seconds, unless the server is in trouble.
-constexpr double kCleanupSeconds = 300;
+// The objects are at least this much, so that they aren't one hot spot.
+constexpr uint64_t kMinBytes = 16384 * kMib;
 
-// The CPU time since the start of the machine, or of the process, in seconds
-struct CpuTime {
-  double at = 0;  // when this was
-  CpuCores used;  // seconds, not cores
-};
+// The objects are at least this many times as many as requests are in flight.
+// So two requests for the same one at the same time are rare.
+constexpr size_t kMinObjectsPerSlot = 2;
 
-// Nothing if the system doesn't tell
-std::optional<CpuTime> ReadCpuTime() noexcept {
-  try {
-    std::ifstream f("/proc/stat");
-    std::string name;
-    double v[8] = {};  // user nice system idle iowait irq softirq steal
-    f >> name;
-    for (double& x : v) {
-      f >> x;
-    }
-    rusage u{};
-    if (!f || name != "cpu" || getrusage(RUSAGE_SELF, &u) != 0) {
-      return std::nullopt;
-    }
-    const double hz = static_cast<double>(sysconf(_SC_CLK_TCK));
-    const auto sec = [](const timeval& t) {
-      return static_cast<double>(t.tv_sec) +
-             static_cast<double>(t.tv_usec) / 1e6;
-    };
-    return CpuTime{Now(),
-                   {(v[0] + v[1]) / hz, v[2] / hz, (v[5] + v[6]) / hz,
-                    sec(u.ru_utime) + sec(u.ru_stime)}};
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-}
-
-std::optional<CpuCores> CoresBetween(const std::optional<CpuTime>& a,
-                                     const std::optional<CpuTime>& b) {
-  if (!a || !b || b->at <= a->at) {
-    return std::nullopt;
-  }
-  const double seconds = b->at - a->at;
-  return CpuCores{(b->used.user - a->used.user) / seconds,
-                  (b->used.kernel - a->used.kernel) / seconds,
-                  (b->used.interrupts - a->used.interrupts) / seconds,
-                  (b->used.process - a->used.process) / seconds};
-}
-
-// `time` is called again and again, because it can change when the phase is
-// cancelled.
-template <typename Time>
-void SleepUntil(Time time) {
+// Sleeps until `time()`. Calls it again and again, because the time can change
+// when the phase is cancelled.
+void SleepUntil(const std::function<double()>& time) {
+  constexpr double kMaxStep = 0.05;
   for (double left = time() - Now(); left > 0; left = time() - Now()) {
-    usleep(static_cast<useconds_t>(std::clamp(left * 1e6, 1.0, 50000.0)));
+    std::this_thread::sleep_for(
+        std::chrono::duration<double>(std::min(left, kMaxStep)));
   }
 }
 
-// Deletes objects of the benchmark
-class DeleteSource : public Source {
+// Measures the CPU use of a phase, on a thread of its own.
+class CpuSampler {
  public:
-  // of the object with this number, from 0 to count - 1
-  using Name = std::function<BenchSource::Version(size_t number)>;
-  DeleteSource(const std::string& bucket, size_t count, Name name)
-      : bucket_(bucket), count_(count), name_(std::move(name)) {}
+  // `source` must outlive this. Throws Error.
+  explicit CpuSampler(const BenchSource* source)
+      : thread_(StartThread([this, source] {
+          SleepUntil([source] { return source->start_time(); });
+          before_ = SampleCpu();
+          SleepUntil([source] { return source->deadline(); });
+          after_ = SampleCpu();
+        })) {}
+  CpuSampler(const CpuSampler&) = delete;
+  CpuSampler& operator=(const CpuSampler&) = delete;
 
-  bool UsesBuffers() const override { return false; }
-
-  bool Next(Task& t, char*) override {
-    const size_t n = next_++;
-    if (n >= count_) {
-      return false;
-    }
-    t.req.method = "DELETE";
-    t.req.bucket = bucket_;
-    const BenchSource::Version object = name_(n);
-    t.req.key = object.key;
-    if (!object.id.empty()) {
-      t.req.query = {{"versionId", object.id}};
-    }
-    return true;
+  // Waits for the end of the phase. Call this only once.
+  std::optional<CpuUsage> Wait() {
+    thread_.join();
+    return CoresBetween(before_, after_);
   }
-
-  FinishAction Finish(Task& t, const S3Response& r, char*) override {
-    if (const std::string problem = KeptVersionProblem(r);
-        t.req.query.empty() && !problem.empty()) {
-      Failed(problem);
-    }
-    return FinishAction::kComplete;
-  }
-
-  // the others still have to go
-  bool Tolerate(const Task&, const S3Response& r,
-                const std::string& problem) override {
-    if (r.status != 404) {  // it is gone already
-      Failed(problem);
-    }
-    return true;
-  }
-
-  size_t count() const { return count_; }
-  // Not before the run is over
-  size_t failures() const { return failures_; }
-  const std::string& first_problem() const { return first_problem_; }
 
  private:
-  void Failed(const std::string& problem) {
-    const std::lock_guard lock(mutex_);
-    if (failures_++ == 0) {
-      first_problem_ = problem;
-    }
-  }
-
-  const std::string bucket_;
-  const size_t count_;
-  const Name name_;
-  std::atomic<size_t> next_{0};
-  std::mutex mutex_;
-  size_t failures_ = 0;  // guarded by mutex_, like the next one
-  std::string first_problem_;
+  std::optional<CpuSample> before_;
+  std::optional<CpuSample> after_;
+  // Last, because it uses the others.
+  std::jthread thread_;
 };
 
-// Runs also after Ctrl-C. Returns what went wrong. `names` tells the user where
-// the objects are.
-std::string RunDeletes(Engine& engine, DeleteSource& source,
-                       const std::string& names) {
-  try {
-    engine.CleanUp(source, kCleanupSeconds);
-  } catch (const std::exception& e) {
-    return StrFormat("could not delete all of the %zu", source.count()) +
-           names + e.what();
-  }
-  if (source.failures()) {
-    return StrFormat("could not delete %zu of %zu", source.failures(),
-                     source.count()) +
-           names + source.first_problem();
-  }
-  return "";
-}
-
-// Deletes every object that the benchmark may have written. Returns what went
-// wrong.
-std::string DeleteObjects(Engine& engine, const BenchSource& bench,
-                          const S3Url& url) {
-  const std::string names = " objects whose names start with s3://" +
-                            url.bucket + "/" + bench.prefix() + ": ";
-  if (const auto& versions = bench.versions(); !versions.empty()) {
-    DeleteSource source(url.bucket, versions.size(),
-                        [&](size_t n) { return versions[n]; });
-    const std::string problem = RunDeletes(engine, source, names);
-    // Without its ID, nobody can delete a version, except by deleting versions
-    // of which nobody knows whose they are.
-    const size_t unknown = bench.unknown_versions();
-    if (unknown == 0) {
-      return problem;
-    }
-    return problem + (problem.empty() ? "" : "; and ") +
-           StrFormat("up to %zu more versions may be left of", unknown) +
-           names + "the server didn't say which ones these uploads created";
-  }
-
-  DeleteSource all(url.bucket, bench.attempted(), [&](size_t n) {
-    return BenchSource::Version{bench.KeyOf(n), ""};
-  });
-  const std::string problem = RunDeletes(engine, all, names);
-  const std::vector<size_t>& in_doubt = bench.in_doubt();
-  if (in_doubt.empty()) {
-    return problem;
-  }
-  const double later = Now() + kLateUpload;
-  SleepUntil([later] { return later; });
-  DeleteSource late(url.bucket, in_doubt.size(), [&](size_t n) {
-    return BenchSource::Version{bench.KeyOf(in_doubt[n]), ""};
-  });
-  return FirstNonEmpty({problem, RunDeletes(engine, late, names)});
-}
-
-PhaseResult RunPhase(const Options& opt, const Session& s, Engine& engine,
-                     BenchSource& source, Transport transport, bool put) {
+PhaseResult RunPhase(const Options& options, const Session& session,
+                     Engine& engine, BenchSource& source, Transport transport,
+                     Transfer direction) {
   PhaseResult result;
-  result.name = std::string(NameOf(transport)) + (put ? " PUT" : " GET");
-  result.seconds = opt.duration;
-  printf("%s for %.0f s...\n", result.name.c_str(), opt.duration);
+  result.name = std::string(NameOf(transport)) +
+                (direction == Transfer::kUpload ? " PUT" : " GET");
+  result.seconds = options.duration;
+  printf("%s for %.0f s...\n", result.name.c_str(), options.duration);
   fflush(stdout);
 
   engine.SetTransport(transport);
-  source.StartPhase(put, opt.warmup, opt.duration);
-  std::optional<CpuTime> at_start, at_deadline;
-  std::jthread sampler = StartThread([&] {
-    SleepUntil([&] { return source.start_time(); });
-    at_start = ReadCpuTime();
-    SleepUntil([&] { return source.deadline(); });
-    at_deadline = ReadCpuTime();
-  });
+  source.StartPhase(direction, options.warmup, options.duration);
+  CpuSampler sampler(&source);
   RunStats stats;
   try {
-    stats = RunTransfer(opt, s, engine, source, nullptr,
+    stats = RunTransfer(options, session, engine, source, std::nullopt,
                         "this phase, with its warm-up and its end");
   } catch (...) {
-    source.Cancel();  // otherwise the sampler goes on until the deadline
+    source.Cancel();  // Otherwise the sampler goes on until the deadline.
     throw;
   }
-  sampler.join();
   PrintRetries(stats.retries);
   result.counts = source.Counts();
-  result.cpu = CoresBetween(at_start, at_deadline);
+  result.cores = sampler.Wait();
   result.retries = stats.retries.retries;
   return result;
 }
 
-std::vector<PhaseResult> RunPhases(const Options& opt, const Session& s,
-                                   Engine& engine, BenchSource& source) {
+std::vector<PhaseResult> RunPhases(const Options& options,
+                                   const Session& session, Engine& engine,
+                                   BenchSource& source) {
   std::vector<PhaseResult> results;
   for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
-    if (!opt.compare && transport != opt.transport) {
+    if (!options.compare && transport != options.transport) {
       continue;
     }
-    for (const bool put : {true, false}) {
-      results.push_back(RunPhase(opt, s, engine, source, transport, put));
+    for (const Transfer direction : {Transfer::kUpload, Transfer::kDownload}) {
+      results.push_back(
+          RunPhase(options, session, engine, source, transport, direction));
     }
   }
   return results;
 }
 
-void PrintBenchSetup(const Options& opt, const Session& s, const Engine& engine,
-                     double seconds) {
+void PrintBenchSetup(const Options& options, const Session& session,
+                     const Engine& engine, double seconds) {
   const BufferPlan& plan = engine.buffers();
+  const size_t path_count = session.s3().paths.size();
   printf(
       "Endpoint: %zu path%s to the server, %d threads x %d requests, %s per "
       "request\n",
-      s.s3.paths.size(), s.s3.paths.size() == 1 ? "" : "s", plan.threads,
-      plan.concurrency, HumanBytes(opt.part_size).c_str());
-  fputs(s.About().c_str(), stdout);
+      path_count, path_count == 1 ? "" : "s", plan.threads, plan.concurrency,
+      HumanBytes(options.part_size).c_str());
+  fputs(session.About().c_str(), stdout);
   printf(
       "Setup took %.2f s: %zu request slots, each with a connection and a "
       "%sbuffer (%s%s)\n",
-      seconds, plan.slots(), s.rdma ? "registered " : "",
+      seconds, plan.slots(), session.rdma() ? "registered " : "",
       HumanBytes(plan.Bytes()).c_str(),
       engine.HasHugePages() ? ", huge pages" : "");
   PrintLimit(plan);
 }
 
-}  // namespace
-
-int RunBench(const Options& opt) {
-  const S3Url url = ParseS3Prefix(opt.args[0]);
-  const double t0 = Now();
-  const Session s(opt);
-  BenchSource::Setup setup;
-  FillRandom(&setup.seed, sizeof(setup.seed));
-  RequireUnversionedBucket(*ControlConnection(s), url.bucket,
-                           BenchSource::PrefixOf(url, setup.seed));
-  EngineConfig cfg;
-  cfg.buffers = s.Plan(opt, opt.part_size);
-  cfg.verbose = opt.verbose;
-  Engine engine(s.s3, cfg, s.rdma.get());
-  engine.OpenConnections(url.bucket);
-  PrintBenchSetup(opt, s, engine, Now() - t0);
-
-  // Enough objects that no two requests share one, and at least 16 GiB so that
-  // it isn't one hot spot
-  setup.capacity =
-      std::max<size_t>(engine.slots() * 2, 16384 * kMib / opt.part_size);
-  setup.object_size = opt.part_size;
-  setup.slots = engine.slots();
-  BenchSource source(url, setup);
-  engine.FillBuffers();
-
-  std::vector<PhaseResult> results;
-  std::exception_ptr failure;
-  try {
-    results = RunPhases(opt, s, engine, source);
-  } catch (...) {
-    failure = std::current_exception();
-  }
-  const std::string left_over = DeleteObjects(engine, source, url);
-  if (failure) {
-    if (!left_over.empty()) {
-      fprintf(stderr, "verbs3: %s\n", left_over.c_str());
-    }
-    std::rethrow_exception(failure);
-  }
-
+void PrintResults(const Session& session,
+                  const std::vector<PhaseResult>& results) {
   fputs(ResultTable(results).c_str(), stdout);
-  if (s.s3.endpoints[0].tls) {
+  if (session.s3().endpoints.front().tls) {
     printf(
         "\nThe endpoint is HTTPS: the TCP payload was encrypted on the wire, "
         "the RDMA payload was not.\n");
   }
+}
+
+}  // namespace
+
+int RunBench(const Options& options) {
+  const S3Url url = ParseS3Prefix(options.arguments[0]);
+  const double start = Now();
+  const Session session(options);
+  BenchSource::Setup setup;
+  FillRandom(&setup.seed, sizeof(setup.seed));
+  RequireUnversionedBucket(*OpenControlConnection(session), url.bucket,
+                           BenchSource::PrefixOf(url, setup.seed));
+  EngineConfig config;
+  config.buffers = session.Plan(options, options.part_size);
+  config.verbose = options.verbose;
+  Engine engine(&session.s3(), config, session.rdma());
+  engine.OpenConnections(url.bucket);
+  PrintBenchSetup(options, session, engine, Now() - start);
+
+  setup.slots = engine.slots();
+  setup.object_size = options.part_size;
+  setup.capacity = std::max(engine.slots() * kMinObjectsPerSlot,
+                            kMinBytes / options.part_size);
+  BenchSource source(url, setup);
+  engine.FillBuffersWithRandomData();
+
+  std::vector<PhaseResult> results;
+  try {
+    results = RunPhases(options, session, engine, source);
+  } catch (...) {
+    // The user has to know both, but this failure stays the one that counts.
+    const std::string left_over = DeleteBenchObjects(engine, source, url);
+    if (!left_over.empty()) {
+      fprintf(stderr, "verbs3: %s\n", left_over.c_str());
+    }
+    throw;
+  }
+  const std::string left_over = DeleteBenchObjects(engine, source, url);
+  PrintResults(session, results);
   if (!left_over.empty()) {
     throw Error(left_over);
   }
-  return interrupted ? 130 : 0;  // while deleting, which went on
+  ThrowIfInterrupted();  // While deleting, which went on.
+  return 0;
 }
 
 }  // namespace verbs3

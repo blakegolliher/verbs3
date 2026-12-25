@@ -2,19 +2,28 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "cancel.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <functional>
+#include <memory>
 #include <thread>
 #include <vector>
 
 #include "engine.h"
-#include "ops.h"
+#include "run_stats.h"
+#include "s3_config.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "s3_operations.h"
+#include "source.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
 
-// W10.02
 TEST(RetryDelaysGrowUpToALimit) {
   EXPECT_EQ(RetryDelay(1), 0.1);
   EXPECT_EQ(RetryDelay(2), 0.4);
@@ -33,10 +42,11 @@ double SecondsFor(const std::function<void()>& function) {
 // Sets the flag after 100 ms.
 class CancelSoon {
  public:
-  explicit CancelSoon(CancelFlag& flag)
-      : thread_([&flag] {
+  // The flag must outlive this.
+  explicit CancelSoon(CancelFlag* flag)
+      : thread_([flag] {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
-          flag = true;
+          *flag = true;
         }) {}
 
  private:
@@ -46,31 +56,31 @@ class CancelSoon {
 TEST(PausesEndWhenTheyAreCancelled) {
   FakeStore store;
   const S3Config config = store.Config();
-  S3Conn connection(config, 0);
+  S3Connection connection(&config, 0);
   EXPECT(SecondsFor([&] { connection.Pause(0.1); }) >= 0.1);
 
   CancelFlag cancel{false};
   connection.CancelOn(&cancel);
-  const CancelSoon soon(cancel);
+  const CancelSoon soon(&cancel);
   const double seconds = SecondsFor([&] { connection.Pause(60); });
   EXPECT(seconds > 0.09 && seconds < 1);
 }
 
 TEST(DeadlinesEndEverything) {
   FakeStore store;
-  store.set_faults([](const StoreRequest&) {
+  store.set_faults([](const StoreRequest& /*request*/) {
     Fault fault;
-    fault.reply = StoreReply{503, {}, "", {}};
+    fault.reply = EmptyReply(503);
     return fault;
   });
   const S3Config config = store.Config();
-  S3Conn connection(config, 0);
+  S3Connection connection(&config, 0);
   connection.CancelAt(Now() + 0.3);
-  bool aborted = true;
+  bool is_aborted = true;
   // Without the deadline, this takes 10 rounds of 2 seconds.
   const double seconds = SecondsFor(
-      [&] { aborted = AbortUpload(connection, "bucket", "key", "id"); });
-  EXPECT(!aborted);
+      [&] { is_aborted = AbortUpload(connection, "bucket", "key", "id"); });
+  EXPECT(!is_aborted);
   EXPECT(seconds < 1);
   EXPECT_EQ(store.Count("DELETE"), 2u);
 
@@ -83,7 +93,7 @@ TEST(DeadlinesEndEverything) {
 // answer says what the server did.
 TEST(CancelledWritesCanStillGetTheirAnswer) {
   FakeStore store;
-  store.set_faults([](const StoreRequest&) {
+  store.set_faults([](const StoreRequest& /*request*/) {
     Fault fault;
     fault.delay = std::chrono::milliseconds(2000);
     return fault;
@@ -91,8 +101,8 @@ TEST(CancelledWritesCanStillGetTheirAnswer) {
   const S3Config config = store.Config();
   struct Attempt {
     const char* method;
-    bool reads;
-    bool answered = false;
+    bool only_reads;
+    bool is_answered = false;
     double seconds = 0;
   };
   Attempt attempts[] = {
@@ -102,35 +112,34 @@ TEST(CancelledWritesCanStillGetTheirAnswer) {
     for (Attempt& attempt : attempts) {
       threads.emplace_back([&config, &attempt] {
         CancelFlag cancel{false};
-        S3Conn connection(config, 0);
+        S3Connection connection(&config, 0);
         connection.CancelOn(&cancel);
-        const CancelSoon soon(cancel);
+        const CancelSoon soon(&cancel);
         S3Request request;
         request.method = attempt.method;
         request.bucket = "bucket";
         request.key = "key";
         attempt.seconds = SecondsFor(
-            [&] { attempt.answered = connection.Run(request).status != 0; });
+            [&] { attempt.is_answered = connection.Run(request).status != 0; });
       });
     }
   }
   for (const Attempt& attempt : attempts) {
-    EXPECT_EQ(attempt.answered, !attempt.reads);
+    EXPECT_EQ(attempt.is_answered, !attempt.only_reads);
     // Recent versions of libcurl look at the flag only once a second.
-    EXPECT_EQ(attempt.seconds < 1.8, attempt.reads);
+    EXPECT_EQ(attempt.seconds < 1.8, attempt.only_reads);
   }
 }
 
-// One request that needs three retries is something else than three requests
-// that need one.
+// Uploads one object.
 class SingleObject : public Source {
  public:
-  bool Next(Task& task, char*) override {
-    task.req.method = "PUT";
-    task.req.bucket = "bucket";
-    task.req.key = "key";
+  bool Next(Task& task, char* /*buffer*/) override {
+    task.request.method = "PUT";
+    task.request.bucket = "bucket";
+    task.request.key = "key";
     task.transfer = Transfer::kUpload;
-    task.len = 10;
+    task.size = 10;
     return !started_.exchange(true);
   }
 
@@ -138,22 +147,23 @@ class SingleObject : public Source {
   std::atomic<bool> started_{false};
 };
 
+// One request that needs three retries is something else than three requests
+// that need one.
 TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   FakeStore store;
   auto left = std::make_shared<std::atomic<int>>(3);
-  store.set_faults([left](const StoreRequest&) {
+  store.set_faults([left](const StoreRequest& /*request*/) {
     Fault fault;
     if ((*left)-- > 0) {
-      fault.reply = StoreReply{503, {}, "", {}};
+      fault.reply = EmptyReply(503);
     }
     return fault;
   });
   const S3Config config = store.Config();
   EngineConfig engine_config;
-  engine_config.buffers.threads = engine_config.buffers.concurrency = 1;
   engine_config.buffers.request_size = 10;
   engine_config.retry_delay = [](int) { return 0.001; };
-  Engine engine(config, engine_config, nullptr);
+  Engine engine(&config, engine_config, nullptr);
   SingleObject source;
   const RunStats stats = engine.Run(source);
   EXPECT_EQ(stats.retries.requests, 1u);

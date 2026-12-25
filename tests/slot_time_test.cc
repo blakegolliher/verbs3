@@ -2,52 +2,65 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Where the engine says that the time of its slots went. Each test delays one
-// thing, and exactly that number has to grow.  W17.02
+// thing, and exactly that number has to grow.
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "engine.h"
+#include "run_stats.h"
+#include "s3_config.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "source.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
 
 namespace verbs3 {
 namespace {
 
+// The same time twice.
 constexpr double kDelay = 0.06;
 constexpr auto kSleep = std::chrono::milliseconds(60);
 constexpr size_t kTasks = 4;
 
-// Uploads whose Fill() does what a test wants
+using FillFunction = std::function<void(S3Connection&)>;
+
+// Uploads whose Fill() does what a test wants.
 class Uploads : public Source {
  public:
-  explicit Uploads(std::function<void(S3Conn&)> on_fill, size_t tasks = kTasks)
+  explicit Uploads(FillFunction on_fill, size_t tasks = kTasks)
       : on_fill_(std::move(on_fill)), tasks_(tasks) {}
 
-  bool Next(Task& task, char*) override {
+  bool Next(Task& task, char* /*buffer*/) override {
     const size_t i = next_++;
-    task.req.method = "PUT";
-    task.req.bucket = "bucket";
-    task.req.key = "data" + std::to_string(i);
+    task.request.method = "PUT";
+    task.request.bucket = "bucket";
+    task.request.key = "data" + std::to_string(i);
     task.transfer = Transfer::kUpload;
-    task.len = 100;
+    task.size = 100;
     return i < tasks_;
   }
-  bool NeedsFill(const Task&) override { return true; }
-  void Fill(Task&, char*, S3Conn& control) override { on_fill_(control); }
+  bool NeedsFill(const Task& /*task*/) override { return true; }
+  void Fill(Task& /*task*/, char* /*buffer*/, S3Connection& control) override {
+    on_fill_(control);
+  }
 
  private:
-  const std::function<void(S3Conn&)> on_fill_;
+  const FillFunction on_fill_;
   const size_t tasks_;
   std::atomic<size_t> next_{0};
 };
 
 struct Setting {
-  std::function<void(S3Conn&)> on_fill = [](S3Conn&) {};
-  std::function<Fault(const StoreRequest&)> faults;
-  double (*retry_delay)(int) = [](int) { return 0.0; };
+  FillFunction on_fill = [](S3Connection& /*control*/) {};
+  FaultPlan faults;
+  double (*retry_delay)(int) = [](int /*failures*/) { return 0.0; };
   int slots = 1;
   size_t tasks = kTasks;
 };
@@ -61,25 +74,26 @@ RunStats Run(const Setting& setting) {
   config.buffers.request_size = 100;
   config.retry_delay = setting.retry_delay;
   const S3Config s3 = store.Config();
-  Engine engine(s3, config, nullptr);
+  Engine engine(&s3, config, nullptr);
   Uploads source(setting.on_fill, setting.tasks);
   return engine.Run(source);
 }
 
-// `want` in one number, and next to nothing in all others.
-void ExpectOnly(const RunStats& stats, double SlotSeconds::* grown,
-                double want) {
+// Checks that `expected` is about `seconds`, and that all other numbers are far
+// below that.
+void ExpectOnly(const RunStats& stats, double SlotSeconds::* expected,
+                double seconds) {
   double sum = 0;
   for (double SlotSeconds::* const part :
        {&SlotSeconds::queue, &SlotSeconds::files, &SlotSeconds::control,
         &SlotSeconds::data, &SlotSeconds::backoff}) {
-    const double seconds = stats.slot_seconds.*part;
-    sum += seconds;
-    if (part == grown) {
-      EXPECT(seconds >= want);
-      EXPECT(seconds < 2 * want);
+    const double measured = stats.slot_seconds.*part;
+    sum += measured;
+    if (part == expected) {
+      EXPECT(measured >= seconds);
+      EXPECT(measured < 2 * seconds);
     } else {
-      EXPECT(seconds < want / 2);
+      EXPECT(measured < seconds / 2);
     }
   }
   EXPECT(sum <= stats.seconds * static_cast<double>(stats.slots) + 0.001);
@@ -87,19 +101,21 @@ void ExpectOnly(const RunStats& stats, double SlotSeconds::* grown,
 
 TEST(Files) {
   Setting setting;
-  setting.on_fill = [](S3Conn&) { std::this_thread::sleep_for(kSleep); };
+  setting.on_fill = [](S3Connection& /*control*/) {
+    std::this_thread::sleep_for(kSleep);
+  };
   ExpectOnly(Run(setting), &SlotSeconds::files, kTasks * kDelay);
 }
 
 TEST(ControlRequests) {
   Setting setting;
-  setting.on_fill = [](S3Conn& control) {
+  setting.on_fill = [](S3Connection& control) {
     S3Request request;
     request.method = "HEAD";
     request.bucket = "bucket";
     request.key = "control";
     control.Run(request);
-    control.Pause(kDelay / 2);  // between two attempts of such a request
+    control.Pause(kDelay / 2);  // Between two attempts of such a request.
   };
   setting.faults = [](const StoreRequest& request) {
     Fault fault;
@@ -113,7 +129,7 @@ TEST(ControlRequests) {
 
 TEST(DataRequests) {
   Setting setting;
-  setting.faults = [](const StoreRequest&) {
+  setting.faults = [](const StoreRequest& /*request*/) {
     Fault fault;
     fault.delay = kSleep;
     return fault;
@@ -124,12 +140,12 @@ TEST(DataRequests) {
 TEST(PausesBeforeAnotherAttempt) {
   Setting setting;
   setting.tasks = 1;
-  setting.retry_delay = [](int) { return kDelay; };
-  auto failures = std::make_shared<std::atomic<int>>(3);
-  setting.faults = [failures](const StoreRequest&) {
+  setting.retry_delay = [](int /*failures*/) { return kDelay; };
+  const auto failures = std::make_shared<std::atomic<int>>(3);
+  setting.faults = [failures](const StoreRequest& /*request*/) {
     Fault fault;
     if ((*failures)-- > 0) {
-      fault.reply = StoreReply{503, {}, "", {}};
+      fault.reply = EmptyReply(503);
     }
     return fault;
   };
@@ -143,18 +159,19 @@ TEST(WaitingForAnIoThread) {
   // There are 16 I/O threads at most. So half of these slots have to wait
   // while the others read their files. That takes much longer than 32 requests
   // on a busy machine.
+  constexpr int kSlots = 32;
   static constexpr double kRead = 0.4;
   Setting setting;
-  setting.slots = 32;
-  setting.tasks = 32;
-  setting.on_fill = [](S3Conn&) {
+  setting.slots = kSlots;
+  setting.tasks = kSlots;
+  setting.on_fill = [](S3Connection& /*control*/) {
     std::this_thread::sleep_for(std::chrono::duration<double>(kRead));
   };
   const RunStats stats = Run(setting);
   EXPECT_EQ(stats.slots, 32u);
-  EXPECT(stats.slot_seconds.queue >= 16 * kRead * 0.9);
-  EXPECT(stats.slot_seconds.files >= 32 * kRead);
-  EXPECT(stats.slot_seconds.data < 16 * kRead);
+  EXPECT(stats.slot_seconds.queue >= kSlots / 2 * kRead * 0.9);
+  EXPECT(stats.slot_seconds.files >= kSlots * kRead);
+  EXPECT(stats.slot_seconds.data < kSlots / 2 * kRead);
 }
 
 TEST(RunsDoNotAddUp) {
@@ -162,10 +179,11 @@ TEST(RunsDoNotAddUp) {
   EngineConfig config;
   config.buffers.request_size = 100;
   const S3Config s3 = store.Config();
-  Engine engine(s3, config, nullptr);
-  Uploads slow([](S3Conn&) { std::this_thread::sleep_for(kSleep); });
+  Engine engine(&s3, config, nullptr);
+  Uploads slow(
+      [](S3Connection& /*control*/) { std::this_thread::sleep_for(kSleep); });
   EXPECT(engine.Run(slow).slot_seconds.files >= kTasks * kDelay);
-  Uploads fast([](S3Conn&) {});
+  Uploads fast([](S3Connection& /*control*/) {});
   EXPECT(engine.Run(fast).slot_seconds.files < kDelay);
 }
 
@@ -173,7 +191,9 @@ TEST(TextHasItsUnitAndDenominator) {
   RunStats stats;
   stats.slots = 16;
   stats.seconds = 2;
-  stats.slot_seconds = {8, 4, 2, 12, 1};  // of 32
+  // Of 32, which is the time of all slots.
+  stats.slot_seconds = {
+      .queue = 8, .files = 4, .control = 2, .data = 12, .backoff = 1};
   const std::string text = SlotTimeText(stats);
   for (const char* line :
        {"16 request slots", "average over 2.00 s", " 4.00  waited for an I/O",

@@ -3,12 +3,21 @@
 #include <cstdio>
 #include <exception>
 
+#include "bench.h"
 #include "cancel.h"
-#include "commands.h"
+#include "check.h"
+#include "cp.h"
 #include "options.h"
+#include "sync.h"
 
 namespace verbs3 {
 namespace {
+
+// The exit status, also of what the commands return.
+constexpr int kFailure = 1;
+constexpr int kUsageError = 2;
+// What shells report for a program that Ctrl-C ended.
+constexpr int kInterruptedStatus = 130;
 
 int Run(const Options& options) {
   switch (options.command) {
@@ -29,12 +38,12 @@ int Run(const Options& options) {
     case Command::kNone:
       break;
   }
-  if (!options.args.empty()) {
+  if (!options.arguments.empty()) {
     fprintf(stderr, "verbs3: unknown command '%s'\n\n",
-            options.args[0].c_str());
+            options.arguments.front().c_str());
   }
   fputs(Usage().c_str(), stderr);
-  return 2;
+  return kUsageError;
 }
 
 }  // namespace
@@ -47,6 +56,6 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     fflush(stdout);
     fprintf(stderr, "verbs3: %s\n", e.what());
-    return verbs3::interrupted ? 130 : 1;
+    return verbs3::interrupted ? verbs3::kInterruptedStatus : verbs3::kFailure;
   }
 }

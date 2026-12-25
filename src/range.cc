@@ -9,9 +9,9 @@
 #include <string>
 #include <string_view>
 
-#include "ops.h"
 #include "protocol.h"
-#include "s3.h"
+#include "s3_message.h"
+#include "s3_operations.h"
 #include "signing.h"
 #include "util.h"
 
@@ -30,8 +30,8 @@ std::string Interval(const ObjectRange& range) {
 // Returns whether the character can be inside of the quotes of an entity tag,
 // according to RFC 9110, section 8.8.3. So a list of tags isn't one tag, but a
 // tag can contain a comma.
-bool IsEtagCharacter(char c) {
-  const auto byte = static_cast<unsigned char>(c);
+bool IsEtagCharacter(char character) {
+  const auto byte = static_cast<unsigned char>(character);
   return byte > ' ' && byte != '"' && byte != 0x7f;
 }
 
@@ -125,7 +125,7 @@ std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
     }
     return "";
   }
-  // With RDMA, the status describes the empty HTTP body here too, and so may
+  // With RDMA, the status describes the empty HTTP body here, too, and so may
   // the range. But it must not be the range of something else.
   const bool is_whole =
       sent.empty() ||

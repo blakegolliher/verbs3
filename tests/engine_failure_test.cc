@@ -2,15 +2,27 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // What the engine does when the system or libcurl fails: it must end soon, name
-// the cause, release everything, and never touch the source again.  W08, W09
+// the cause, release everything, and never touch the source again.
 #include <algorithm>
+#include <atomic>
+#include <cinttypes>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <set>
+#include <string>
 
 #include "engine.h"
+#include "protocol.h"
+#include "s3_config.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "source.h"
 #include "support/failures.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
@@ -22,7 +34,8 @@ namespace {
 
 constexpr size_t kObjects = 12;
 constexpr size_t kSize = 100000;
-constexpr double kSoon = 8;  // seconds
+// In seconds. No failure may delay the end of a run longer than this.
+constexpr double kSoon = 8;
 
 std::string DataOf(size_t object) {
   return std::string(kSize - object, static_cast<char>('a' + object));
@@ -31,174 +44,189 @@ std::string DataOf(size_t object) {
 // Fills buffers and takes their content on the I/O threads, like cp does.
 class JobSource : public Source {
  public:
-  explicit JobSource(Transfer transfer) : transfer_(transfer) {}
+  // Fails at the object with this number, if there is one.
+  JobSource(Transfer transfer, size_t failing_object)
+      : failing_object_(failing_object), transfer_(transfer) {}
   ~JobSource() override { transfer_ = Transfer::kNone; }
 
-  bool Next(Task& task, char*) override {
+  bool Next(Task& task, char* /*buffer*/) override {
     const size_t object = next_++;
     if (object >= kObjects) {
       return false;
     }
-    task.req.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
-    task.req.bucket = "bucket";
-    task.req.key = std::to_string(object);
+    task.request.method = transfer_ == Transfer::kUpload ? "PUT" : "GET";
+    task.request.bucket = "bucket";
+    task.request.key = std::to_string(object);
     task.transfer = transfer_;
     task.item = object;
-    task.len = DataOf(object).size();
+    task.size = DataOf(object).size();
     return true;
   }
-  bool NeedsFill(const Task&) override {
+  bool NeedsFill(const Task& /*task*/) override {
     return transfer_ == Transfer::kUpload;
   }
-  void Fill(Task& task, char* buffer, S3Conn&) override {
-    if (task.item == fail_at) {
+  void Fill(Task& task, char* buffer, S3Connection& /*control*/) override {
+    if (task.item == failing_object_) {
       throw Error("injected fill failure");
     }
-    std::memcpy(buffer, DataOf(task.item).data(), task.len);
+    std::memcpy(buffer, DataOf(task.item).data(), task.size);
   }
-  FinishAction Finish(Task&, const S3Response&, char*) override {
+  FinishAction Finish(Task& /*task*/, const S3Response& /*response*/,
+                      char* /*buffer*/) override {
     if (transfer_ == Transfer::kDownload) {
       return FinishAction::kDrain;
     }
     ++done_;
     return FinishAction::kComplete;
   }
-  void Drain(Task& task, char* buffer, S3Conn&) override {
-    if (task.item == fail_at) {
-      throw 42;  // not even an exception
+  void Drain(Task& task, char* buffer, S3Connection& /*control*/) override {
+    if (task.item == failing_object_) {
+      throw 42;  // Not even an exception.
     }
-    wrong_ += std::string(buffer, task.len) == DataOf(task.item) ? 0 : 1;
+    wrong_ += std::string(buffer, task.size) == DataOf(task.item) ? 0 : 1;
     ++done_;
   }
 
   bool AllRight() const { return done_ == kObjects && wrong_ == 0; }
-  size_t done() const { return done_; }
-  size_t fail_at = SIZE_MAX;
 
  private:
+  const size_t failing_object_;
   std::atomic<Transfer> transfer_;
   std::atomic<size_t> next_{0};
   std::atomic<size_t> done_{0};
   std::atomic<size_t> wrong_{0};
 };
 
+// An engine with a store that has all objects. Nothing of the store or the NIC
+// is subject to the failures.
 class Fixture {
  public:
-  explicit Fixture(bool rdma) : rdma_(rdma) {
-    FakeStore::on_thread_start = ExemptThread;
-    store_ = std::make_unique<FakeStore>(&nic);
-    config_ = store_->Config();
+  explicit Fixture(Transport transport)
+      : transport_(transport), store_(&nic_, ExemptThread) {
     engine_config_.buffers.threads = 2;
     engine_config_.buffers.concurrency = 3;
     engine_config_.buffers.request_size = kSize;
     engine_config_.retry_delay = [](int) { return 0.001; };
   }
 
+  FakeNic& nic() { return nic_; }
+  const FakeNic& nic() const { return nic_; }
+  FakeStore& store() { return store_; }
+
   void MakeEngine() {
-    engine_ = std::make_unique<Engine>(config_, engine_config_,
-                                       rdma_ ? &nic : nullptr);
+    engine_ = std::make_unique<Engine>(
+        &config_, engine_config_,
+        transport_ == Transport::kRdma ? &nic_ : nullptr);
   }
   void DestroyEngine() { engine_.reset(); }
 
-  // One complete job. The source is gone before anything else happens.
-  void Run(Transfer transfer, size_t fail_at = SIZE_MAX) {
-    auto source = std::make_unique<JobSource>(transfer);
-    source->fail_at = fail_at;
+  // Runs one complete job. Its source is gone before anything else happens.
+  void Run(Transfer transfer, size_t failing_object = SIZE_MAX) {
+    const auto source = std::make_unique<JobSource>(transfer, failing_object);
     engine_->Run(*source);
     if (!source->AllRight()) {
       throw Error("the engine reported a success that is none");
     }
   }
 
+  // Makes an engine, and runs one job in each direction.
   void RunAll() {
     MakeEngine();
     Run(Transfer::kUpload);
     Run(Transfer::kDownload);
   }
 
-  FakeNic nic;
-  FakeStore& store() { return *store_; }
-  Engine& engine() { return *engine_; }
-
  private:
-  const bool rdma_;
-  std::unique_ptr<FakeStore> store_;
-  S3Config config_;
+  const Transport transport_;
+  FakeNic nic_;
+  FakeStore store_;
+  const S3Config config_ = store_.Config();
   EngineConfig engine_config_;
   std::unique_ptr<Engine> engine_;
 };
 
 void ExpectNothingLeft(const Fixture& fixture, const std::string& after) {
   const Resources left = LiveResources();
-  const bool clean = left.mapped_bytes == 0 && left.multi_handles == 0 &&
-                     left.easy_handles == 0 &&
-                     fixture.nic.live_registrations() == 0;
-  if (!clean) {
-    EXPECT_EQ(
-        StrFormat("%lld bytes, %d multi and %d easy handles, %zu "
-                  "registrations are left after ",
-                  static_cast<long long>(left.mapped_bytes), left.multi_handles,
-                  left.easy_handles, fixture.nic.live_registrations()) +
-            after,
-        "nothing");
+  const size_t registrations = fixture.nic().live_registrations();
+  const bool is_clean = left.mapped_bytes == 0 && left.multi_handles == 0 &&
+                        left.easy_handles == 0 && registrations == 0;
+  if (!is_clean) {
+    EXPECT_EQ(StrFormat("%" PRId64 " bytes, %d multi and %d easy handles, %zu "
+                        "registrations are left after ",
+                        left.mapped_bytes, left.multi_handles,
+                        left.easy_handles, registrations) +
+                  after,
+              "nothing");
   }
-  EXPECT(clean);
+  EXPECT(is_clean);
 }
 
-// Lets every call fail once, each in a fresh engine, and sometimes also all
-// later ones. The job then has to fail with `reason`, unless it is a failure
-// that the engine can live with.
-void FailEveryCall(Call call, const std::string& reason, bool rdma,
-                   bool harmless = false) {
-  int total = 0;
-  {
-    Fixture fixture(rdma);
-    FailNth(call, 0);
+// Returns how often a run without failures calls the function.
+int CountCalls(Call call, Transport transport) {
+  Fixture fixture(transport);
+  FailNth(call, 0);
+  fixture.RunAll();
+  StopFailing();
+  return CallCount();
+}
+
+// Runs everything with the failures that `start_failing` sets up. Returns the
+// error, or an empty string if there was none. `what` is for messages.
+std::string RunWithFailures(Transport transport, const std::string& what,
+                            const std::function<void()>& start_failing) {
+  Fixture fixture(transport);
+  const double start = Now();
+  std::string error;
+  start_failing();
+  try {
     fixture.RunAll();
-    total = CallsSinceFailNth();
+  } catch (const std::bad_alloc&) {
     StopFailing();
+    error = "not enough memory";
+  } catch (const std::exception& e) {
+    StopFailing();
+    error = e.what();
   }
-  EXPECT(total > 0);
-  const int step = std::max(1, total / 60);
-  int failures = 0;
-  for (int n = 1; n <= total; n += step) {
-    for (const bool all_later_ones : {false, true}) {
-      const std::string what =
-          StrFormat("%s %d of %d%s", NameOf(call), n, total,
-                    all_later_ones ? " and all later ones" : "");
-      Fixture fixture(rdma);
-      const double start = Now();
-      std::string message;
-      FailNth(call, n, all_later_ones);
-      try {
-        fixture.RunAll();
-      } catch (const std::bad_alloc&) {
-        StopFailing();
-        message = "not enough memory";
-      } catch (const std::exception& e) {
-        StopFailing();
-        message = e.what();
-      }
-      StopFailing();
-      if (Now() - start > kSoon) {
-        EXPECT_EQ(what + " took too long", "");
-      }
-      if (!message.empty()) {
-        ++failures;
-        if (message.find(reason) == std::string::npos) {
-          EXPECT_EQ(what + ": " + message, reason);
-        }
-      }
-      fixture.DestroyEngine();
-      ExpectNothingLeft(fixture, what);
+  StopFailing();
+  if (Now() - start > kSoon) {
+    EXPECT_EQ(what + " took too long", "");
+  }
+  fixture.DestroyEngine();
+  ExpectNothingLeft(fixture, what);
+  return error;
+}
+
+// Lets many of the calls fail, each in a fresh engine, once alone and once with
+// all later ones. The error then has to contain `reason`. Returns how many runs
+// failed: the engine can live with some failures.
+int FailEveryCall(Call call, const std::string& reason,
+                  Transport transport = Transport::kRdma) {
+  constexpr int kRuns = 60;
+  const int calls = CountCalls(call, transport);
+  EXPECT(calls > 0);
+  int failed_runs = 0;
+  const auto check = [&](const std::string& what, const std::string& error) {
+    if (error.empty()) {
+      return;
     }
+    ++failed_runs;
+    if (error.find(reason) == std::string::npos) {
+      EXPECT_EQ(what + ": " + error, reason);
+    }
+  };
+  for (int n = 1; n <= calls; n += std::max(1, calls / kRuns)) {
+    const std::string once = StrFormat("%s %d of %d", NameOf(call), n, calls);
+    check(once, RunWithFailures(transport, once, [&] { FailNth(call, n); }));
+    const std::string always = once + " and all later ones";
+    check(always,
+          RunWithFailures(transport, always, [&] { FailFrom(call, n); }));
   }
-  EXPECT_EQ(failures > 0, !harmless);
+  return failed_runs;
 }
 
 TEST(ControlWithoutFailures) {
-  for (const bool rdma : {true, false}) {
-    Fixture fixture(rdma);
+  for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
+    Fixture fixture(transport);
     fixture.RunAll();
     EXPECT_EQ(fixture.store().objects().size(), kObjects);
     EXPECT_EQ(LiveResources().multi_handles, 2);
@@ -209,34 +237,36 @@ TEST(ControlWithoutFailures) {
   EXPECT_EQ(LiveResources().reserved_bytes, 0);
 }
 
-// W08.01
-TEST(EveryMappingCanFail) { FailEveryCall(Call::kMap, "buffer", true); }
+TEST(EveryMappingCanFail) { EXPECT(FailEveryCall(Call::kMap, "buffer") > 0); }
 TEST(EveryThreadCanFailToStart) {
-  FailEveryCall(Call::kStartThread, "thread", true);
+  EXPECT(FailEveryCall(Call::kStartThread, "thread") > 0);
 }
 TEST(EveryConnectionCanFail) {
-  FailEveryCall(Call::kEasyInit, "libcurl", true);
+  EXPECT(FailEveryCall(Call::kEasyInit, "libcurl") > 0);
 }
 TEST(EveryAllocationCanFail) {
-  FailEveryCall(Call::kAllocate, "not enough memory", true);
-  FailEveryCall(Call::kAllocate, "not enough memory", false);
+  for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
+    EXPECT(FailEveryCall(Call::kAllocate, "not enough memory", transport) > 0);
+  }
 }
 
 TEST(EveryRegistrationCanFail) {
   for (int n = 0; n < 6; ++n) {
-    Fixture fixture(true);
-    fixture.nic.registrations_until_failure = n;
+    Fixture fixture(Transport::kRdma);
+    fixture.nic().set_registrations_until_failure(n);
     EXPECT_ERROR(fixture.MakeEngine(), "injected registration failure");
     ExpectNothingLeft(fixture, "a failed registration");
   }
 }
 
 TEST(FillAndDrainCanFail) {
-  for (const bool rdma : {true, false}) {
-    Fixture fixture(rdma);
+  for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
+    Fixture fixture(transport);
     fixture.RunAll();
-    EXPECT_ERROR(fixture.Run(Transfer::kUpload, 5), "injected fill failure");
-    EXPECT_ERROR(fixture.Run(Transfer::kDownload, 5), "unknown");
+    EXPECT_ERROR(fixture.Run(Transfer::kUpload, /*failing_object=*/5),
+                 "injected fill failure");
+    EXPECT_ERROR(fixture.Run(Transfer::kDownload, /*failing_object=*/5),
+                 "unknown");
     // The engine is as good as new.
     fixture.Run(Transfer::kUpload);
     fixture.Run(Transfer::kDownload);
@@ -245,20 +275,17 @@ TEST(FillAndDrainCanFail) {
   }
 }
 
-// W09.01
 TEST(EveryCallOfLibcurlCanFail) {
-  FailEveryCall(Call::kMultiInit, "libcurl", true);
-  FailEveryCall(Call::kSetOption, "libcurl", true);
-  FailEveryCall(Call::kAppendHeader, "libcurl", true);
-  FailEveryCall(Call::kAdd, "libcurl", true);
-  FailEveryCall(Call::kRemove, "libcurl", true);
-  FailEveryCall(Call::kPerform, "libcurl", true);
-  FailEveryCall(Call::kPoll, "libcurl", true);
+  for (const Call call :
+       {Call::kMultiInit, Call::kSetOption, Call::kAppendHeader, Call::kAdd,
+        Call::kRemove, Call::kPerform, Call::kPoll}) {
+    EXPECT(FailEveryCall(call, "libcurl") > 0);
+  }
 }
 
 // The worker looks for results by itself now and then.
 TEST(LostWakeupsDelayButLoseNothing) {
-  FailEveryCall(Call::kWakeup, "", true, /*harmless=*/true);
+  EXPECT_EQ(FailEveryCall(Call::kWakeup, "no error"), 0);
 }
 
 // Fails the first transfer of every object, but the engine can't know how far
@@ -266,12 +293,13 @@ TEST(LostWakeupsDelayButLoseNothing) {
 void InjectTransferFailures(FakeStore& store) {
   struct Seen {
     std::mutex mutex;
-    std::set<std::string> requests;  // guarded by mutex
+    // Guarded by the mutex.
+    std::set<std::string> requests;
   };
   auto seen = std::make_shared<Seen>();
   store.set_faults([seen](const StoreRequest& request) {
     Fault fault;
-    if (request.headers.count("x-amz-rdma-token") == 0) {
+    if (!request.headers.contains("x-amz-rdma-token")) {
       return fault;
     }
     const std::lock_guard lock(seen->mutex);
@@ -279,17 +307,17 @@ void InjectTransferFailures(FakeStore& store) {
       fault.apply = request.method == "GET";
       fault.rdma_bytes = 1000;
       if (request.method == "PUT") {
-        fault.reply = StoreReply{503, {}, "", {}};
+        fault.reply = EmptyReply(503);
       }
     }
     return fault;
   });
 }
 
-// W08.02: after a failed transfer the server could still use the buffer.
+// After a failed transfer the server could still use the buffer.
 TEST(RetiredAddressesStayReserved) {
   const int64_t before = LiveResources().reserved_bytes;
-  Fixture fixture(true);
+  Fixture fixture(Transport::kRdma);
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
   fixture.Run(Transfer::kUpload);
@@ -300,32 +328,32 @@ TEST(RetiredAddressesStayReserved) {
 }
 
 TEST(FailedRevocationEndsTheRun) {
-  Fixture fixture(true);
+  Fixture fixture(Transport::kRdma);
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
-  fixture.nic.revocations_until_failure = 0;
+  fixture.nic().set_revocations_until_failure(0);
   const std::string error =
       testing::ErrorOf([&fixture] { fixture.Run(Transfer::kUpload); });
   EXPECT(error.find("injected revocation failure") != std::string::npos);
-  EXPECT(error.find("HTTP 503") != std::string::npos);  // why it was needed
+  EXPECT(error.find("HTTP 503") != std::string::npos);  // Why it was needed.
   fixture.store().set_faults(nullptr);
-  fixture.Run(Transfer::kUpload);  // with other buffers
+  fixture.Run(Transfer::kUpload);  // With other buffers.
   fixture.DestroyEngine();
   // That registration is still alive, so its memory must be too.
-  EXPECT_EQ(fixture.nic.live_registrations(), 1u);
+  EXPECT_EQ(fixture.nic().live_registrations(), 1u);
   EXPECT(LiveResources().mapped_bytes > 0);
 }
 
 TEST(FailedReservationEndsTheRun) {
   const int64_t before = LiveResources().mapped_bytes;
-  Fixture fixture(true);
+  Fixture fixture(Transport::kRdma);
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
   FailNth(Call::kReserve, 1);
   EXPECT_ERROR(fixture.Run(Transfer::kUpload), "reserve");
   StopFailing();
   fixture.DestroyEngine();
-  EXPECT_EQ(fixture.nic.live_registrations(), 0u);
+  EXPECT_EQ(fixture.nic().live_registrations(), 0u);
   // Its addresses are still in use, so nothing else can get them.
   EXPECT(LiveResources().mapped_bytes > before);
 }

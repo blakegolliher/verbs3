@@ -1,25 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Makes calls for files fail on demand, with the linker option --wrap. See
+// Makes calls for files fail on demand. It replaces these functions with the
+// linker option --wrap, so the code under test has no traces of it. See
 // CMakeLists.txt.
 #ifndef VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
 #define VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
 
-#include <functional>
-#include <string>
-
 namespace verbs3 {
 
-// Every call of this function fails from now on, after `working` more that
-// don't: "openat", "fcntl", "fstat", "posix_fallocate", "pread", "pwrite",
-// "ftruncate", "fsync" or "rename". With EINTR only one call fails.
-void FailFileCalls(const std::string& function, int error, int working = 0);
+enum class FileCall {
+  kNone,
+  kOpenAt,
+  kFcntl,
+  kFstat,
+  kPosixFallocate,
+  kPread,
+  kPwrite,
+  kFtruncate,
+  kFsync,
+  kRename,
+};
+
+// The functions below must not be called while other threads use files.
+
+// Makes every call of this function fail with `error` from now on, after
+// `working_calls` more that don't. With EINTR only one call fails.
+void FailFileCalls(FileCall call, int error, int working_calls = 0);
 void StopFileFailures();
+// Returns how many calls failed since FailFileCalls().
 int FailedFileCalls();
 
-// The next call of this function does its work after `action`.
-void BeforeFileCall(const std::string& function, std::function<void()> action);
+// Makes the next call of this function run `action` before its work.
+void BeforeFileCall(FileCall call, void (*action)());
 
 }  // namespace verbs3
 

@@ -1,56 +1,70 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// What uploads and downloads have in common
+// What the commands that move data have in common.
 #ifndef VERBS3_TRANSFER_H_
 #define VERBS3_TRANSFER_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "engine.h"
 #include "options.h"
-#include "s3_url.h"
+#include "plan.h"
+#include "progress.h"
+#include "protocol.h"
+#include "run_stats.h"
+#include "s3_connection.h"
 #include "session.h"
+#include "source.h"
 #include "util.h"
 
 namespace verbs3 {
 
-// size of one read or write call
+// The size of one read or write call.
 inline constexpr uint64_t kDiskChunk = 1 * kMib;
 
-struct Totals {
-  uint64_t bytes = 0, parts = 0, largest = 0;
+// How much there is to transfer, and in which pieces.
+struct Workload {
+  uint64_t bytes = 0;
+  uint64_t largest_file = 0;
+  uint64_t part_size = 0;
+  uint64_t parts = 0;
 };
-void Add(Totals& t, uint64_t file_size, uint64_t part_size);
 
-// PartSizeFor() with what the user chose. Says so if it can't be that.
-uint64_t ChoosePartSize(const Options& opt, uint64_t largest_file);
+// Divides files of these sizes into parts. Says so if the parts have to be
+// larger than what the user chose. Throws Error if there is no way to do it.
+Workload DivideIntoParts(const Options& options,
+                         const std::vector<uint64_t>& file_sizes);
 
-EngineConfig EngineConfigFor(const Options& opt, const Session& s,
-                             const Totals& t, uint64_t part_size);
+// Returns the configuration of an engine for this work. Throws Error if there
+// isn't enough memory for it.
+EngineConfig EngineConfigFor(const Options& options, const Session& session,
+                             const Workload& workload);
 
-// A connection for requests before and after the transfer, which end with
-// Ctrl-C
-std::unique_ptr<S3Conn> ControlConnection(const Session& s);
+// Opens a connection for requests before and after the transfer, which end with
+// Ctrl-C. The session must outlive it.
+std::unique_ptr<S3Connection> OpenControlConnection(const Session& session);
 
-// engine.Run(). With -v, it also prints what the slots did, and what the NICs
+// Calls engine.Run(). With -v, also prints what the slots did and what the NICs
 // counted in `period`. Without it, nothing reads the counters.
-RunStats RunTransfer(const Options& opt, const Session& s, Engine& engine,
-                     Source& source, const Progress* progress,
-                     const char* period = "this run");
+RunStats RunTransfer(const Options& options, const Session& session,
+                     Engine& engine, Source& source,
+                     const std::optional<Progress>& progress,
+                     const std::string& period = "this run");
 
-void PrintSetup(const Options& opt, const Session& s, const Engine& e,
-                double seconds);
-// if memory keeps the job from being as fast as it could be
+// Prints what was set up for a transfer and how many seconds that took.
+void PrintSetup(const Options& options, const Session& session,
+                const Engine& engine, double seconds);
+// Prints it if memory keeps the job from being as fast as it could be.
 void PrintLimit(const BufferPlan& plan);
-void PrintResult(const char* verb, const RunStats& st, Transport transport,
-                 size_t files);
-
-// The two directions of cp
-int UploadOne(const Options& opt, const std::string& path, S3Url to);
-int DownloadOne(const Options& opt, const S3Url& from, const std::string& path);
+// Prints what was transferred. `verb` is a word such as "Uploaded".
+void PrintResult(const std::string& verb, const RunStats& stats,
+                 Transport transport, size_t file_count);
 
 }  // namespace verbs3
 

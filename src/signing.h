@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,21 +20,35 @@ namespace verbs3 {
 using StringMap = std::map<std::string, std::string>;
 using StringPairs = std::vector<std::pair<std::string, std::string>>;
 
-std::string UriEncode(const std::string& s, bool keep_slash);
-// The query of a URL in the form that is signed: encoded and in order
+// Returns the text as a part of a URL.
+std::string UriEncode(std::string_view text);
+// Does the same, but leaves every '/' as it is.
+std::string UriEncodePath(std::string_view path);
+// Returns the query of a URL in the form that is signed: encoded and in order.
 std::string CanonicalQuery(const StringPairs& query);
-std::string Sha256Hex(const void* data, size_t size);  // throws Error
 
-struct SigningKey {
-  // deriving a key is expensive, and it is valid for a whole day
-  std::string date, key;
+// Throws Error.
+std::string Sha256Hex(const void* data, size_t size);
+
+// Signs requests as one user.
+class Signer {
+ public:
+  // `config` must outlive this.
+  explicit Signer(const S3Config* config) : config_(config) {}
+
+  // Returns the value of the Authorization header. Path and query must be
+  // encoded as in the URL. All of the headers are signed. Their names are in
+  // lower case, and x-amz-date and x-amz-content-sha256 must be among them.
+  // Throws Error.
+  std::string Authorization(const std::string& method, const std::string& path,
+                            const std::string& query, const StringMap& headers);
+
+ private:
+  const S3Config* const config_;
+  // Deriving a key is expensive, and it is valid for a whole day.
+  std::string key_;
+  std::string key_date_;
 };
-// The value of the Authorization header. Path and query must be encoded as in
-// the URL. All of the headers are signed. Their names are in lower case, and
-// x-amz-date and x-amz-content-sha256 must be among them.
-std::string Authorization(const S3Config& cfg, SigningKey& cache,
-                          const std::string& method, const std::string& path,
-                          const std::string& query, const StringMap& headers);
 
 }  // namespace verbs3
 

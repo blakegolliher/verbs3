@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "nic.h"
 #include "protocol.h"
 #include "support/fake_verbs.h"
 #include "support/testing.h"
@@ -24,9 +25,9 @@ namespace verbs3 {
 namespace {
 
 // In this order they are created, and released in the opposite one.
-const char* const kReleasedAtTheEnd[] = {"ibv_destroy_qp", "ibv_destroy_srq",
-                                         "ibv_destroy_cq", "ibv_dealloc_pd",
-                                         "ibv_close_device"};
+constexpr const char* kReleasedAtTheEnd[] = {
+    "ibv_destroy_qp", "ibv_destroy_srq", "ibv_destroy_cq", "ibv_dealloc_pd",
+    "ibv_close_device"};
 
 Nic MakeNic() {
   Nic nic;
@@ -79,13 +80,13 @@ TEST(EveryStepThatFailsIsNamedAndLeavesNothing) {
       {"ibv_modify_qp", 1, "could not activate a DC target"},
   };
   FakeVerbs& verbs = TheFakeVerbs();
-  for (const auto& c : cases) {
-    verbs.failing_function = c.function;
-    verbs.working_calls = c.working_calls;
+  for (const auto& test_case : cases) {
+    verbs.failing_function = test_case.function;
+    verbs.working_calls = test_case.working_calls;
     verbs.error = EPERM;
-    EXPECT_ERROR(Open(), std::string("RDMA NIC mlx5_0: ") + c.message);
+    EXPECT_ERROR(Open(), std::string("RDMA NIC mlx5_0: ") + test_case.message);
     EXPECT_EQ(Joined(verbs.existing), "");
-    verbs.working_calls = c.working_calls;
+    verbs.working_calls = test_case.working_calls;
     EXPECT_ERROR(Open(), "Operation not permitted");
   }
 }
@@ -129,13 +130,14 @@ TEST(TheTrafficClassOfTheSystemWins) {
   const struct {
     std::optional<int> of_system;
     bool is_unclear;
-    int of_user;
+    std::optional<int> of_user;
     int used;
     const char* description;
   } cases[] = {
-      {std::nullopt, false, -1, 0, "0 (DSCP 0, the system sets none)"},
+      {std::nullopt, false, std::nullopt, 0,
+       "0 (DSCP 0, the system sets none)"},
       {std::nullopt, false, 106, 106, "106 (DSCP 26)"},
-      {106, false, -1, 106, "106 (DSCP 26, set by the system)"},
+      {106, false, std::nullopt, 106, "106 (DSCP 26, set by the system)"},
       {106, false, 106, 106, "106 (DSCP 26, set by the system)"},
       {106, false, 8, 106,
        "106 (DSCP 26, set by the system, so --traffic-class 8 has no effect)"},
@@ -144,16 +146,17 @@ TEST(TheTrafficClassOfTheSystemWins) {
       {std::nullopt, true, 8, 8,
        "8 (DSCP 2, but the system sets one that isn't clear)"},
   };
-  for (const auto& c : cases) {
+  for (const auto& test_case : cases) {
     Nic nic = MakeNic();
-    nic.traffic_class = c.of_system;
-    nic.has_unclear_traffic_class = c.is_unclear;
+    nic.traffic_class = test_case.of_system;
+    nic.has_unclear_traffic_class = test_case.is_unclear;
     RdmaSettings settings;
-    settings.traffic_class = c.of_user;
+    settings.traffic_class = test_case.of_user;
     const std::unique_ptr<Rdma> rdma = OpenRdma({nic}, settings);
-    EXPECT_EQ(int{TheFakeVerbs().target.ah_attr.grh.traffic_class}, c.used);
+    EXPECT_EQ(int{TheFakeVerbs().target.ah_attr.grh.traffic_class},
+              test_case.used);
     EXPECT_EQ(rdma->Describe(),
-              std::string("mlx5_0 traffic class ") + c.description);
+              std::string("mlx5_0 traffic class ") + test_case.description);
     EXPECT_EQ(rdma->Mtu(0), 1024);
   }
 }
@@ -173,14 +176,16 @@ TEST(TheTokenDescribesTheBuffer) {
                                        IBV_ACCESS_REMOTE_READ |
                                        IBV_ACCESS_REMOTE_WRITE);
   for (const uint32_t nic : {0u, 1u}) {
-    TokenInfo token;
-    EXPECT(DecodeToken(buffer->Token(4096, 100, nic), token));
-    EXPECT_EQ(token.addr, reinterpret_cast<uintptr_t>(memory.data()) + 4096);
-    EXPECT_EQ(token.size, 100u);
-    EXPECT_EQ(token.rkey, kFirstFakeKey + nic);
-    EXPECT_EQ(token.lid, kFakeLid);
-    EXPECT_EQ(token.dctn, kFakeTarget);
-    EXPECT_EQ(token.gid, "00000000000000000000ffff0a000007");
+    const std::optional<TokenInfo> token =
+        ParseToken(buffer->Token(4096, 100, nic));
+    EXPECT(token.has_value());
+    EXPECT_EQ(token->address,
+              reinterpret_cast<uintptr_t>(memory.data()) + 4096);
+    EXPECT_EQ(token->size, 100u);
+    EXPECT_EQ(token->rkey, kFirstFakeKey + nic);
+    EXPECT_EQ(token->lid, kFakeLid);
+    EXPECT_EQ(token->dct_number, kFakeTarget);
+    EXPECT(token->gid == GidOf("10.0.0.7"));
   }
 }
 
@@ -198,8 +203,9 @@ TEST(ThereIsNoTokenForOtherMemory) {
   } cases[] = {{0, 0, 0},    {0, 8193, 0},       {1, 8192, 0},
                {8192, 1, 0}, {UINT64_MAX, 2, 0}, {8193, 0, 0},
                {0, 8192, 1}, {0, UINT64_MAX, 0}};
-  for (const auto& c : cases) {
-    EXPECT_ERROR(buffer->Token(c.offset, c.size, c.nic), "no RDMA token");
+  for (const auto& test_case : cases) {
+    EXPECT_ERROR(buffer->Token(test_case.offset, test_case.size, test_case.nic),
+                 "no RDMA token");
   }
 }
 

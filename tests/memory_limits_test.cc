@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // What verbs3 believes about the memory of this machine is what the kernel
-// says, and nothing is made up if the kernel doesn't say it.  W14.02
+// says, and nothing is made up if the kernel doesn't say it.
 #include "memory_limits.h"
 
 #include <sched.h>

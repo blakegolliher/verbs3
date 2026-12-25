@@ -57,14 +57,14 @@ class Download {
   uint64_t seed_;
 };
 
-// W06.01: a lost packet of 1 KiB or more is noticed wherever it starts.
+// A lost packet of 1 KiB or more is noticed wherever it starts.
 TEST(EveryGapOfAPacketIsNoticed) {
   for (const size_t gap : {1024u, 2048u, 4096u}) {
     EXPECT_EQ(Download(4096).CountUnnoticedGaps(gap), 0u);
   }
 }
 
-// W06.02: the distance to the last sample depends on the size of the download.
+// The distance to the last sample depends on the size of the download.
 TEST(EveryGapIsNoticedInDownloadsOfAnySize) {
   size_t unnoticed = 0;
   for (size_t size = 1024; size <= 3 * 1024 + 64;

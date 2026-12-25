@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Just enough of a test framework: TEST() registers a test, the EXPECT macros
-// report failures and go on, and testing_main.cc runs everything.
+// report failures and go on, and RunTests() runs everything.
 #ifndef VERBS3_TESTS_SUPPORT_TESTING_H_
 #define VERBS3_TESTS_SUPPORT_TESTING_H_
 
@@ -10,14 +10,15 @@
 #include <sstream>
 #include <string>
 
-#include "util.h"
-
 namespace verbs3::testing {
 
-struct Registration {
+// Makes a test known to RunTests(). `name` must outlive the program.
+class Registration {
+ public:
   Registration(const char* name, void (*function)());
 };
 
+// Counts one check, and prints `what` if it failed. Any thread can call it.
 void Report(bool ok, const char* file, int line, const std::string& what);
 
 template <typename Got, typename Want>
@@ -32,11 +33,20 @@ void ExpectEqual(const Got& got, const Want& want, const char* file, int line,
   Report(ok, file, line, text.str());
 }
 
-// The message of the Error that `function` throws, or empty if it throws none.
+// Returns the message of the Error that `function` throws, or an empty string
+// if it throws none.
 std::string ErrorOf(const std::function<void()>& function);
 
-// What `function` prints on stdout
+// Returns what `function` prints on stdout.
 std::string OutputOf(const std::function<void()>& function);
+
+// Runs the tests whose names contain one of the arguments, or all without any.
+// Returns the exit code of the program.
+//
+// Every test runs in a process of its own, and several at the same time. So a
+// crash hides no other test. A single test runs in this process, for a
+// debugger.
+int RunTests(int argc, char** argv);
 
 }  // namespace verbs3::testing
 

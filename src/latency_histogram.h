@@ -3,15 +3,16 @@
 #ifndef VERBS3_LATENCY_HISTOGRAM_H_
 #define VERBS3_LATENCY_HISTOGRAM_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
 
 namespace verbs3 {
 
-// The latencies of any number of requests, in 36 KiB. Each is kept as one of
-// many ranges, which differs from it by less than half a percent. Keeping the
-// numbers themselves would take gigabytes for an hour of small requests.
+// Holds the latencies of any number of requests, in 36 KiB. Each is kept as one
+// of many ranges, which differs from it by less than half a percent. Keeping
+// the numbers themselves would take gigabytes for an hour of small requests.
 class LatencyHistogram {
  public:
   LatencyHistogram() : buckets_(kBuckets) {}
@@ -20,24 +21,27 @@ class LatencyHistogram {
   void Add(const LatencyHistogram& other);
   void Clear();
 
-  uint64_t count() const { return total_; }
-  // The nearest rank: the smallest latency that at least this share of the
-  // requests didn't exceed, in seconds. Nothing if there were no requests.
+  uint64_t count() const { return count_; }
+  // Returns the nearest rank: the smallest latency that at least this share of
+  // the requests didn't exceed, in seconds. Returns nothing if there were no
+  // requests.
   std::optional<double> Percentile(double share) const;
 
  private:
   // Latencies in nanoseconds. The first 128 have a bucket each. After that, 128
   // equal buckets cover the range from each power of two to the next one.
   // Everything from 73 minutes on is in the last bucket.
-  static constexpr int kStepBits = 7, kValueBits = 42;
+  static constexpr int kStepBits = 7;
+  static constexpr int kValueBits = 42;
   static constexpr uint64_t kSteps = 1 << kStepBits;
-  static constexpr uint64_t kBuckets = (kValueBits - kStepBits + 1) * kSteps;
+  static constexpr size_t kBuckets = (kValueBits - kStepBits + 1) * kSteps;
 
-  static uint64_t BucketOf(uint64_t nanoseconds);
-  static double MiddleOf(uint64_t bucket);  // in nanoseconds
+  static size_t BucketOf(uint64_t nanoseconds);
+  // Returns the middle of the range, in nanoseconds.
+  static double MiddleOf(size_t bucket);
 
   std::vector<uint64_t> buckets_;
-  uint64_t total_ = 0;
+  uint64_t count_ = 0;
 };
 
 }  // namespace verbs3

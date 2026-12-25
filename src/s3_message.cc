@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "s3_message.h"
+
+#include <algorithm>
+#include <optional>
+#include <string>
+#include <variant>
+
+#include "protocol.h"
+#include "util.h"
+#include "xml.h"
+
+namespace verbs3 {
+
+namespace {
+
+bool IsControlCharacter(char character) {
+  const unsigned char code = static_cast<unsigned char>(character);
+  return code < 0x20 || code == 0x7f;
+}
+
+}  // namespace
+
+bool UsesRdma(const S3Request& request) {
+  return std::holds_alternative<RdmaTransfer>(request.payload);
+}
+
+std::optional<ServerError> ParseServerError(const std::string& body) {
+  const std::optional<XmlElement> root = ParseXml(body);
+  if (!root || root->name != "Error") {
+    return std::nullopt;
+  }
+  return ServerError{root->Value("Code"), root->Value("Message")};
+}
+
+std::string S3Response::Header(const std::string& name) const {
+  const auto found = headers.find(ToLower(name));
+  return found == headers.end() ? "" : found->second;
+}
+
+std::string S3Response::ErrorText() const {
+  if (HttpSucceeded()) {
+    return "";
+  }
+  std::string text;
+  if (status == 0 || status / 100 == 2) {
+    text = "server " + server_ip + ": " +
+           FirstNonEmpty({curl_error, curl == CURLE_OK
+                                          ? "no response"
+                                          : curl_easy_strerror(curl)});
+  } else {
+    text = "HTTP " + std::to_string(status);
+    if (const std::optional<ServerError> stated = ParseServerError(body)) {
+      text += ", " + stated->Text();
+    } else if (status == 403) {
+      // The response to a HEAD has no body that explains it.
+      text += ": wrong credentials or no permission";
+    } else if (status == 404) {
+      text += ": not found";
+    }
+    // Only downloads in several parts ask for a certain version.
+    if (status == 412) {
+      text += " (the object changed while it was being downloaded)";
+    }
+  }
+  std::replace_if(text.begin(), text.end(), IsControlCharacter, ' ');
+  return text;
+}
+
+std::string RdmaProblem(const S3Response& response, Transfer transfer,
+                        uint64_t size) {
+  const bool is_upload = transfer == Transfer::kUpload;
+  const bool is_2xx = response.status / 100 == 2;
+  const std::string reply = response.Header("x-amz-rdma-reply");
+  const RdmaReply meaning = ClassifyReply(reply);
+  if (meaning == RdmaReply::kDeclined) {
+    return "the server declined RDMA" +
+           (is_2xx ? "" : " (" + response.ErrorText() + ")");
+  }
+  // S3Connection ends the transfer if the object comes over HTTP. The cause is
+  // the ignored token then, not the transport.
+  const bool object_in_body = is_2xx && response.curl == CURLE_WRITE_ERROR;
+  if (!response.HttpSucceeded() &&
+      !(object_in_body && meaning == RdmaReply::kAbsent)) {
+    return response.ErrorText();
+  }
+  if (meaning == RdmaReply::kAbsent) {
+    return std::string(
+               "the server doesn't support RDMA, it ignored the RDMA token") +
+           (is_upload ? ". It probably stored an empty object" : "");
+  }
+  if (meaning == RdmaReply::kFailed) {
+    return "the RDMA transfer failed, the server's reply is '" + reply + "'";
+  }
+
+  const auto moved = response.headers.find("x-amz-rdma-bytes-transferred");
+  if (moved == response.headers.end()) {
+    return is_upload ? ""
+                     : "the server didn't say how many bytes it moved by RDMA";
+  }
+  if (moved->second != std::to_string(size)) {
+    return "the server moved '" + moved->second +
+           "' bytes by RDMA instead of " + std::to_string(size);
+  }
+  return "";
+}
+
+std::string PayloadProblem(const S3Request& request,
+                           const S3Response& response) {
+  if (const auto* rdma = std::get_if<RdmaTransfer>(&request.payload)) {
+    return RdmaProblem(
+        response,
+        request.method == "PUT" ? Transfer::kUpload : Transfer::kDownload,
+        rdma->size);
+  }
+  if (!response.HttpSucceeded()) {
+    return response.ErrorText();
+  }
+  const auto* http = std::get_if<HttpDownload>(&request.payload);
+  if (http && response.downloaded != http->size) {
+    return StrFormat("got %zu bytes instead of %zu", response.downloaded,
+                     http->size);
+  }
+  return "";
+}
+
+}  // namespace verbs3

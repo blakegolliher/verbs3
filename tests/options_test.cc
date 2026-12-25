@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// The command line: what it means, and what is refused.  W18.02, W18.03
+// The command line: what it means, and what is refused.
 #include "options.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
-#include "plan.h"
+#include "protocol.h"
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -43,15 +44,15 @@ TEST(SizesHaveBinaryUnits) {
                {"1.5M", 3 * kMib / 2},
                {"0.5GiB", 512 * kMib},
                {"1.0", 1},
-               {"0.001K", 1},  // whole bytes, rounded down
+               {"0.001K", 1},  // Whole bytes, rounded down.
                {"007", 7},
                {"18446744073709551615", UINT64_MAX},
-               {"9007199254740993", 9007199254740993},  // more than a double
+               {"9007199254740993", 9007199254740993},  // More than a double.
                {"16777215T", 16777215 * (1024 * kGib)}};
-  for (const auto& c : cases) {
+  for (const auto& test_case : cases) {
     uint64_t bytes = 0;
-    EXPECT_EQ(testing::ErrorOf([&] { bytes = ParseSize(c.text); }), "");
-    EXPECT_EQ(bytes, c.bytes);
+    EXPECT_EQ(testing::ErrorOf([&] { bytes = ParseSize(test_case.text); }), "");
+    EXPECT_EQ(bytes, test_case.bytes);
   }
 }
 
@@ -102,11 +103,8 @@ TEST(OtherSizesAreRefused) {
 
 // ---- Options ----
 
-Options Parse(std::vector<std::string> arguments) {
-  return ParseArguments(arguments);
-}
-
-// With a command and its arguments, so that only `more` can be wrong
+// These two have a command with its arguments, so that only `more` can be
+// wrong.
 Options ParseCp(std::vector<std::string> more) {
   more.insert(more.begin(), {"cp", "file", "s3://bucket/key"});
   return ParseArguments(more);
@@ -119,7 +117,8 @@ Options ParseBench(std::vector<std::string> more) {
 TEST(DefaultsAreThoseOfTheHelp) {
   const Options options = ParseCp({});
   EXPECT(options.command == Command::kCp);
-  EXPECT(options.args == (std::vector<std::string>{"file", "s3://bucket/key"}));
+  EXPECT(options.arguments ==
+         (std::vector<std::string>{"file", "s3://bucket/key"}));
   EXPECT_EQ(options.threads, 0);
   EXPECT_EQ(options.concurrency, 0);
   EXPECT_EQ(options.part_size, 128 * kMib);
@@ -147,18 +146,19 @@ TEST(ValuesFollowOrAreAttached) {
   for (const Options& options : {apart, attached}) {
     EXPECT_EQ(options.threads, 3);
     EXPECT_EQ(options.part_size, 6 * kMib);
-    EXPECT_EQ(options.endpoint, "http://a");
+    EXPECT_EQ(options.endpoints, "http://a");
     EXPECT_EQ(options.rdma_settings.dc_key, 16u);
-    EXPECT_EQ(options.rdma_settings.traffic_class, 106);
+    EXPECT_EQ(options.rdma_settings.traffic_class.value_or(-1), 106);
   }
-  EXPECT_EQ(ParseCp({"--endpoint=http://a/?b=c"}).endpoint, "http://a/?b=c");
+  EXPECT_EQ(ParseCp({"--endpoint=http://a/?b=c"}).endpoints, "http://a/?b=c");
 }
 
 TEST(OptionsCanBeAnywhere) {
-  const Options options = Parse({"--insecure", "cp", "-v", "file", "--threads",
-                                 "2", "s3://bucket/key", "--region=x"});
+  const Options options =
+      ParseArguments({"--insecure", "cp", "-v", "file", "--threads", "2",
+                      "s3://bucket/key", "--region=x"});
   EXPECT(options.command == Command::kCp);
-  EXPECT_EQ(options.args.size(), 2u);
+  EXPECT_EQ(options.arguments.size(), 2u);
   EXPECT(options.insecure);
   EXPECT_EQ(options.verbose, 1);
   EXPECT_EQ(options.region, "x");
@@ -180,8 +180,8 @@ TEST(MissingValuesAreNoticed) {
 
 TEST(SwitchesTakeNoValue) {
   for (const char* value : {"=false", "=true", "=0", "="}) {
-    EXPECT_ERROR(Parse({"sync", "d", "s3://b/",
-                        std::string("--skip-unchanged") + value}),
+    EXPECT_ERROR(ParseArguments({"sync", "d", "s3://b/",
+                                 std::string("--skip-unchanged") + value}),
                  "--skip-unchanged takes no value");
     EXPECT_ERROR(ParseBench({std::string("--compare") + value}),
                  "--compare takes no value");
@@ -221,17 +221,18 @@ TEST(OptionsOfOtherCommandsAreRefused) {
                {{"check", "s3://b/c"},
                 {"--skip-unchanged", "--compare", "--duration=5", "--threads=2",
                  "--concurrency=2", "--part-size=8M", "--transport=tcp"}}};
-  for (const auto& c : cases) {
-    EXPECT_EQ(testing::ErrorOf([&] { Parse(c.command); }), "");
-    for (const std::string& option : c.wrong) {
-      std::vector<std::string> arguments = c.command;
-      arguments.insert(arguments.begin(), option);  // before the command
+  for (const auto& test_case : cases) {
+    EXPECT_EQ(testing::ErrorOf([&] { ParseArguments(test_case.command); }), "");
+    for (const std::string& option : test_case.wrong) {
+      std::vector<std::string> arguments = test_case.command;
+      arguments.insert(arguments.begin(), option);  // Before the command.
       const std::string name = option.substr(0, option.find('='));
-      EXPECT_ERROR(Parse(arguments),
-                   name + " is not an option of " + c.command.front());
+      EXPECT_ERROR(ParseArguments(arguments),
+                   name + " is not an option of " + test_case.command.front());
     }
   }
-  EXPECT(Parse({"sync", "a", "s3://b/", "--skip-unchanged"}).skip_unchanged);
+  EXPECT(ParseArguments({"sync", "a", "s3://b/", "--skip-unchanged"})
+             .skip_unchanged);
   const Options bench = ParseBench({"--compare", "--duration=5"});
   EXPECT(bench.compare);
   EXPECT_EQ(bench.duration, 5);
@@ -245,7 +246,7 @@ TEST(ContradictionsAreRefused) {
              .UsesRdma());
   EXPECT(!ParseBench({"--transport=tcp"}).UsesRdma());
 
-  // They would do nothing.
+  // They would do nothing with TCP.
   for (const char* option : {"--traffic-class=105", "--dc-key=0x1"}) {
     EXPECT_ERROR(ParseCp({"--transport=tcp", option}), "only for RDMA");
     EXPECT_ERROR(ParseCp({option, "--transport=tcp"}), "only for RDMA");
@@ -257,7 +258,7 @@ TEST(ContradictionsAreRefused) {
 
 TEST(PartSizesFitTheCommand) {
   EXPECT_ERROR(ParseCp({"--part-size=5242879"}), "at least 5 MiB");
-  EXPECT_ERROR(Parse({"sync", "a", "s3://b/", "--part-size=4M"}),
+  EXPECT_ERROR(ParseArguments({"sync", "a", "s3://b/", "--part-size=4M"}),
                "at least 5 MiB");
   EXPECT_EQ(ParseCp({"--part-size=5M"}).part_size, 5 * kMib);
   // The last one counts, and only that.
@@ -274,24 +275,26 @@ TEST(PartSizesFitTheCommand) {
 }
 
 TEST(CommandsAndTheirArguments) {
-  EXPECT(Parse({}).command == Command::kNone);
-  EXPECT(Parse({"copy", "a", "b"}).command == Command::kNone);
+  EXPECT(ParseArguments({}).command == Command::kNone);
+  EXPECT(ParseArguments({"copy", "a", "b"}).command == Command::kNone);
   for (const char* help : {"help", "--help", "-h"}) {
-    EXPECT(Parse({help}).command == Command::kHelp);
+    EXPECT(ParseArguments({help}).command == Command::kHelp);
   }
-  EXPECT(Parse({"cp", "--help"}).command == Command::kHelp);
-  EXPECT(Parse({"version"}).command == Command::kVersion);
-  EXPECT(Parse({"--version"}).command == Command::kVersion);
-  EXPECT_ERROR(Parse({"cp", "a"}), "usage: verbs3 cp");
-  EXPECT_ERROR(Parse({"cp", "a", "s3://b/c", "d"}), "usage: verbs3 cp");
-  EXPECT_ERROR(Parse({"sync", "a"}), "usage: verbs3 sync");
-  EXPECT_ERROR(Parse({"bench"}), "usage: verbs3 bench");
-  EXPECT_ERROR(Parse({"check", "s3://a/", "s3://b/"}), "usage: verbs3 check");
+  EXPECT(ParseArguments({"cp", "--help"}).command == Command::kHelp);
+  EXPECT(ParseArguments({"version"}).command == Command::kVersion);
+  EXPECT(ParseArguments({"--version"}).command == Command::kVersion);
+  EXPECT_ERROR(ParseArguments({"cp", "a"}), "usage: verbs3 cp");
+  EXPECT_ERROR(ParseArguments({"cp", "a", "s3://b/c", "d"}),
+               "usage: verbs3 cp");
+  EXPECT_ERROR(ParseArguments({"sync", "a"}), "usage: verbs3 sync");
+  EXPECT_ERROR(ParseArguments({"bench"}), "usage: verbs3 bench");
+  EXPECT_ERROR(ParseArguments({"check", "s3://a/", "s3://b/"}),
+               "usage: verbs3 check");
   for (const char* unknown : {"--thread=5", "-x", "--", "-vvv", "-v=1"}) {
     EXPECT_ERROR(ParseCp({unknown}), "unknown option");
   }
-  EXPECT_EQ(ParseCp({}).args.size(), 2u);
-  EXPECT(Parse({"cp", "-", "s3://b/c"}).args.front() == "-");
+  EXPECT_EQ(ParseCp({}).arguments.size(), 2u);
+  EXPECT(ParseArguments({"cp", "-", "s3://b/c"}).arguments.front() == "-");
 }
 
 }  // namespace

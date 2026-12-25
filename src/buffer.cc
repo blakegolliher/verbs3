@@ -5,72 +5,79 @@
 #include <sys/mman.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <utility>
 
 #include "util.h"
 
 namespace verbs3 {
 
-static void* MapAnonymous(size_t size, int more_flags = 0) {
+namespace {
+
+// Returns MAP_FAILED if there is no such memory, and sets errno.
+void* MapAnonymous(size_t size, int more_flags) {
   return mmap(nullptr, size, PROT_READ | PROT_WRITE,
               MAP_PRIVATE | MAP_ANONYMOUS | more_flags, -1, 0);
 }
 
-// Transparent huge pages need an aligned address. So map more, and give the
-// ends back.
-static char* MapAligned(size_t size) {
-  void* const raw = MapAnonymous(size + kHugePage);
-  if (raw == MAP_FAILED) {
-    throw Error("cannot allocate a " + HumanBytes(size) +
-                " buffer: " + strerror(errno));
+// Returns memory that the system can use huge pages for. That needs an aligned
+// address, so this maps more, and gives the ends back. Throws Error.
+char* MapAligned(size_t size) {
+  void* const mapped = MapAnonymous(size + kHugePage, /*more_flags=*/0);
+  if (mapped == MAP_FAILED) {
+    ThrowSystemError(errno,
+                     "cannot allocate a " + HumanBytes(size) + " buffer");
   }
-  const uintptr_t address = reinterpret_cast<uintptr_t>(raw);
-  char* const begin = static_cast<char*>(raw);
-  char* const aligned = begin + (RoundUp(address, kHugePage) - address);
-  const size_t before = static_cast<size_t>(aligned - begin);
+  const auto address = reinterpret_cast<uintptr_t>(mapped);
+  const size_t before = RoundUp(address, kHugePage) - address;
   const size_t after = kHugePage - before;
-  if (before) {
+  char* const begin = static_cast<char*>(mapped);
+  char* const aligned = begin + before;
+  if (before > 0) {
     munmap(begin, before);
   }
-  if (after) {
+  if (after > 0) {
     munmap(aligned + size, after);
   }
+  // Only advice: without huge pages, everything is slower but works.
   madvise(aligned, size, MADV_HUGEPAGE);
   return aligned;
 }
 
-Mapping::Mapping(size_t size) : length_(size) {
-  if (void* const reserved = MapAnonymous(size, MAP_HUGETLB);
-      reserved != MAP_FAILED) {
-    start_ = static_cast<char*>(reserved);
-  } else {
-    huge_ = false;
-    start_ = MapAligned(size);
-  }
-  // here and not in the first request, because that is where the time goes
-  memset(start_, 0, length_);
+}  // namespace
+
+Mapping::Mapping(size_t size) : size_(size) {
+  // From the pool of huge pages, which somebody has to set up.
+  void* const reserved = MapAnonymous(size, MAP_HUGETLB);
+  has_huge_pages_ = reserved != MAP_FAILED;
+  data_ = has_huge_pages_ ? static_cast<char*>(reserved) : MapAligned(size);
+  // Here and not in the first request, because that is where the time goes.
+  std::memset(data_, 0, size_);
 }
 
 Mapping::~Mapping() {
-  if (start_) {
-    munmap(start_, length_);
+  if (data_ != nullptr) {
+    munmap(data_, size_);
   }
 }
 
 void Mapping::ReserveAddresses() {
-  const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
-  if (mmap(start_, length_, PROT_NONE, flags, -1, 0) == MAP_FAILED) {
-    throw Error(std::string("cannot reserve the addresses of a buffer that the "
-                            "server may still use: ") +
-                strerror(errno));
+  constexpr int kFlags =
+      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE;
+  if (mmap(data_, size_, PROT_NONE, kFlags, -1, 0) == MAP_FAILED) {
+    ThrowSystemError(errno,
+                     "cannot reserve the addresses of a buffer that the server "
+                     "may still use");
   }
-  start_ = nullptr;
+  data_ = nullptr;
 }
 
 TransferBuffer::TransferBuffer(size_t size, Rdma* rdma) : memory_(size) {
-  if (rdma) {
+  if (rdma != nullptr) {
     registration_ = rdma->RegisterBuffer(memory_.data(), RegisteredBytes(size));
   }
 }
@@ -88,8 +95,7 @@ void TransferBuffer::Retire(std::unique_ptr<TransferBuffer> buffer) {
   }
 }
 
-// Keeps the buffer, with whatever is left of its registration. The list is only
-// there so that it counts as in use.
+// The list is only there so that the buffer counts as in use.
 void TransferBuffer::Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept {
   static std::mutex mutex;
   static TransferBuffer* first = nullptr;

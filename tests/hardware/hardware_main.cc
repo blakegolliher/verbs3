@@ -1,14 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// What the programs of the hardware tests have in common.
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <functional>
+#include <string>
 
 #include "cancel.h"
+#include "engine.h"
 #include "hardware/hardware_tests.h"
+#include "memory_limits.h"
+#include "plan.h"
+#include "s3_url.h"
+#include "session.h"
 #include "util.h"
 
 namespace verbs3 {
+
+namespace {
+
+// What shells report for a program that Ctrl-C ended.
+constexpr int kInterruptedStatus = 130;
+
+}  // namespace
 
 S3Url ParseTestPrefix(const std::string& url) {
   const S3Url parent = ParseS3Prefix(url);
@@ -32,27 +50,39 @@ double ParseSeconds(const std::string& text) {
 
 EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
                               int requests_per_thread, size_t request_size) {
+  Job job;
+  job.request_size = request_size;
+  job.threads = threads;
+  job.concurrency = requests_per_thread;
+  job.registrations = target.nics->size();
   EngineConfig config;
-  config.buffers = PlanBuffers({request_size, UINT64_MAX, threads,
-                                requests_per_thread, target.nics.size()},
-                               CurrentMemoryLimits());
+  config.buffers = PlanBuffers(job, CurrentMemoryLimits());
   return config;
 }
 
+TestTarget TargetOf(const Session& session, const S3Url& parent) {
+  TestTarget target;
+  target.s3 = &session.s3();
+  target.nics = &session.nics();
+  target.rdma = session.rdma();
+  target.parent = parent;
+  return target;
+}
+
 int HardwareTestMain(const char* name, const std::function<bool()>& test) {
-  InstallSignalHandlers();  // so that Ctrl-C deletes the objects
-  bool passed = false;
+  InstallSignalHandlers();  // So that Ctrl-C deletes the objects.
+  bool has_passed = false;
   try {
-    passed = test() && !interrupted;
-    std::puts(passed ? "ALL PASSED" : "FAILED");
+    has_passed = test() && !interrupted;
+    std::puts(has_passed ? "ALL PASSED" : "FAILED");
   } catch (const std::exception& e) {
     std::fflush(stdout);
     std::fprintf(stderr, "%s: %s\n", name, e.what());
   }
   if (interrupted) {
-    return 130;
+    return kInterruptedStatus;
   }
-  return passed ? 0 : 1;
+  return has_passed ? 0 : 1;
 }
 
 }  // namespace verbs3

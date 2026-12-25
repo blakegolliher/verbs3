@@ -9,26 +9,28 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
-#include <utility>
 
 namespace verbs3 {
 namespace {
 
-// Set only while no other thread runs
-std::string failing_function;
+std::atomic<FileCall> failing_call{FileCall::kNone};
 std::atomic<int> error_to_report{0};
+// How many calls still work before the first failure.
+std::atomic<int> working_calls_left{0};
 std::atomic<int> failed_calls{0};
-std::atomic<int> working_calls{0};  // that come before the first failure
-std::string awaited_function;       // the same
-std::function<void()> action_before;
+
+std::atomic<FileCall> awaited_call{FileCall::kNone};
+void (*action_before)() = nullptr;
 
 // Returns the error for this call, or 0 if it has to work.
-int ErrorFor(const char* function) {
-  if (awaited_function == function && action_before) {
-    std::exchange(action_before, nullptr)();
+int ErrorFor(FileCall call) {
+  if (FileCall awaited = call;
+      awaited_call.compare_exchange_strong(awaited, FileCall::kNone)) {
+    action_before();
   }
-  if (failing_function != function || working_calls-- > 0) {
+  if (failing_call != call || working_calls_left-- > 0) {
     return 0;
   }
   const int error = error_to_report == EINTR ? error_to_report.exchange(0)
@@ -37,8 +39,9 @@ int ErrorFor(const char* function) {
   return error;
 }
 
-bool MustFail(const char* function) {
-  const int error = ErrorFor(function);
+// Returns whether this call has to fail, and sets errno then.
+bool MustFail(FileCall call) {
+  const int error = ErrorFor(call);
   if (error != 0) {
     errno = error;
   }
@@ -47,24 +50,29 @@ bool MustFail(const char* function) {
 
 }  // namespace
 
-void FailFileCalls(const std::string& function, int error, int working) {
-  failing_function = function;
-  working_calls = working;
+void FailFileCalls(FileCall call, int error, int working_calls) {
+  working_calls_left = working_calls;
   error_to_report = error;
   failed_calls = 0;
+  failing_call = call;
 }
 
-void StopFileFailures() { failing_function.clear(); }
+void StopFileFailures() { failing_call = FileCall::kNone; }
 
 int FailedFileCalls() { return failed_calls; }
 
-void BeforeFileCall(const std::string& function, std::function<void()> action) {
-  awaited_function = function;
-  action_before = std::move(action);
+void BeforeFileCall(FileCall call, void (*action)()) {
+  action_before = action;
+  awaited_call = call;
 }
 
 }  // namespace verbs3
 
+using verbs3::ErrorFor;
+using verbs3::FileCall;
+using verbs3::MustFail;
+
+// The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
 extern "C" {
 
 int __real_openat(int, const char*, int, mode_t);
@@ -82,7 +90,7 @@ int __wrap_openat(int directory, const char* path, int flags, ...) {
   va_start(arguments, flags);
   const mode_t mode = va_arg(arguments, mode_t);
   va_end(arguments);
-  return verbs3::MustFail("openat")
+  return MustFail(FileCall::kOpenAt)
              ? -1
              : __real_openat(directory, path, flags, mode);
 }
@@ -92,38 +100,40 @@ int __wrap_fcntl(int file, int command, ...) {
   va_start(arguments, command);
   const int argument = va_arg(arguments, int);
   va_end(arguments);
-  return verbs3::MustFail("fcntl") ? -1 : __real_fcntl(file, command, argument);
+  return MustFail(FileCall::kFcntl) ? -1
+                                    : __real_fcntl(file, command, argument);
 }
 
 int __wrap_fstat(int file, struct stat* result) {
-  return verbs3::MustFail("fstat") ? -1 : __real_fstat(file, result);
+  return MustFail(FileCall::kFstat) ? -1 : __real_fstat(file, result);
 }
 
 int __wrap_posix_fallocate(int file, off_t offset, off_t size) {
-  const int error = verbs3::ErrorFor("posix_fallocate");
+  const int error = ErrorFor(FileCall::kPosixFallocate);
   return error != 0 ? error : __real_posix_fallocate(file, offset, size);
 }
 
 ssize_t __wrap_pread(int file, void* buffer, size_t size, off_t offset) {
-  return verbs3::MustFail("pread") ? -1
-                                   : __real_pread(file, buffer, size, offset);
+  return MustFail(FileCall::kPread) ? -1
+                                    : __real_pread(file, buffer, size, offset);
 }
 
 ssize_t __wrap_pwrite(int file, const void* buffer, size_t size, off_t offset) {
-  return verbs3::MustFail("pwrite") ? -1
-                                    : __real_pwrite(file, buffer, size, offset);
+  return MustFail(FileCall::kPwrite)
+             ? -1
+             : __real_pwrite(file, buffer, size, offset);
 }
 
 int __wrap_ftruncate(int file, off_t size) {
-  return verbs3::MustFail("ftruncate") ? -1 : __real_ftruncate(file, size);
+  return MustFail(FileCall::kFtruncate) ? -1 : __real_ftruncate(file, size);
 }
 
 int __wrap_fsync(int file) {
-  return verbs3::MustFail("fsync") ? -1 : __real_fsync(file);
+  return MustFail(FileCall::kFsync) ? -1 : __real_fsync(file);
 }
 
 int __wrap_rename(const char* from, const char* to) {
-  return verbs3::MustFail("rename") ? -1 : __real_rename(from, to);
+  return MustFail(FileCall::kRename) ? -1 : __real_rename(from, to);
 }
 
 }  // extern "C"

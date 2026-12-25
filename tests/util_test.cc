@@ -7,7 +7,6 @@
 namespace verbs3 {
 namespace {
 
-// W02.02
 TEST(ByteCountsAreDecimalDigitsAndNothingElse) {
   EXPECT(ParseByteCount("0") == 0u);
   EXPECT(ParseByteCount("0042") == 42u);

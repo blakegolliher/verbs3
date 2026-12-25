@@ -2,98 +2,94 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // What cp does when the disk fails: it names the file and the cause, and leaves
-// what was at the destination as it was.  W11.05
-#include <sys/stat.h>
+// what was at the destination as it was.
 #include <unistd.h>
 
 #include <cerrno>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
+#include <cstddef>
+#include <string>
+#include <vector>
 
 #include "cancel.h"
-#include "commands.h"
+#include "cp.h"
+#include "file.h"
+#include "options.h"
+#include "protocol.h"
+#include "support/fake_home.h"
 #include "support/fake_store.h"
 #include "support/file_failures.h"
+#include "support/temporary_directory.h"
 #include "support/testing.h"
+#include "util.h"
 
 namespace verbs3 {
 namespace {
 
-namespace fs = std::filesystem;
-
 constexpr size_t kPart = 5 << 20;
 constexpr size_t kSize = 2 * kPart + 1000;
+constexpr char kObject[] = "s3://bucket/object";
 
-std::string ReadFile(const fs::path& path) {
-  std::ifstream file(path, std::ios::binary);
-  return {std::istreambuf_iterator<char>(file), {}};
-}
-
-// A directory of its own, and a store whose address is in the environment
+// A file of its own, and a store for the only object.
 class Fixture {
  public:
-  Fixture() {
-    char name[] = "/tmp/verbs3-test-XXXXXX";
-    directory_ = mkdtemp(name);
-    setenv("AWS_ACCESS_KEY_ID", "fake", 1);
-    setenv("AWS_SECRET_ACCESS_KEY", "fake", 1);
-    setenv("HOME", name, 1);
-    std::ofstream(file(), std::ios::binary) << data_;
-  }
-  ~Fixture() { fs::remove_all(directory_); }
+  Fixture() { directory().Write("file", data_); }
 
-  fs::path file() const { return directory_ / "file"; }
-  const std::string& data() const { return data_; }
+  const TemporaryDirectory& directory() const { return home_.directory(); }
   FakeStore& store() { return store_; }
+  // Returns what the file contains at first.
+  const std::string& data() const { return data_; }
+  std::string FilePath() const { return directory().PathOf("file"); }
+  std::string ReadFile() const { return directory().Read("file"); }
+  std::string ReadObject() const { return store_.objects().at("object"); }
 
   void Copy(const std::string& from, const std::string& to) {
     Options options;
-    options.args = {from, to};
-    options.endpoint = "http://127.0.0.1:" + std::to_string(store_.port());
+    options.arguments = {from, to};
+    options.endpoints = "http://127.0.0.1:" + std::to_string(store_.port());
     options.transport = Transport::kTcp;
     options.threads = 1;
     options.concurrency = 3;
     options.part_size = kPart;
     RunCp(options);
   }
-  void Upload() { Copy(file(), "s3://bucket/object"); }
-  void Download() { Copy("s3://bucket/object", file()); }
+  void Upload() { Copy(FilePath(), kObject); }
+  void Download() { Copy(kObject, FilePath()); }
 
-  size_t FilesInDirectory() const {
-    return static_cast<size_t>(std::distance(fs::directory_iterator(directory_),
-                                             fs::directory_iterator()));
+  // Returns whether nothing but the file is in the directory.
+  bool HasNoOtherFiles() const {
+    return directory().Names() == std::vector<std::string>{"file"};
   }
 
  private:
+  const FakeHome home_;
   FakeStore store_;
-  fs::path directory_;
   const std::string data_ = std::string(kSize, 'd');
 };
 
 TEST(UploadsNameTheErrorAndStoreNothing) {
-  struct Case {
-    const char* function;
+  const struct {
+    FileCall call;
     int working_calls;
     const char* message;
+  } cases[] = {
+      {FileCall::kOpenAt, 0, "cannot open "},
+      // When the upload starts.
+      {FileCall::kOpenAt, 1, "cannot open "},
+      {FileCall::kPread, 0, "cannot read "},
+      {FileCall::kFstat, 0, "cannot read "},
+      {FileCall::kFstat, 1, "cannot read "},
+      // After the last part.
+      {FileCall::kFstat, 2, "cannot read "},
   };
-  for (const Case& c : {
-           Case{"openat", 0, "cannot open "},
-           Case{"openat", 1, "cannot open "},  // when the upload starts
-           Case{"pread", 0, "cannot read "},
-           Case{"fstat", 0, "cannot read "},
-           Case{"fstat", 1, "cannot read "},
-           Case{"fstat", 2, "cannot read "},  // after the last part
-       }) {
+  for (const auto& test_case : cases) {
     Fixture fixture;
     fixture.store().Put("object", "older version");
-    FailFileCalls(c.function, EIO, c.working_calls);
-    EXPECT_ERROR(fixture.Upload(),
-                 c.message + fixture.file().string() + ": Input/output error");
+    FailFileCalls(test_case.call, EIO, test_case.working_calls);
+    EXPECT_ERROR(fixture.Upload(), test_case.message + fixture.FilePath() +
+                                       ": Input/output error");
     StopFileFailures();
     EXPECT(FailedFileCalls() > 0);
-    EXPECT_EQ(fixture.store().objects().at("object"), "older version");
+    EXPECT_EQ(fixture.ReadObject(), "older version");
     EXPECT_EQ(fixture.store().open_uploads(), 0u);
   }
 }
@@ -101,85 +97,86 @@ TEST(UploadsNameTheErrorAndStoreNothing) {
 // Not every filesystem can do direct I/O.
 TEST(WorksWithoutDirectIo) {
   Fixture fixture;
-  FailFileCalls("fcntl", EINVAL, 1);
+  FailFileCalls(FileCall::kFcntl, EINVAL, /*working_calls=*/1);
   fixture.Upload();
   EXPECT(FailedFileCalls() > 0);
-  EXPECT(fixture.store().objects().at("object") == fixture.data());
+  EXPECT(fixture.ReadObject() == fixture.data());
 
-  fixture.store().Put("object", std::string(kSize, 'n'));
-  FailFileCalls("fcntl", EINVAL, 1);
+  const std::string newer(kSize, 'n');
+  fixture.store().Put("object", newer);
+  FailFileCalls(FileCall::kFcntl, EINVAL, /*working_calls=*/1);
   fixture.Download();
   EXPECT(FailedFileCalls() > 0);
-  EXPECT(ReadFile(fixture.file()) == std::string(kSize, 'n'));
+  EXPECT(fixture.ReadFile() == newer);
 }
 
 TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
-  struct Case {
-    const char* function;
+  const struct {
+    FileCall call;
     int error;
     const char* message;
+  } cases[] = {
+      {FileCall::kOpenAt, EACCES, "Permission denied"},
+      {FileCall::kFcntl, EIO, "cannot choose direct I/O"},
+      {FileCall::kPosixFallocate, ENOSPC, "No space left on device"},
+      {FileCall::kPosixFallocate, EFBIG, "File too large"},
+      {FileCall::kPwrite, EIO, "Input/output error"},
+      {FileCall::kPwrite, ENOSPC, "No space left on device"},
+      {FileCall::kFtruncate, EIO, "Input/output error"},
+      {FileCall::kFsync, EIO, "Input/output error"},
+      {FileCall::kRename, EXDEV, "Invalid cross-device link"},
   };
-  for (const Case& c : {
-           Case{"openat", EACCES, "Permission denied"},
-           Case{"fcntl", EIO, "cannot choose direct I/O"},
-           Case{"posix_fallocate", ENOSPC, "No space left on device"},
-           Case{"posix_fallocate", EFBIG, "File too large"},
-           Case{"pwrite", EIO, "Input/output error"},
-           Case{"pwrite", ENOSPC, "No space left on device"},
-           Case{"ftruncate", EIO, "Input/output error"},
-           Case{"fsync", EIO, "Input/output error"},
-           Case{"rename", EXDEV, "Invalid cross-device link"},
-       }) {
+  for (const auto& test_case : cases) {
     Fixture fixture;
     fixture.store().Put("object", std::string(kSize, 'n'));
-    FailFileCalls(c.function, c.error);
+    FailFileCalls(test_case.call, test_case.error);
     errno = 0;
-    EXPECT_ERROR(fixture.Download(), c.message);
-    EXPECT_ERROR(fixture.Download(), fixture.file().string());
+    EXPECT_ERROR(fixture.Download(), test_case.message);
+    EXPECT_ERROR(fixture.Download(), fixture.FilePath());
     StopFileFailures();
     EXPECT(FailedFileCalls() > 0);
-    EXPECT(ReadFile(fixture.file()) == fixture.data());
-    EXPECT_EQ(fixture.FilesInDirectory(), 1u);
+    EXPECT(fixture.ReadFile() == fixture.data());
+    EXPECT(fixture.HasNoOtherFiles());
   }
 }
 
-// W10.03: Ctrl-C while the last data goes to the disk still keeps the file from
+// Ctrl-C while the last data goes to the disk still keeps the file from
 // getting its final name. Once it has that name, the download is a success.
 TEST(InterruptCountsUntilTheFileIsPublished) {
   const auto interrupt = [] {
     interrupted = true;
-    usleep(100000);  // the engine needs some time to notice it
+    usleep(100000);  // The engine needs some time to notice it.
   };
   Fixture fixture;
-  const std::string object(kPart, 'n');
-  fixture.store().Put("object", object);
+  const std::string newer(kPart, 'n');
+  fixture.store().Put("object", newer);
 
-  BeforeFileCall("fsync", interrupt);
+  BeforeFileCall(FileCall::kFsync, interrupt);
   EXPECT_ERROR(fixture.Download(), "interrupted");
-  EXPECT(ReadFile(fixture.file()) == fixture.data());
-  EXPECT_EQ(fixture.FilesInDirectory(), 1u);
+  EXPECT(fixture.ReadFile() == fixture.data());
+  EXPECT(fixture.HasNoOtherFiles());
   interrupted = false;
 
-  BeforeFileCall("rename", interrupt);
+  BeforeFileCall(FileCall::kRename, interrupt);
   const std::string output =
       testing::OutputOf([&fixture] { fixture.Download(); });
-  EXPECT(ReadFile(fixture.file()) == object);
+  EXPECT(fixture.ReadFile() == newer);
   EXPECT(output.find("Downloaded " + HumanBytes(kPart)) != std::string::npos);
   interrupted = false;
 }
 
-// W11: a download replaces its destination. A device or a pipe would be gone.
+// A download replaces its destination. A device or a pipe would be gone.
 TEST(OnlyFilesAreReplaced) {
   Fixture fixture;
   fixture.store().Put("object", "data");
-  const fs::path pipe = fixture.file().parent_path() / "pipe";
-  EXPECT_EQ(mkfifo(pipe.c_str(), 0600), 0);
-  EXPECT_ERROR(fixture.Copy("s3://bucket/object", pipe), "not a regular file");
-  EXPECT(fs::is_fifo(pipe));
+  fixture.directory().MakePipe("pipe");
+  const std::string pipe = fixture.directory().PathOf("pipe");
+  EXPECT_ERROR(fixture.Copy(kObject, pipe), "not a regular file");
+  EXPECT(TypeOf(pipe) == PathType::kOther);
   EXPECT(fixture.store().log().empty());
 }
 
-// W02: there is nothing in an empty file that RDMA could move
+// There is nothing in an empty file that RDMA could move.
 TEST(EmptyFilesClaimNoTransport) {
   Fixture fixture;
   fixture.store().Put("object", "");
@@ -190,16 +187,17 @@ TEST(EmptyFilesClaimNoTransport) {
 
 TEST(InterruptedCallsAreRepeated) {
   Fixture fixture;
-  FailFileCalls("pread", EINTR);
+  FailFileCalls(FileCall::kPread, EINTR);
   fixture.Upload();
   EXPECT_EQ(FailedFileCalls(), 1);
-  EXPECT(fixture.store().objects().at("object") == fixture.data());
+  EXPECT(fixture.ReadObject() == fixture.data());
 
-  fixture.store().Put("object", std::string(kSize, 'n'));
-  FailFileCalls("pwrite", EINTR);
+  const std::string newer(kSize, 'n');
+  fixture.store().Put("object", newer);
+  FailFileCalls(FileCall::kPwrite, EINTR);
   fixture.Download();
   EXPECT_EQ(FailedFileCalls(), 1);
-  EXPECT(ReadFile(fixture.file()) == std::string(kSize, 'n'));
+  EXPECT(fixture.ReadFile() == newer);
 }
 
 }  // namespace

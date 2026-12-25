@@ -4,186 +4,281 @@
 
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <map>
-#include <regex>
+#include <memory>
+#include <optional>
 #include <set>
-#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "util.h"
 
 namespace verbs3 {
 
+namespace {
+
+constexpr int kHttpPort = 80;
+constexpr int kHttpsPort = 443;
+constexpr int kLastPort = 65535;
+
+int DefaultPort(bool tls) { return tls ? kHttpsPort : kHttpPort; }
+
+// ---- Settings ---------------------------------------------------------------
+
 using Settings = std::map<std::string, std::string>;
 
-static std::string Env(const char* name) {
-  const char* value = getenv(name);
-  return value ? Trim(value) : "";
+// Returns an empty string if there is no such setting.
+std::string ValueOf(const Settings& settings, const std::string& name) {
+  const auto found = settings.find(name);
+  return found == settings.end() ? "" : found->second;
 }
 
-// Empty if there is no such file or section
-static Settings ReadSection(const std::string& file,
-                            const std::string& wanted) {
-  std::ifstream in(file);
-  Settings section;
-  bool inside = false, group = false;
-  for (std::string raw; std::getline(in, raw);) {
-    const std::string line = Trim(raw);
-    if (line.empty() || line[0] == '#' || line[0] == ';') {
+// Returns an empty string if there is no such variable.
+std::string Environment(const char* name) {
+  const char* const value = std::getenv(name);
+  return value == nullptr ? "" : Trim(value);
+}
+
+// Reads one section of a file in the format of the AWS CLI. Returns
+// an empty map if there is no such file or section.
+Settings ReadSection(const std::string& path, const std::string& name) {
+  std::ifstream file(path);
+  Settings settings;
+  bool is_in_section = false;
+  // A name without a value, such as "s3 =", starts a group of indented
+  // settings. Those aren't the profile's own.
+  bool is_in_group = false;
+  std::string raw_line;
+  while (std::getline(file, raw_line)) {
+    const std::string line = Trim(raw_line);
+    if (line.empty() || line.front() == '#' || line.front() == ';') {
       continue;
     }
-    if (line[0] == '[') {
-      inside = Trim(line.substr(1, line.find(']') - 1)) == wanted;
-      group = false;
-    } else if (!group || !isspace(static_cast<unsigned char>(raw[0]))) {
-      // A name without a value, like "s3 =", starts a group of indented
-      // settings. Those aren't the profile's own.
-      const size_t eq = line.find('=');
-      const std::string value =
-          eq == line.npos ? "" : Trim(line.substr(eq + 1));
-      group = value.empty();
-      if (inside && !group) {
-        section[Trim(line.substr(0, eq))] = value;
-      }
+    if (line.front() == '[') {
+      is_in_section = Trim(line.substr(1, line.find(']') - 1)) == name;
+      is_in_group = false;
+      continue;
+    }
+    const bool is_indented =
+        std::isspace(static_cast<unsigned char>(raw_line.front())) != 0;
+    if (is_in_group && is_indented) {
+      continue;
+    }
+    const size_t equals = line.find('=');
+    const std::string value =
+        equals == std::string::npos ? "" : Trim(line.substr(equals + 1));
+    is_in_group = value.empty();
+    if (is_in_section && !is_in_group) {
+      settings[Trim(line.substr(0, equals))] = value;
     }
   }
-  return section;
+  return settings;
 }
 
-static Endpoint FindEndpoint(const std::string& url) {
-  static const std::regex kFormat(
-      "(https?)://([A-Za-z0-9._-]+)(:([0-9]{1,5}))?/*");
-  std::smatch m;
-  Endpoint e;
-  if (std::regex_match(url, m, kFormat)) {
-    e.tls = m[1] == "https";
-    e.host = m[2];
-    e.port = m[4].matched ? std::stoi(m[4]) : e.tls ? 443 : 80;
-  }
-  if (e.port < 1 || e.port > 65535) {
-    throw Error("bad endpoint '" + url +
-                "', it must look like http://host:port or https://host:port");
-  }
-
-  addrinfo hints{}, *found = nullptr;
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  if (const int err = getaddrinfo(e.host.c_str(), nullptr, &hints, &found)) {
-    throw Error("can't find an IPv4 address of " + e.host + ": " +
-                gai_strerror(err));
-  }
-  // sorted, because DNS servers rotate their answers
-  std::set<std::string> ips;
-  char text[INET_ADDRSTRLEN];
-  for (const addrinfo* a = found; a; a = a->ai_next) {
-    ips.insert(inet_ntop(
-        AF_INET, &reinterpret_cast<const sockaddr_in*>(a->ai_addr)->sin_addr,
-        text, sizeof(text)));
-  }
-  freeaddrinfo(found);
-  e.ips.assign(ips.begin(), ips.end());
-  return e;
+bool HaveBothKeys(const Settings& keys) {
+  return !ValueOf(keys, "aws_access_key_id").empty() &&
+         !ValueOf(keys, "aws_secret_access_key").empty();
 }
 
-// The certificates that the system trusts. A static libcurl doesn't know where
-// they are. Empty if they are at none of the usual places.
-static std::string FindCaFile() {
-  for (const char* file : {
-           "/etc/ssl/certs/ca-certificates.crt",  // Debian, Ubuntu
-           "/etc/pki/tls/certs/ca-bundle.crt",    // Red Hat family
-           "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // Fedora
-           "/etc/ssl/ca-bundle.pem",                             // SUSE
-       }) {
-    if (access(file, R_OK) == 0) {
-      return file;
+// Returns the keys of the environment, if it may be used and has both, or else
+// those of the profile. Throws Error if there are none.
+Settings LoadKeys(bool may_use_environment, const std::string& profile,
+                  const std::string& path) {
+  if (may_use_environment) {
+    const Settings keys = {
+        {"aws_access_key_id", Environment("AWS_ACCESS_KEY_ID")},
+        {"aws_secret_access_key", Environment("AWS_SECRET_ACCESS_KEY")},
+        {"aws_session_token", Environment("AWS_SESSION_TOKEN")}};
+    if (HaveBothKeys(keys)) {
+      return keys;
+    }
+  }
+  const Settings keys = ReadSection(path, profile);
+  if (!HaveBothKeys(keys)) {
+    throw Error("no credentials for profile " + profile + " in " + path +
+                ". To set them: aws configure --profile " + profile);
+  }
+  return keys;
+}
+
+// Returns the file with the certificates that the system trusts, because a
+// static libcurl doesn't know where that is. Returns an empty string if it is
+// at none of the usual places.
+std::string FindCaFile() {
+  constexpr const char* kUsualPlaces[] = {
+      // Debian, Ubuntu.
+      "/etc/ssl/certs/ca-certificates.crt",
+      // The Red Hat family.
+      "/etc/pki/tls/certs/ca-bundle.crt",
+      // Fedora.
+      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+      // SUSE.
+      "/etc/ssl/ca-bundle.pem",
+  };
+  for (const char* const path : kUsualPlaces) {
+    if (access(path, R_OK) == 0) {
+      return path;
     }
   }
   return "";
 }
 
-static std::vector<Endpoint> FindEndpoints(const std::string& urls) {
+// ---- Endpoints --------------------------------------------------------------
+
+bool IsHostName(std::string_view text) {
+  const auto is_allowed = [](char character) {
+    return std::isalnum(static_cast<unsigned char>(character)) != 0 ||
+           character == '.' || character == '_' || character == '-';
+  };
+  return !text.empty() && std::all_of(text.begin(), text.end(), is_allowed);
+}
+
+// Takes a URL apart, without looking for the addresses of the host. Returns
+// nothing if it isn't an endpoint.
+std::optional<Endpoint> ParseEndpoint(std::string_view url) {
+  constexpr std::string_view kHttp = "http://";
+  constexpr std::string_view kHttps = "https://";
+  Endpoint endpoint;
+  endpoint.tls = url.starts_with(kHttps);
+  if (!endpoint.tls && !url.starts_with(kHttp)) {
+    return std::nullopt;
+  }
+  url.remove_prefix(endpoint.tls ? kHttps.size() : kHttp.size());
+  while (url.ends_with('/')) {
+    url.remove_suffix(1);
+  }
+
+  const size_t colon = url.find(':');
+  endpoint.host = url.substr(0, colon);
+  const std::optional<int> port =
+      colon == std::string_view::npos
+          ? DefaultPort(endpoint.tls)
+          : ParseInt(url.substr(colon + 1), 1, kLastPort);
+  if (!IsHostName(endpoint.host) || !port) {
+    return std::nullopt;
+  }
+  endpoint.port = *port;
+  return endpoint;
+}
+
+// Returns the IPv4 addresses of a host. They are sorted, because DNS servers
+// rotate their answers. Throws Error if there are none.
+std::vector<std::string> AddressesOf(const std::string& host) {
+  struct FreeAddresses {
+    void operator()(addrinfo* addresses) const { freeaddrinfo(addresses); }
+  };
+  addrinfo hints = {};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* first = nullptr;
+  const int error = getaddrinfo(host.c_str(), nullptr, &hints, &first);
+  if (error != 0) {
+    throw Error("can't find an IPv4 address of " + host + ": " +
+                gai_strerror(error));
+  }
+  const std::unique_ptr<addrinfo, FreeAddresses> addresses(first);
+
+  std::set<std::string> ips;
+  for (const addrinfo* address = first; address != nullptr;
+       address = address->ai_next) {
+    const auto* const ipv4 =
+        reinterpret_cast<const sockaddr_in*>(address->ai_addr);
+    char text[INET_ADDRSTRLEN];
+    ips.insert(inet_ntop(AF_INET, &ipv4->sin_addr, text, sizeof(text)));
+  }
+  return {ips.begin(), ips.end()};
+}
+
+// Returns the endpoints of a comma-separated list of URLs. Throws Error.
+std::vector<Endpoint> FindEndpoints(const std::string& urls) {
   std::vector<Endpoint> endpoints;
-  // the comma makes getline() see an empty last item too
-  std::istringstream list(urls + ",");
-  for (std::string url; std::getline(list, url, ',');) {
-    endpoints.push_back(FindEndpoint(Trim(url)));
+  for (const std::string& url : Split(urls, ',')) {
+    std::optional<Endpoint> endpoint = ParseEndpoint(url);
+    if (!endpoint) {
+      throw Error("bad endpoint '" + url +
+                  "', it must look like http://host:port or https://host:port");
+    }
+    endpoint->ips = AddressesOf(endpoint->host);
+    endpoints.push_back(*endpoint);
   }
   return endpoints;
 }
 
-// The first address of each endpoint, then the second of each, and so on
-static std::vector<Path> PathsTo(const std::vector<Endpoint>& endpoints) {
-  size_t most = 0;  // addresses of one endpoint
-  for (const Endpoint& e : endpoints) {
-    most = std::max(most, e.ips.size());
+// Returns the first address of each endpoint, then the second of each, and so
+// on.
+std::vector<Path> PathsTo(const std::vector<Endpoint>& endpoints) {
+  size_t most_addresses = 0;
+  for (const Endpoint& endpoint : endpoints) {
+    most_addresses = std::max(most_addresses, endpoint.ips.size());
   }
   std::vector<Path> paths;
-  for (size_t i = 0; i < most; i++) {
-    for (size_t e = 0; e < endpoints.size(); e++) {
-      if (i < endpoints[e].ips.size()) {
-        paths.push_back({e, endpoints[e].ips[i]});
+  for (size_t address = 0; address < most_addresses; ++address) {
+    for (size_t i = 0; i < endpoints.size(); ++i) {
+      if (address < endpoints[i].ips.size()) {
+        Path path;
+        path.endpoint = i;
+        path.ip = endpoints[i].ips[address];
+        paths.push_back(path);
       }
     }
   }
   return paths;
 }
 
-// The keys of the environment, if there are any and no profile was asked for,
-// otherwise those of the profile
-static void SetKeys(S3Config& cfg, bool profile_asked_for,
-                    const std::string& profile, const std::string& file) {
-  Settings keys = ReadSection(file, profile);
-  if (!profile_asked_for && !Env("AWS_ACCESS_KEY_ID").empty() &&
-      !Env("AWS_SECRET_ACCESS_KEY").empty()) {
-    keys = {{"aws_access_key_id", Env("AWS_ACCESS_KEY_ID")},
-            {"aws_secret_access_key", Env("AWS_SECRET_ACCESS_KEY")},
-            {"aws_session_token", Env("AWS_SESSION_TOKEN")}};
-  }
-  cfg.access_key = keys["aws_access_key_id"];
-  cfg.secret_key = keys["aws_secret_access_key"];
-  cfg.session_token = keys["aws_session_token"];
-  if (cfg.access_key.empty() || cfg.secret_key.empty()) {
-    throw Error("no credentials for profile " + profile + " in " + file +
-                ". To set them: aws configure --profile " + profile);
-  }
+}  // namespace
+
+std::string Endpoint::Authority() const {
+  return port == DefaultPort(tls) ? host : host + ":" + std::to_string(port);
 }
 
-S3Config LoadS3Config(const std::string& endpoint,
-                      const std::string& profile_flag,
+S3Config LoadS3Config(const std::string& endpoints,
+                      const std::string& profile_option,
                       const std::string& region) {
   const std::string profile =
-      FirstNonEmpty({profile_flag, Env("AWS_PROFILE"), "default"});
-  const std::string home = Env("HOME") + "/.aws/";
-  const std::string credentials_file =
-      FirstNonEmpty({Env("AWS_SHARED_CREDENTIALS_FILE"), home + "credentials"});
-  const std::string config_file =
-      FirstNonEmpty({Env("AWS_CONFIG_FILE"), home + "config"});
-  Settings config = ReadSection(
-      config_file, profile == "default" ? profile : "profile " + profile);
+      FirstNonEmpty({profile_option, Environment("AWS_PROFILE"), "default"});
+  const std::string directory = Environment("HOME") + "/.aws/";
+  const std::string key_file = FirstNonEmpty(
+      {Environment("AWS_SHARED_CREDENTIALS_FILE"), directory + "credentials"});
+  const std::string settings_file =
+      FirstNonEmpty({Environment("AWS_CONFIG_FILE"), directory + "config"});
+  const Settings settings = ReadSection(
+      settings_file, profile == "default" ? profile : "profile " + profile);
 
-  S3Config cfg;
-  cfg.region =
-      FirstNonEmpty({region, Env("AWS_REGION"), Env("AWS_DEFAULT_REGION"),
-                     config["region"], "us-east-1"});
-  cfg.ca_file =
-      FirstNonEmpty({Env("AWS_CA_BUNDLE"), Env("SSL_CERT_FILE"), FindCaFile()});
-  const std::string urls =
-      FirstNonEmpty({endpoint, Env("AWS_ENDPOINT_URL_S3"),
-                     Env("AWS_ENDPOINT_URL"), config["endpoint_url"]});
+  S3Config config;
+  config.region = FirstNonEmpty({region, Environment("AWS_REGION"),
+                                 Environment("AWS_DEFAULT_REGION"),
+                                 ValueOf(settings, "region"), "us-east-1"});
+  config.ca_file = FirstNonEmpty({Environment("AWS_CA_BUNDLE"),
+                                  Environment("SSL_CERT_FILE"), FindCaFile()});
+  const std::string urls = FirstNonEmpty(
+      {endpoints, Environment("AWS_ENDPOINT_URL_S3"),
+       Environment("AWS_ENDPOINT_URL"), ValueOf(settings, "endpoint_url")});
   if (urls.empty()) {
     throw Error(
         "no S3 endpoint. Give one on the command line, in AWS_ENDPOINT_URL or "
         "as endpoint_url of profile " +
-        profile + " in " + config_file);
+        profile + " in " + settings_file);
   }
-  cfg.endpoints = FindEndpoints(urls);
-  cfg.paths = PathsTo(cfg.endpoints);
-  SetKeys(cfg, !profile_flag.empty(), profile, credentials_file);
-  return cfg;
+  config.endpoints = FindEndpoints(urls);
+  config.paths = PathsTo(config.endpoints);
+
+  // Whoever asks for a profile wants its keys, and not those of the
+  // environment.
+  const Settings keys = LoadKeys(
+      /*may_use_environment=*/profile_option.empty(), profile, key_file);
+  config.access_key = ValueOf(keys, "aws_access_key_id");
+  config.secret_key = ValueOf(keys, "aws_secret_access_key");
+  config.session_token = ValueOf(keys, "aws_session_token");
+  return config;
 }
 
 }  // namespace verbs3

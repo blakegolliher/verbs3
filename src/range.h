@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // What a download asks for, and whether that is what the server sent. Whether
-// all of the bytes arrived is another question, see PayloadProblem() in s3.h.
+// all of the bytes arrived is another question, see PayloadProblem() in
+// s3_message.h.
 #ifndef VERBS3_RANGE_H_
 #define VERBS3_RANGE_H_
 
@@ -11,9 +12,9 @@
 #include <string>
 #include <string_view>
 
-#include "ops.h"
 #include "protocol.h"
-#include "s3.h"
+#include "s3_message.h"
+#include "s3_operations.h"
 #include "signing.h"
 
 namespace verbs3 {
@@ -23,7 +24,8 @@ struct ObjectRange {
   uint64_t first = 0;
   uint64_t size = 0;
   uint64_t object_size = 0;
-  std::string etag;  // of that version
+  // Of that version.
+  std::string etag;
 };
 
 // Returns the headers that ask for the range, and for an error if the object

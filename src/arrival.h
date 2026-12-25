@@ -6,7 +6,9 @@
 // tests/hardware/faults.cc provokes that, with writes that fail completely and
 // with writes that stop halfway. So the buffer gets samples before the request:
 // random stamps of 8 bytes at fixed places. A stamp that is still there
-// afterwards means that nothing was written to that place.
+// afterwards is a strong sign that nothing was written to that place. It is no
+// proof, because the object can contain the same 8 bytes, with a probability of
+// 1 to 2^64.
 //
 // What this finds: every gap of 1 KiB or more, wherever it starts. RDMA loses
 // whole packets, and they carry 1 KiB or more with every Ethernet MTU from 1500
@@ -23,16 +25,20 @@
 
 namespace verbs3 {
 
+inline constexpr size_t kStampSize = 8;
+
 // The CPU touches one cache line in 16 for this, twice. A gap that starts just
 // behind the first byte of a stamp must reach over the whole next one, and the
 // last stamp can be 7 bytes farther away than the others. So 1 KiB gaps need a
 // distance of at most 1024 + 1 - 8 - 7 = 1010 bytes. This is the largest
 // multiple of 16 below that.
-constexpr size_t kStampDistance = 1008;
+inline constexpr size_t kStampDistance = 1008;
 
-// returns the seed of the stamps, new every time
-uint64_t StampBuffer(char* buf, size_t len);
-size_t UnchangedStamps(const char* buf, size_t len, uint64_t seed);
+// Puts stamps into a buffer. Returns their seed, which is new every time.
+uint64_t StampBuffer(char* buffer, size_t size);
+
+// Returns how many of these stamps are still there.
+size_t UnchangedStamps(const char* buffer, size_t size, uint64_t seed);
 
 }  // namespace verbs3
 

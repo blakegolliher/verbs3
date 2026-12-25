@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// The work of an engine: tasks, and the source that hands them out.
+#ifndef VERBS3_SOURCE_H_
+#define VERBS3_SOURCE_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include "s3_connection.h"
+#include "s3_message.h"
+
+namespace verbs3 {
+
+// One S3 request and, for data requests, the object range that moves with it.
+struct Task {
+  // The engine sets its payload.
+  S3Request request;
+  Transfer transfer = Transfer::kNone;
+  // Bytes of the payload. Also 0 for an empty object.
+  size_t size = 0;
+  // Where the payload starts in the object.
+  uint64_t offset = 0;
+  // Which file or object this is a part of. Only the source knows what the
+  // number means.
+  size_t item = 0;
+  // Counted from 0.
+  uint32_t part = 0;
+  // Where the engine runs the task. Set before Source::Next(), which must not
+  // change it.
+  size_t slot = 0;
+  int attempts = 4;
+  // Set by the engine: no attempt succeeded, but after one of them the server
+  // may have done what the task asks for, completely or not.
+  bool unclear = false;
+};
+
+// What has to happen after a request that succeeded.
+enum class FinishAction {
+  // Nothing, the task is done.
+  kComplete,
+  // Source::Drain(), and then the task is done.
+  kDrain,
+};
+
+// Where the engine gets its work from. The functions that move data between
+// buffers and disks, Fill() and Drain(), run on I/O threads. They may block,
+// but have to return soon after `control.Cancelled()`. All others run on worker
+// threads and must not block. All can be called from several threads at once,
+// but only by one for the same task. None is called after Engine::Run().
+//
+// All may throw Error, which ends the run, except UsesBuffers(), files_done()
+// and IsComplete().
+class Source {
+ public:
+  virtual ~Source() = default;
+
+  // Returns false if no task has a payload. Such work can be done even if
+  // memory is short, and `buffer` may be null everywhere.
+  virtual bool UsesBuffers() const { return true; }
+
+  // Fills in the next task. Returns false if there is nothing left to do.
+  virtual bool Next(Task& task, char* buffer) = 0;
+
+  // Returns true if the task needs Fill() before its request.
+  virtual bool NeedsFill(const Task& /*task*/) { return false; }
+  virtual void Fill(Task& /*task*/, char* /*buffer*/,
+                    S3Connection& /*control*/) {}
+
+  // Is told that an attempt of the request ended, whatever came of it: also if
+  // another one follows, or if the run ends in the meantime. So this sees every
+  // answer of the server. A request that was still running when the run ended
+  // has an empty response, which Classify() calls unclear. Comes before
+  // Finish(), Tolerate() or Abandoned().
+  virtual void AttemptEnded(const Task& /*task*/,
+                            const S3Response& /*response*/) {}
+
+  // Is told that the request succeeded and its payload moved.
+  virtual FinishAction Finish(Task& /*task*/, const S3Response& /*response*/,
+                              char* /*buffer*/) {
+    return FinishAction::kComplete;
+  }
+  virtual void Drain(Task& /*task*/, char* /*buffer*/,
+                     S3Connection& /*control*/) {}
+
+  // Is told that the request failed for good. Returns false if that has to end
+  // the run.
+  virtual bool Tolerate(const Task& /*task*/, const S3Response& /*response*/,
+                        const std::string& /*problem*/) {
+    return false;
+  }
+
+  // Is told that the run ends without knowing what became of this task: the
+  // server may have done what it asks for, completely or not. No other call for
+  // this task follows.
+  virtual void Abandoned(const Task& /*task*/) {}
+
+  // Returns how many files are done, for the progress while the run goes on.
+  virtual size_t files_done() const { return 0; }
+  // Returns true if everything was transferred and finished.
+  virtual bool IsComplete() const { return false; }
+};
+
+}  // namespace verbs3
+
+#endif  // VERBS3_SOURCE_H_

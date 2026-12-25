@@ -149,16 +149,16 @@ TEST(RefusesWhatTookThePlaceOfAFile) {
        },
        kReplacedAbove},
   };
-  for (const Case& c : cases) {
+  for (const Case& test_case : cases) {
     const TemporaryDirectory directory;
     directory.Write("outside/file", "else");
     const std::string path = directory.Write("tree/deep/file", "data");
     FileSet set = FileSet::OfDirectory(directory.PathOf("tree"));
-    c.replace(directory);
+    test_case.replace(directory);
     EXPECT_ERROR(set.Open(set.files()[0]), path);
-    EXPECT_ERROR(set.Open(set.files()[0]), c.reason);
+    EXPECT_ERROR(set.Open(set.files()[0]), test_case.reason);
     EXPECT_ERROR(set.RemoveUnchanged({true}), path);
-    EXPECT_ERROR(set.RemoveUnchanged({false}), c.reason);
+    EXPECT_ERROR(set.RemoveUnchanged({false}), test_case.reason);
   }
 }
 

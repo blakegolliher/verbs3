@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// How the user gets to see what a benchmark measured.
 #ifndef VERBS3_BENCH_REPORT_H_
 #define VERBS3_BENCH_REPORT_H_
 
@@ -9,27 +11,24 @@
 #include <vector>
 
 #include "bench_source.h"
+#include "cpu_usage.h"
 
 namespace verbs3 {
 
-// How many cores were busy on average. The first three are those of the whole
-// machine. Much of the cost of TCP is kernel work in interrupts that is not
-// charged to any process, so the process alone would look too cheap.
-struct CpuCores {
-  double user = 0, kernel = 0, interrupts = 0;
-  double process = 0;
-};
-
 struct PhaseResult {
-  std::string name;    // "RDMA PUT"
-  double seconds = 0;  // the measured time
+  // Such as "RDMA PUT".
+  std::string name;
+  // The measured time.
+  double seconds = 0;
   PhaseCounts counts;
-  std::optional<CpuCores> cpu;  // in the measured time, if it is known
-  uint64_t retries = 0;         // in all of the phase
+  // In the measured time, if it is known.
+  std::optional<CpuUsage> cores;
+  // In all of the phase.
+  uint64_t retries = 0;
 };
 
-// A table with a column for each phase, and notes. What wasn't measured is
-// "n/a", and never a number.
+// Returns a table with a column for each phase, and notes. What wasn't measured
+// is "n/a" there, and never a number.
 std::string ResultTable(const std::vector<PhaseResult>& results);
 
 }  // namespace verbs3

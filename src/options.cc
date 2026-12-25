@@ -3,21 +3,344 @@
 #include "options.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <optional>
+#include <string>
+#include <system_error>
+#include <vector>
 
 #include "plan.h"
+#include "protocol.h"
+#include "util.h"
 
 namespace verbs3 {
 
-// S3's limit for all parts but the last
-static constexpr uint64_t kMinPartSize = 5 * kMib;
-static constexpr uint64_t kMinBenchRequest = 4096;
+namespace {
+
+// A limit of S3 for all parts but the last.
+constexpr uint64_t kMinPartSize = 5 * kMib;
+constexpr uint64_t kMinBenchRequest = 4096;
+constexpr int kMaxThreads = 1024;
+constexpr int kMaxConcurrency = 1024;
+constexpr int kMaxDuration = 24 * 60 * 60;
+
+// ---- Values -----------------------------------------------------------------
+
+Error SizeError(const std::string& text, const std::string& reason) {
+  return Error("not a size: '" + text + "' (" + reason + ")");
+}
+
+// Returns by how many bits a unit shifts a number, or nothing if there is no
+// such unit.
+std::optional<int> ShiftOf(const std::string& unit) {
+  struct Unit {
+    // In lower case.
+    const char* name;
+    int shift;
+  };
+  constexpr Unit kUnits[] = {{"", 0},     {"b", 0},   {"k", 10},   {"kb", 10},
+                             {"kib", 10}, {"m", 20},  {"mb", 20},  {"mib", 20},
+                             {"g", 30},   {"gb", 30}, {"gib", 30}, {"t", 40},
+                             {"tb", 40},  {"tib", 40}};
+  const std::string name = ToLower(unit);
+  const Unit* const found =
+      std::find_if(std::begin(kUnits), std::end(kUnits),
+                   [&](const Unit& known) { return name == known.name; });
+  if (found == std::end(kUnits)) {
+    return std::nullopt;
+  }
+  return found->shift;
+}
+
+// Returns number * 2^shift, exactly. Returns nothing if that is too large.
+std::optional<uint64_t> ShiftInteger(const std::string& number, int shift) {
+  const std::optional<uint64_t> value = ParseByteCount(number);
+  if (!value || *value > std::numeric_limits<uint64_t>::max() >> shift) {
+    return std::nullopt;
+  }
+  return *value << shift;
+}
+
+// Does the same for a number with a fraction, but rounds the result down.
+std::optional<uint64_t> ShiftFraction(const std::string& number, int shift) {
+  const double value = std::ldexp(std::strtod(number.c_str(), nullptr), shift);
+  if (value >= std::ldexp(1.0, 64)) {
+    return std::nullopt;
+  }
+  return static_cast<uint64_t>(value);
+}
+
+int ParseNumber(const std::string& text, int min, int max) {
+  const std::optional<int> number = ParseInt(text, min, max);
+  if (!number) {
+    throw Error(StrFormat("'%s' is not a whole number from %d to %d",
+                          text.c_str(), min, max));
+  }
+  return *number;
+}
+
+uint32_t ParseKey(const std::string& text) {
+  const bool is_hex = text.starts_with("0x") || text.starts_with("0X");
+  const char* const begin = text.data() + (is_hex ? 2 : 0);
+  const char* const end = text.data() + text.size();
+  uint32_t key = 0;
+  const auto [stop, error] = std::from_chars(begin, end, key, is_hex ? 16 : 10);
+  if (error != std::errc() || stop != end) {
+    throw Error("'" + text + "' is not a 32-bit key such as 0xffeeddcc");
+  }
+  return key;
+}
+
+Transport ParseTransport(const std::string& text) {
+  if (text == "rdma") {
+    return Transport::kRdma;
+  }
+  if (text == "tcp") {
+    return Transport::kTcp;
+  }
+  throw Error("'" + text + "' is not a transport, it has to be rdma or tcp");
+}
+
+// ---- The tables -------------------------------------------------------------
+
+struct CommandInfo {
+  Command command;
+  const char* name;
+  size_t argument_count;
+  const char* usage;
+};
+
+constexpr CommandInfo kCommands[] = {
+    {Command::kCheck, "check", 1, "verbs3 check s3://bucket/prefix/"},
+    {Command::kCp, "cp", 2,
+     "verbs3 cp <file> s3://bucket/key   or   verbs3 cp s3://bucket/key "
+     "<file>"},
+    {Command::kSync, "sync", 2, "verbs3 sync <directory> s3://bucket/prefix/"},
+    {Command::kBench, "bench", 1,
+     "verbs3 bench s3://bucket/prefix/ [--compare]"},
+};
+
+// Has one bit for each command.
+using CommandSet = unsigned int;
+
+constexpr CommandSet SetOf(Command command) {
+  return 1U << static_cast<unsigned int>(command);
+}
+
+constexpr CommandSet kSync = SetOf(Command::kSync);
+constexpr CommandSet kBench = SetOf(Command::kBench);
+constexpr CommandSet kTransfers = SetOf(Command::kCp) | kSync | kBench;
+constexpr CommandSet kAll = SetOf(Command::kCheck) | kTransfers;
+
+struct OptionInfo {
+  const char* name;
+  // The commands that have it.
+  CommandSet commands = kAll;
+  // It has no meaning for TCP.
+  bool is_only_for_rdma = false;
+  bool has_value = true;
+  // Stores the value, which is empty if there is none. Throws Error.
+  void (*store)(Options& options, const std::string& value);
+};
+
+constexpr OptionInfo kOptions[] = {
+    {.name = "--endpoint",
+     .store = [](Options& options,
+                 const std::string& value) { options.endpoints = value; }},
+    {.name = "--profile",
+     .store = [](Options& options,
+                 const std::string& value) { options.profile = value; }},
+    {.name = "--region",
+     .store = [](Options& options,
+                 const std::string& value) { options.region = value; }},
+    {.name = "--insecure",
+     .has_value = false,
+     .store = [](Options& options,
+                 const std::string& /*value*/) { options.insecure = true; }},
+    {.name = "--transport",
+     .commands = kTransfers,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.transport = ParseTransport(value);
+         }},
+    {.name = "--threads",
+     .commands = kTransfers,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.threads = ParseNumber(value, 1, kMaxThreads);
+         }},
+    {.name = "--concurrency",
+     .commands = kTransfers,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.concurrency = ParseNumber(value, 1, kMaxConcurrency);
+         }},
+    {.name = "--part-size",
+     .commands = kTransfers,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.part_size = ParseSize(value);
+         }},
+    {.name = "--skip-unchanged",
+     .commands = kSync,
+     .has_value = false,
+     .store =
+         [](Options& options, const std::string& /*value*/) {
+           options.skip_unchanged = true;
+         }},
+    {.name = "--compare",
+     .commands = kBench,
+     .has_value = false,
+     .store = [](Options& options,
+                 const std::string& /*value*/) { options.compare = true; }},
+    {.name = "--duration",
+     .commands = kBench,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.duration = ParseNumber(value, 1, kMaxDuration);
+         }},
+    {.name = "--nics",
+     .store = [](Options& options,
+                 const std::string& value) { options.nics = value; }},
+    {.name = "--traffic-class",
+     .is_only_for_rdma = true,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.rdma_settings.traffic_class = ParseNumber(value, 0, 255);
+         }},
+    {.name = "--dc-key",
+     .is_only_for_rdma = true,
+     .store =
+         [](Options& options, const std::string& value) {
+           options.rdma_settings.dc_key = ParseKey(value);
+         }},
+    {.name = "-v",
+     .has_value = false,
+     .store =
+         [](Options& options, const std::string& /*value*/) {
+           options.verbose = std::max(options.verbose, 1);
+         }},
+    {.name = "-vv",
+     .has_value = false,
+     .store = [](Options& options,
+                 const std::string& /*value*/) { options.verbose = 2; }},
+};
+
+// Returns an element of kOptions. Throws Error if there is none.
+const OptionInfo* FindOption(const std::string& name) {
+  const OptionInfo* const found = std::find_if(
+      std::begin(kOptions), std::end(kOptions),
+      [&](const OptionInfo& option) { return name == option.name; });
+  if (found == std::end(kOptions)) {
+    throw Error("unknown option " + name);
+  }
+  return found;
+}
+
+// ---- Reading the arguments --------------------------------------------------
+
+// Hands out the arguments one after the other.
+class ArgumentReader {
+ public:
+  // The arguments must outlive this.
+  explicit ArgumentReader(const std::vector<std::string>* arguments)
+      : next_(arguments->begin()), end_(arguments->end()) {}
+
+  bool IsAtEnd() const { return next_ == end_; }
+  // Returns the next argument, which must exist, and leaves it there.
+  const std::string& Peek() const { return *next_; }
+  // Returns the next argument, which must exist, and moves on.
+  const std::string& Take() { return *next_++; }
+
+ private:
+  std::vector<std::string>::const_iterator next_;
+  const std::vector<std::string>::const_iterator end_;
+};
+
+bool IsOption(const std::string& argument) {
+  return argument.size() > 1 && argument.front() == '-';
+}
+
+// Reads one option, with its value if it has one, and stores it. Returns what
+// it is, an element of kOptions.
+const OptionInfo* ReadOption(ArgumentReader& arguments, Options& options) {
+  const std::string& argument = arguments.Take();
+  const size_t equals =
+      argument.starts_with("--") ? argument.find('=') : std::string::npos;
+  const bool is_value_attached = equals != std::string::npos;
+  const std::string name = argument.substr(0, equals);
+  const OptionInfo* const option = FindOption(name);
+  if (is_value_attached && !option->has_value) {
+    throw Error(name +
+                " takes no value: it is on if it is there, and off if it "
+                "isn't");
+  }
+
+  std::string value;
+  if (is_value_attached) {
+    value = argument.substr(equals + 1);
+  } else if (option->has_value && !arguments.IsAtEnd() &&
+             !arguments.Peek().starts_with("--")) {
+    value = arguments.Take();
+  }
+  if (option->has_value && value.empty()) {
+    throw Error(name + " needs a value");
+  }
+  try {
+    option->store(options, value);
+  } catch (const Error& e) {
+    throw Error(name + ": " + e.what());
+  }
+  return option;
+}
+
+// Throws Error if the command doesn't have an option that is there, or if that
+// has no effect.
+void CheckOptions(const Options& options, const CommandInfo& command,
+                  const std::vector<const OptionInfo*>& given) {
+  for (const OptionInfo* const option : given) {
+    const std::string name = option->name;
+    if ((option->commands & SetOf(command.command)) == 0) {
+      throw Error(name + " is not an option of " + command.name);
+    }
+    if (option->is_only_for_rdma && !options.UsesRdma()) {
+      throw Error(name +
+                  " is only for RDMA, so --transport tcp contradicts it");
+    }
+  }
+  if (options.compare && options.transport == Transport::kTcp) {
+    throw Error(
+        "--compare runs both RDMA and TCP, so --transport tcp contradicts it");
+  }
+}
+
+// Throws Error if the command can't use parts of this size.
+void CheckPartSize(const Options& options) {
+  const bool is_bench = options.command == Command::kBench;
+  if (is_bench && options.part_size < kMinBenchRequest) {
+    throw Error("--part-size has to be at least 4 KiB for bench");
+  }
+  if (!is_bench && options.part_size < kMinPartSize) {
+    throw Error("--part-size: S3 needs parts of at least 5 MiB");
+  }
+  if (options.part_size > kMaxTokenBytes) {
+    throw Error("--part-size can be at most 4 GiB - 64 KiB");
+  }
+}
+
+}  // namespace
 
 std::string Usage() {
-  // Wider than the code, because this is how it looks on the screen
+  const std::string default_part_size =
+      std::to_string(Options().part_size / kMib) + "M";
+  // The lines are longer than those of the code, because this is how it looks
+  // on the screen.
   return StrFormat(
       R"(verbs3 - S3 over RDMA
 
@@ -39,7 +362,7 @@ Transfer, not for check:
   --concurrency N    requests in flight per thread, at most (default 8 to 32: more for smaller
                      parts, fewer if memory is short). Small jobs get fewer of both.
   --part-size SIZE   part size for uploads, range size for downloads, request size for bench
-                     (default %lluM, at least 5M, for bench 4K)
+                     (default %s, at least 5M, for bench 4K)
   --skip-unchanged   sync: skip files whose remote copy has the same size and is newer
   --compare          bench: run RDMA and then TCP
   --duration SEC     bench: length of each phase (default %.0f)
@@ -52,299 +375,80 @@ Output:
   -v, -vv            explain the RDMA side; -vv adds full headers
   -h, --help         this text
 )",
-      kDefaultThreads,
-      static_cast<unsigned long long>(Options().part_size / kMib),
-      Options().duration, kDefaultDcKey);
+      kDefaultThreads, default_part_size.c_str(), Options().duration,
+      kDefaultDcKey);
 }
 
-// ---- values -----------------------------------------------------------------
-
 uint64_t ParseSize(const std::string& text) {
-  static const struct {
-    const char* name;  // in lower case
-    int bits;
-  } kUnits[] = {{"", 0},     {"b", 0},   {"k", 10},   {"kb", 10}, {"kib", 10},
-                {"m", 20},   {"mb", 20}, {"mib", 20}, {"g", 30},  {"gb", 30},
-                {"gib", 30}, {"t", 40},  {"tb", 40},  {"tib", 40}};
-  const auto not_a_size = [&](const std::string& why) {
-    return Error("not a size: '" + text + "' (" + why + ")");
-  };
-
-  const size_t end =
+  const size_t unit_start =
       std::min(text.find_first_not_of("0123456789."), text.size());
-  const std::string number = text.substr(0, end);
-  const std::string unit = ToLower(text.substr(end));
+  const std::string number = text.substr(0, unit_start);
+  const std::string unit = text.substr(unit_start);
   const size_t point = number.find('.');
   if (number.empty() || number.front() == '.' || number.back() == '.' ||
       point != number.rfind('.')) {
-    throw not_a_size(
-        "it has to be a number, with or without a unit, such as 16M");
+    throw SizeError(
+        text, "it has to be a number, with or without a unit, such as 16M");
   }
-  const auto* found =
-      std::find_if(std::begin(kUnits), std::end(kUnits),
-                   [&](const auto& u) { return unit == u.name; });
-  if (found == std::end(kUnits)) {
-    throw not_a_size("there is no unit '" + text.substr(end) +
-                     "', only K, M, G and T");
+  const std::optional<int> shift = ShiftOf(unit);
+  if (!shift) {
+    throw SizeError(text,
+                    "there is no unit '" + unit + "', only K, M, G and T");
   }
-
-  std::optional<uint64_t> bytes;
-  if (point == number.npos) {  // exact, however large it is
-    const std::optional<uint64_t> whole = ParseByteCount(number);
-    if (whole &&
-        *whole <= std::numeric_limits<uint64_t>::max() >> found->bits) {
-      bytes = *whole << found->bits;
-    }
-  } else if (const double value =
-                 std::ldexp(std::strtod(number.c_str(), nullptr), found->bits);
-             value < std::ldexp(1.0, 64)) {
-    bytes = static_cast<uint64_t>(value);
-  }
+  const std::optional<uint64_t> bytes = point == std::string::npos
+                                            ? ShiftInteger(number, *shift)
+                                            : ShiftFraction(number, *shift);
   if (!bytes) {
-    throw not_a_size("too large");
+    throw SizeError(text, "too large");
   }
   if (*bytes == 0) {
-    throw not_a_size("less than one byte");
+    throw SizeError(text, "less than one byte");
   }
   return *bytes;
 }
 
-static int ParseNumber(const std::string& text, int min, int max) {
-  const std::optional<int> number = ParseInt(text, min, max);
-  if (!number) {
-    throw Error(StrFormat("'%s' is not a whole number from %d to %d",
-                          text.c_str(), min, max));
-  }
-  return *number;
-}
-
-static uint32_t ParseKey(const std::string& text) {
-  const bool hex = text.starts_with("0x") || text.starts_with("0X");
-  const std::string digits = text.substr(hex ? 2 : 0);
-  const char* const allowed = hex ? "0123456789abcdefABCDEF" : "0123456789";
-  if (!digits.empty() && digits.size() <= 10 &&
-      digits.find_first_not_of(allowed) == digits.npos) {
-    if (const unsigned long long key =
-            std::stoull(digits, nullptr, hex ? 16 : 10);
-        key <= UINT32_MAX) {
-      return static_cast<uint32_t>(key);
-    }
-  }
-  throw Error("'" + text + "' is not a 32-bit key such as 0xffeeddcc");
-}
-
-static Transport ParseTransport(const std::string& text) {
-  if (text != "rdma" && text != "tcp") {
-    throw Error("'" + text + "' is not a transport, it has to be rdma or tcp");
-  }
-  return text == "rdma" ? Transport::kRdma : Transport::kTcp;
-}
-
-// ---- the tables -------------------------------------------------------------
-
-namespace {
-
-struct CommandInfo {
-  Command command;
-  const char* name;
-  size_t arguments;
-  const char* usage;
-};
-constexpr CommandInfo kCommands[] = {
-    {Command::kCheck, "check", 1, "verbs3 check s3://bucket/prefix/"},
-    {Command::kCp, "cp", 2,
-     "verbs3 cp <file> s3://bucket/key   or   verbs3 cp s3://bucket/key "
-     "<file>"},
-    {Command::kSync, "sync", 2, "verbs3 sync <directory> s3://bucket/prefix/"},
-    {Command::kBench, "bench", 1,
-     "verbs3 bench s3://bucket/prefix/ [--compare]"},
-};
-
-enum Users : unsigned {
-  kCheck = 1,
-  kCp = 2,
-  kSync = 4,
-  kBench = 8,
-  kTransfers = kCp | kSync | kBench,
-  kAll = kCheck | kTransfers,
-  kOnlyRdma = 16  // has no meaning for TCP
-};
-
-unsigned BitOf(Command command) {
-  switch (command) {
-    case Command::kCheck:
-      return kCheck;
-    case Command::kCp:
-      return kCp;
-    case Command::kSync:
-      return kSync;
-    case Command::kBench:
-      return kBench;
-    default:
-      return 0;
-  }
-}
-
-struct OptionInfo {
-  const char* name;
-  unsigned users;
-  bool has_value;
-  void (*set)(Options& o, const std::string& value);
-};
-using Text = const std::string&;
-constexpr OptionInfo kOptions[] = {
-    {"--endpoint", kAll, true, [](Options& o, Text v) { o.endpoint = v; }},
-    {"--profile", kAll, true, [](Options& o, Text v) { o.profile = v; }},
-    {"--region", kAll, true, [](Options& o, Text v) { o.region = v; }},
-    {"--insecure", kAll, false, [](Options& o, Text) { o.insecure = true; }},
-    {"--transport", kTransfers, true,
-     [](Options& o, Text v) { o.transport = ParseTransport(v); }},
-    {"--threads", kTransfers, true,
-     [](Options& o, Text v) { o.threads = ParseNumber(v, 1, 1024); }},
-    {"--concurrency", kTransfers, true,
-     [](Options& o, Text v) { o.concurrency = ParseNumber(v, 1, 1024); }},
-    {"--part-size", kTransfers, true,
-     [](Options& o, Text v) { o.part_size = ParseSize(v); }},
-    {"--skip-unchanged", kSync, false,
-     [](Options& o, Text) { o.skip_unchanged = true; }},
-    {"--compare", kBench, false, [](Options& o, Text) { o.compare = true; }},
-    {"--duration", kBench, true,
-     [](Options& o, Text v) { o.duration = ParseNumber(v, 1, 86400); }},
-    {"--nics", kAll, true, [](Options& o, Text v) { o.nics = v; }},
-    {"--traffic-class", kAll | kOnlyRdma, true,
-     [](Options& o, Text v) {
-       o.rdma_settings.traffic_class = ParseNumber(v, 0, 255);
-     }},
-    {"--dc-key", kAll | kOnlyRdma, true,
-     [](Options& o, Text v) { o.rdma_settings.dc_key = ParseKey(v); }},
-    {"-v", kAll, false,
-     [](Options& o, Text) { o.verbose = std::max(o.verbose, 1); }},
-    {"-vv", kAll, false, [](Options& o, Text) { o.verbose = 2; }},
-};
-
-const OptionInfo& OptionNamed(const std::string& name) {
-  for (const OptionInfo& info : kOptions) {
-    if (name == info.name) {
-      return info;
-    }
-  }
-  throw Error("unknown option " + name);
-}
-
-void CheckCombination(const Options& o, const CommandInfo& command,
-                      const std::vector<const OptionInfo*>& given) {
-  for (const OptionInfo* option : given) {
-    if (!(option->users & BitOf(o.command))) {
-      throw Error(std::string(option->name) + " is not an option of " +
-                  command.name);
-    }
-    if ((option->users & kOnlyRdma) && !o.UsesRdma()) {
-      throw Error(std::string(option->name) +
-                  " is only for RDMA, so --transport tcp contradicts it");
-    }
-  }
-  if (o.args.size() != command.arguments) {
-    throw Error(std::string("usage: ") + command.usage);
-  }
-  if (o.compare && o.transport == Transport::kTcp) {
-    throw Error(
-        "--compare runs both RDMA and TCP, so --transport tcp contradicts it");
-  }
-  if (o.command == Command::kBench && o.part_size < kMinBenchRequest) {
-    throw Error("--part-size has to be at least 4 KiB for bench");
-  }
-  if (o.command != Command::kBench && o.part_size < kMinPartSize) {
-    throw Error("--part-size: S3 needs parts of at least 5 MiB");
-  }
-  if (o.part_size > kMaxTokenBytes) {
-    throw Error("--part-size can be at most 4 GiB - 64 KiB");
-  }
-}
-
-}  // namespace
-
-namespace {
-
-// The value of the option at arguments[i], or "" if it takes none. If the value
-// is the next argument, moves i there.
-std::string ReadValue(const std::vector<std::string>& arguments, size_t& i,
-                      const OptionInfo& option, size_t equals) {
-  const std::string& argument = arguments[i];
-  const bool attached = equals != argument.npos;
-  if (!option.has_value) {
-    if (attached) {
-      throw Error(
-          std::string(option.name) +
-          " takes no value: it is on if it is there, and off if it isn't");
-    }
-    return "";
-  }
-  std::string value;
-  if (attached) {
-    value = argument.substr(equals + 1);
-  } else if (i + 1 < arguments.size() && !arguments[i + 1].starts_with("--")) {
-    value = arguments[++i];
-  }
-  if (value.empty()) {
-    throw Error(std::string(option.name) + " needs a value");
-  }
-  return value;
-}
-
-// Stores the option at arguments[i], and moves i to the last argument that
-// belongs to it
-const OptionInfo& ReadOption(const std::vector<std::string>& arguments,
-                             size_t& i, Options& o) {
-  const std::string& argument = arguments[i];
-  const size_t equals =
-      argument.starts_with("--") ? argument.find('=') : argument.npos;
-  const std::string name = argument.substr(0, equals);
-  const OptionInfo& option = OptionNamed(name);
-  const std::string value = ReadValue(arguments, i, option, equals);
-  try {
-    option.set(o, value);
-  } catch (const Error& e) {
-    throw Error(std::string(option.name) + ": " + e.what());
-  }
-  return option;
-}
-
-}  // namespace
-
 Options ParseArguments(const std::vector<std::string>& arguments) {
-  Options o;
+  Options options;
   std::vector<const OptionInfo*> given;
   std::vector<std::string> words;
-  for (size_t i = 0; i < arguments.size(); i++) {
-    const std::string& argument = arguments[i];
-    if (argument == "-h" || argument == "--help" || argument == "--version") {
-      o.command = argument == "--version" ? Command::kVersion : Command::kHelp;
-      return o;
+  ArgumentReader reader(&arguments);
+  while (!reader.IsAtEnd()) {
+    const std::string& next = reader.Peek();
+    if (next == "-h" || next == "--help" || next == "--version") {
+      options.command =
+          next == "--version" ? Command::kVersion : Command::kHelp;
+      return options;
     }
-    if (argument.size() < 2 || argument[0] != '-') {
-      words.push_back(argument);
+    if (IsOption(next)) {
+      given.push_back(ReadOption(reader, options));
     } else {
-      given.push_back(&ReadOption(arguments, i, o));
+      words.push_back(reader.Take());
     }
   }
 
   if (words.empty()) {
-    return o;
+    return options;
   }
-  if (words[0] == "help" || words[0] == "version") {
-    o.command = words[0] == "help" ? Command::kHelp : Command::kVersion;
-    return o;
+  if (words.front() == "help" || words.front() == "version") {
+    options.command =
+        words.front() == "help" ? Command::kHelp : Command::kVersion;
+    return options;
   }
   for (const CommandInfo& command : kCommands) {
-    if (words[0] == command.name) {
-      o.command = command.command;
-      o.args.assign(words.begin() + 1, words.end());
-      CheckCombination(o, command, given);
-      return o;
+    if (words.front() != command.name) {
+      continue;
     }
+    options.command = command.command;
+    options.arguments.assign(words.begin() + 1, words.end());
+    CheckOptions(options, command, given);
+    if (options.arguments.size() != command.argument_count) {
+      throw Error(std::string("usage: ") + command.usage);
+    }
+    CheckPartSize(options);
+    return options;
   }
-  o.args = words;
-  return o;
+  options.arguments = words;
+  return options;
 }
 
 }  // namespace verbs3

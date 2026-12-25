@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// Threads for work that can block: the disk, and control requests in the middle
+// of a transfer.
 #ifndef VERBS3_IO_POOL_H_
 #define VERBS3_IO_POOL_H_
 
 #include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -13,36 +17,40 @@
 #include <vector>
 
 #include "cancel.h"
-#include "s3.h"
+#include "s3_config.h"
+#include "s3_connection.h"
 
 namespace verbs3 {
 
-// Threads for work that can block: the disk, and control requests in the middle
-// of a transfer.
+// Runs jobs in the order in which they come, as many at a time as there are
+// threads.
 class IoPool {
  public:
   // Runs on one of the threads, with a connection that belongs to it. Must not
   // throw.
-  using Job = std::function<void(S3Conn& control)>;
+  using Job = std::function<void(S3Connection& control)>;
 
-  // Requests on the connections end when `cancel` is set. Throws Error.
-  IoPool(const S3Config& s3, size_t threads, const CancelFlag& cancel);
-  // Finishes the jobs that are left, but the engine leaves none: it waits for
-  // the jobs of a run before the run ends.
+  // Requests on the connections end when `*cancel` is true. Both pointers must
+  // outlive the pool. Throws Error.
+  IoPool(const S3Config* s3, size_t thread_count, const CancelFlag* cancel);
+  // Finishes the jobs that are left. But the engine leaves none, because it
+  // waits for the jobs of a run before the run ends.
   ~IoPool() = default;
   IoPool(const IoPool&) = delete;
   IoPool& operator=(const IoPool&) = delete;
 
-  void Submit(Job job);  // if it throws, the job will never run
+  // If this throws, the job will never run.
+  void Submit(Job job);
 
  private:
-  void Work(const std::stop_token& stop, S3Conn& control);
+  void Work(const std::stop_token& stop, S3Connection& control);
 
-  std::vector<std::unique_ptr<S3Conn>> connections_;  // one for each thread
+  // One for each thread.
+  std::vector<std::unique_ptr<S3Connection>> connections_;
   std::mutex mutex_;
-  std::condition_variable_any ready_;
-  std::deque<Job> queue_;  // guarded by mutex
-  // last, so that they end before anything they use
+  std::condition_variable_any job_added_;
+  std::deque<Job> jobs_;  // Guarded by mutex_.
+  // Last, so that they end before anything they use.
   std::vector<std::jthread> threads_;
 };
 

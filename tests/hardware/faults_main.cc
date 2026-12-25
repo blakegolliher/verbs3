@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-//   faults_test s3://bucket/prefix/ [nics]
+// Usage: faults_test s3://bucket/prefix/ [nics]
 #include "hardware/hardware_tests.h"
+#include "options.h"
+#include "s3_url.h"
 #include "session.h"
 #include "util.h"
 
@@ -17,7 +19,7 @@ bool Test(int argc, char** argv) {
   Options options;
   options.nics = argc == 3 ? argv[2] : "";
   const Session session(options);
-  return RunFaultsTest({session.s3, session.nics, *session.rdma, parent}, {});
+  return RunFaultsTest(TargetOf(session, parent), FaultsSettings());
 }
 
 }  // namespace

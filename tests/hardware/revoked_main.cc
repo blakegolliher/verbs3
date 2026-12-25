@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-//   revoked_test s3://bucket/prefix/
+// Usage: revoked_test s3://bucket/prefix/
 #include "hardware/hardware_tests.h"
+#include "options.h"
+#include "s3_url.h"
 #include "session.h"
 #include "util.h"
 
@@ -14,8 +16,8 @@ bool Test(int argc, char** argv) {
     throw Error("usage: revoked_test s3://bucket/prefix/");
   }
   const S3Url parent = ParseTestPrefix(argv[1]);
-  const Session session(Options{});
-  return RunRevokedTest({session.s3, session.nics, *session.rdma, parent});
+  const Session session{Options()};
+  return RunRevokedTest(TargetOf(session, parent));
 }
 
 }  // namespace

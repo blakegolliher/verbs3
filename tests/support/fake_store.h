@@ -10,7 +10,8 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -19,60 +20,82 @@
 #include <thread>
 #include <vector>
 
-#include "s3.h"
+#include "file.h"
+#include "s3_config.h"
+#include "s3_message.h"
 #include "support/fake_nic.h"
 
 namespace verbs3 {
 
 struct StoreRequest {
   std::string method;
-  std::string key;     // decoded; empty if the request is for the bucket itself
-  StringMap query;     // decoded
-  StringMap headers;   // lower-case names
-  std::string body;    // cleared in the log
-  std::string client;  // its IPv4 address
-  bool Has(const std::string& name) const { return query.count(name) > 0; }
+  // Without URL encoding. Empty if the request is for the bucket itself.
+  std::string key;
+  // Without URL encoding.
+  StringMap query;
+  // The names are in lower case.
+  StringMap headers;
+  // Empty in the log.
+  std::string body;
+  // The client's IPv4 address.
+  std::string client;
+
+  // Returns whether the query has such a parameter.
+  bool Has(const std::string& name) const { return query.contains(name); }
+  // Returns the value of the header, or an empty string.
+  std::string Header(const std::string& name) const;
 };
 
 struct StoreReply {
   int status = 200;
   StringMap headers;
   std::string body;
-  // Sent as Content-Length instead of the size of the body
+  // Sent as Content-Length instead of the size of the body.
   std::optional<std::string> content_length;
 };
 
+// Returns a reply with this status and nothing else.
+StoreReply EmptyReply(int status);
+
 // What happens to one request. By default nothing goes wrong.
 struct Fault {
-  bool apply = true;                // the store does what was asked
-  bool answer = true;               // false: it closes the connection instead
-  std::optional<StoreReply> reply;  // sent instead of the regular reply
-  std::chrono::milliseconds delay{0};  // before the reply
-  // Moves only this many bytes by RDMA, and reports a complete transfer
+  // The store does what was asked.
+  bool apply = true;
+  // Without an answer, it closes the connection.
+  bool answer = true;
+  // Sent instead of the regular reply.
+  std::optional<StoreReply> reply;
+  // Before the reply.
+  std::chrono::milliseconds delay{0};
+  // Moves only this many bytes by RDMA, and reports a complete transfer.
   std::optional<uint64_t> rdma_bytes;
   // It closes the connection afterwards, but the client has already sent its
   // next request by then. That one gets no answer, and isn't in the log.
   bool last = false;
 };
 
+using FaultPlan = std::function<Fault(const StoreRequest&)>;
+
 class FakeStore {
  public:
-  explicit FakeStore(FakeNic* nic = nullptr);
+  // Without `nic`, which must outlive this, it knows nothing about RDMA.
+  // `on_thread_start` runs at the start of each of its threads, if there is
+  // one. Throws Error.
+  explicit FakeStore(FakeNic* nic = nullptr,
+                     void (*on_thread_start)() = nullptr);
   ~FakeStore();
   FakeStore(const FakeStore&) = delete;
   FakeStore& operator=(const FakeStore&) = delete;
 
-  // Called at the start of each thread of the store, if set
-  static inline void (*on_thread_start)() = nullptr;
-
-  // For S3Conn and Engine. `paths` connections in a row use different paths.
-  S3Config Config(size_t paths = 1) const;
+  // Returns what S3Connection and Engine need to use it. `path_count`
+  // connections in a row use different paths.
+  S3Config Config(size_t path_count = 1) const;
   int port() const { return port_; }
 
-  // Called for every request, from the thread of its connection. That can be at
-  // work on a request that the client has given up, even at the end of a test.
-  // Then all that `plan` refers to must be declared before the store.
-  void set_faults(std::function<Fault(const StoreRequest&)> plan);
+  // `plan` is called for every request, from the thread of its connection. That
+  // can be at work on a request that the client has given up, even at the end
+  // of a test. So all that `plan` refers to must be declared before the store.
+  void set_faults(FaultPlan plan);
 
   // What it says about its bucket, also in its replies to PUT and DELETE. It
   // never really keeps old versions.
@@ -82,8 +105,10 @@ class FakeStore {
   void Put(const std::string& key, const std::string& data);
   size_t open_uploads() const;
   std::vector<StoreRequest> log() const;
-  size_t Count(const std::string& method) const;  // in the log
-  // Requests that it is done with: the reply is sent, or there will be none
+  // Returns how many requests with this method are in the log.
+  size_t Count(const std::string& method) const;
+  // Returns how many requests it is done with: the reply is sent, or there will
+  // be none.
   size_t answered() const { return answered_; }
 
  private:
@@ -92,31 +117,44 @@ class FakeStore {
     std::map<int, std::string> parts;
   };
 
+  // Waits for connections, and starts a thread for each.
   void Accept();
-  void Serve(int connection, const std::string& client);
+  void Serve(size_t connection, const std::string& client);
+  // Serves one request. Returns whether the connection can go on.
+  bool ServeRequest(int connection, StoreRequest& request, std::string& buffer);
+
+  // These return the regular reply. All but the first need the mutex.
   StoreReply Handle(StoreRequest& request, const Fault& fault);
+  StoreReply HandleBucket(const StoreRequest& request);
+  StoreReply HandleUpload(StoreRequest& request);
+  StoreReply HandleObject(StoreRequest& request, const Fault& fault);
   StoreReply Get(const StoreRequest& request, const Fault& fault);
-  StoreReply List(const StoreRequest& request);
-  StoreReply Complete(const StoreRequest& request);
+  StoreReply Complete(const std::string& upload_id);
 
   FakeNic* const nic_;
-  int listener_ = -1;
+  void (*const on_thread_start_)();
+  FileDescriptor listener_;
   int port_ = 0;
   std::atomic<size_t> answered_{0};
   std::thread acceptor_;
 
-  mutable std::mutex mutex_;  // guards everything below
+  // Guards everything below.
+  mutable std::mutex mutex_;
   std::vector<std::thread> threads_;
-  std::vector<int> connections_;  // -1: closed
-  std::function<Fault(const StoreRequest&)> plan_;
+  // Those that have ended are closed.
+  std::vector<FileDescriptor> connections_;
+  FaultPlan plan_;
   std::map<std::string, std::string> objects_;
-  std::map<std::string, Upload> uploads_;  // by upload ID
+  // By upload ID.
+  std::map<std::string, Upload> uploads_;
   int next_upload_ = 1;
-  std::string versioning_;  // empty: never enabled
+  // Empty if it was never enabled.
+  std::string versioning_;
   std::vector<StoreRequest> log_;
 };
 
-std::string FakeEtag(const std::string& data);  // with the quotes
+// Returns the ETag of an object with this data, with the quotes.
+std::string FakeEtag(const std::string& data);
 
 }  // namespace verbs3
 

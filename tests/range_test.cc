@@ -6,15 +6,14 @@
 #include <string>
 #include <utility>
 
-#include "ops.h"
 #include "protocol.h"
-#include "s3.h"
+#include "s3_message.h"
+#include "s3_operations.h"
 #include "support/testing.h"
 
 namespace verbs3 {
 namespace {
 
-// W03.03
 TEST(ContentRangesMustBeCompleteAndPossible) {
   EXPECT(ParseContentRange("bytes 0-0/1") == (ContentRange{0, 0, 1}));
   EXPECT(ParseContentRange("bytes 5-9/10") == (ContentRange{5, 9, 10}));
@@ -63,25 +62,27 @@ S3Response Response(int status, const std::string& interval,
   return response;
 }
 
-const ObjectRange kWanted = {
-    .first = 5, .size = 5, .object_size = 20, .etag = "\"a\""};
+// Returns a part of an object with 20 bytes.
+ObjectRange WantedRange() {
+  return {.first = 5, .size = 5, .object_size = 20, .etag = "\"a\""};
+}
 
 TEST(RangesOverHttpNeedStatus206) {
-  EXPECT_EQ(RangeProblem(kWanted, Response(206, "bytes 5-9/20", "\"a\""),
+  EXPECT_EQ(RangeProblem(WantedRange(), Response(206, "bytes 5-9/20", "\"a\""),
                          Transport::kTcp),
             "");
   const std::string problem = RangeProblem(
-      kWanted, Response(200, "bytes 5-9/20", "\"a\""), Transport::kTcp);
+      WantedRange(), Response(200, "bytes 5-9/20", "\"a\""), Transport::kTcp);
   EXPECT(problem.find("HTTP 200") != std::string::npos);
 }
 
-// Everything but the status must be the same as over HTTP. W03.04 has to show
-// what real servers send.
+// Everything but the status must be the same as over HTTP.
 TEST(RangesOverRdmaNeedTheSameEvidence) {
   for (const int status : {200, 206}) {
-    EXPECT_EQ(RangeProblem(kWanted, Response(status, "bytes 5-9/20", "\"a\""),
-                           Transport::kRdma),
-              "");
+    EXPECT_EQ(
+        RangeProblem(WantedRange(), Response(status, "bytes 5-9/20", "\"a\""),
+                     Transport::kRdma),
+        "");
   }
   struct Case {
     const char* interval;
@@ -94,13 +95,14 @@ TEST(RangesOverRdmaNeedTheSameEvidence) {
     for (const auto& [status, transport] :
          {std::pair(200, Transport::kRdma), std::pair(206, Transport::kRdma),
           std::pair(206, Transport::kTcp)}) {
-      EXPECT(!RangeProblem(kWanted, Response(status, interval, etag), transport)
+      EXPECT(!RangeProblem(WantedRange(), Response(status, interval, etag),
+                           transport)
                   .empty());
     }
   }
 }
 
-// R2: a part of another object can have the same number of bytes.
+// A part of another object can have the same number of bytes.
 TEST(WholeObjectsOverHttpNeedStatus200AndNoRange) {
   for (const uint64_t size : {uint64_t{0}, uint64_t{4}}) {
     const ObjectInfo object = {.size = size, .etag = "\"a\""};
@@ -146,7 +148,7 @@ TEST(WholeObjectsOverRdmaMustNotBeParts) {
   }
 }
 
-// R3: "*" matches every version, a weak tag never matches, and everything else
+// "*" matches every version, a weak tag never matches, and everything else
 // that isn't exactly one tag means whatever the server makes of it.
 TEST(OnlyOneStrongEtagIdentifiesAVersion) {
   for (const char* etag : {"\"a\"", "\"0123abcd-2\"", "\"a,b\"", "\"*\"",

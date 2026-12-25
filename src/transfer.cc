@@ -3,56 +3,84 @@
 #include "transfer.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
-#include "commands.h"
+#include "cancel.h"
 #include "counters.h"
 #include "util.h"
 
 namespace verbs3 {
 
-void Add(Totals& t, uint64_t file_size, uint64_t part_size) {
-  t.bytes += file_size;
-  t.parts += PartCount(file_size, part_size);
-  t.largest = std::max(t.largest, file_size);
-}
-
-uint64_t ChoosePartSize(const Options& opt, uint64_t largest) {
-  const uint64_t part = PartSizeFor(opt.part_size, largest);
-  if (part > RoundUp(opt.part_size, kDiskBlock)) {
+Workload DivideIntoParts(const Options& options,
+                         const std::vector<uint64_t>& file_sizes) {
+  Workload workload;
+  for (const uint64_t size : file_sizes) {
+    workload.bytes += size;
+    workload.largest_file = std::max(workload.largest_file, size);
+  }
+  workload.part_size = PartSizeFor(options.part_size, workload.largest_file);
+  for (const uint64_t size : file_sizes) {
+    workload.parts += PartCount(size, workload.part_size);
+  }
+  if (workload.part_size > RoundUp(options.part_size, kDiskBlock)) {
     printf(
         "Part size raised to %s, because S3 allows at most 10,000 parts per "
         "object.\n",
-        HumanBytes(part).c_str());
+        HumanBytes(workload.part_size).c_str());
   }
-  return part;
+  return workload;
 }
 
-EngineConfig EngineConfigFor(const Options& opt, const Session& s,
-                             const Totals& t, uint64_t part_size) {
-  EngineConfig c;
-  c.buffers = s.Plan(opt, std::min(part_size, t.largest), t.parts);
-  c.verbose = opt.verbose;
-  return c;
+EngineConfig EngineConfigFor(const Options& options, const Session& session,
+                             const Workload& workload) {
+  const uint64_t largest_part =
+      std::min(workload.part_size, workload.largest_file);
+  EngineConfig config;
+  config.buffers = session.Plan(options, largest_part, workload.parts);
+  config.verbose = options.verbose;
+  return config;
 }
 
-std::unique_ptr<S3Conn> ControlConnection(const Session& s) {
-  auto c = std::make_unique<S3Conn>(s.s3, 0);
-  c->CancelOn(&interrupted);
-  return c;
+std::unique_ptr<S3Connection> OpenControlConnection(const Session& session) {
+  auto connection = std::make_unique<S3Connection>(&session.s3(), 0);
+  connection->CancelOn(&interrupted);
+  return connection;
 }
 
-RunStats RunTransfer(const Options& opt, const Session& s, Engine& engine,
-                     Source& source, const Progress* progress,
-                     const char* period) {
-  if (!opt.verbose) {
+RunStats RunTransfer(const Options& options, const Session& session,
+                     Engine& engine, Source& source,
+                     const std::optional<Progress>& progress,
+                     const std::string& period) {
+  if (options.verbose == 0) {
     return engine.Run(source, progress);
   }
-  const std::vector<PortCounters> before = ReadCounters(s.nics, opt.sysfs);
-  RunStats stats = engine.Run(source, progress);
+  const std::vector<PortCounters> before =
+      ReadCounters(session.nics(), options.sysfs);
+  const RunStats stats = engine.Run(source, progress);
   fputs(SlotTimeText(stats).c_str(), stdout);
-  const std::vector<PortCounters> after = ReadCounters(s.nics, opt.sysfs);
+  const std::vector<PortCounters> after =
+      ReadCounters(session.nics(), options.sysfs);
   fputs(CounterText(ChangesBetween(before, after), period).c_str(), stdout);
   return stats;
+}
+
+void PrintSetup(const Options& options, const Session& session,
+                const Engine& engine, double seconds) {
+  const BufferPlan& plan = engine.buffers();
+  if (options.verbose > 0) {
+    fputs(session.About().c_str(), stdout);
+  }
+  printf(
+      "Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each "
+      "(%s%s)\n",
+      seconds, plan.slots(), session.rdma() ? "registered " : "",
+      HumanBytes(plan.request_size).c_str(), HumanBytes(plan.Bytes()).c_str(),
+      engine.HasHugePages() ? ", huge pages" : "");
+  PrintLimit(plan);
 }
 
 void PrintLimit(const BufferPlan& plan) {
@@ -62,45 +90,21 @@ void PrintLimit(const BufferPlan& plan) {
   }
 }
 
-void PrintSetup(const Options& opt, const Session& s, const Engine& e,
-                double seconds) {
-  const BufferPlan& plan = e.buffers();
-  if (opt.verbose) {
-    fputs(s.About().c_str(), stdout);
+void PrintResult(const std::string& verb, const RunStats& stats,
+                 Transport transport, size_t file_count) {
+  if (stats.bytes == 0) {  // There was nothing that RDMA could move.
+    const std::string files = file_count == 1
+                                  ? "an empty file"
+                                  : StrFormat("%zu empty files", file_count);
+    printf("%s %s in %.2f s\n", verb.c_str(), files.c_str(), stats.seconds);
+  } else {
+    const double rate = static_cast<double>(stats.bytes) / stats.seconds;
+    printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n",
+           verb.c_str(), HumanBytes(stats.bytes).c_str(), file_count,
+           file_count == 1 ? "" : "s", stats.seconds, rate / 1e9,
+           rate * 8 / 1e9, NameOf(transport));
   }
-  printf(
-      "Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each "
-      "(%s%s)\n",
-      seconds, plan.slots(), s.rdma ? "registered " : "",
-      HumanBytes(plan.request_size).c_str(), HumanBytes(plan.Bytes()).c_str(),
-      e.HasHugePages() ? ", huge pages" : "");
-  PrintLimit(plan);
-}
-
-void PrintResult(const char* verb, const RunStats& st, Transport transport,
-                 size_t files) {
-  if (st.bytes == 0) {  // there was nothing that RDMA could move
-    printf("%s %s in %.2f s\n", verb,
-           files == 1 ? "an empty file"
-                      : StrFormat("%zu empty files", files).c_str(),
-           st.seconds);
-    return PrintRetries(st.retries);
-  }
-  const double rate = static_cast<double>(st.bytes) / st.seconds;
-  printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb,
-         HumanBytes(st.bytes).c_str(), files, files == 1 ? "" : "s", st.seconds,
-         rate / 1e9, rate * 8 / 1e9, NameOf(transport));
-  PrintRetries(st.retries);
-}
-
-int RunCp(const Options& opt) {
-  const bool from = opt.args[0].starts_with("s3://"),
-             to = opt.args[1].starts_with("s3://");
-  if (from == to) {
-    throw Error("exactly one side of cp must be an s3:// URL");
-  }
-  return to ? UploadOne(opt, opt.args[0], ParseS3Url(opt.args[1]))
-            : DownloadOne(opt, ParseS3Url(opt.args[0]), opt.args[1]);
+  PrintRetries(stats.retries);
 }
 
 }  // namespace verbs3

@@ -4,12 +4,15 @@
 
 #include <curl/curl.h>
 #include <sys/mman.h>
+#include <sys/types.h>
 
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdarg>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
-#include <memory>
 #include <new>
 #include <system_error>
 #include <thread>
@@ -18,22 +21,32 @@ namespace verbs3 {
 namespace {
 
 std::atomic<Call> failing_call{Call::kNone};
-std::atomic<int> calls{0};
+std::atomic<int> call_count{0};
 std::atomic<int> first_failure{0};
-std::atomic<bool> fail_later_ones{false};
-thread_local bool exempt = false;
+std::atomic<int> last_failure{0};
+thread_local bool is_exempt = false;
 
 std::atomic<int64_t> mapped_bytes{0};
 std::atomic<int64_t> reserved_bytes{0};
 std::atomic<int> multi_handles{0};
 std::atomic<int> easy_handles{0};
 
+// Counts the call, if it is one of those to count. Returns whether it has to
+// fail.
 bool MustFail(Call call) {
-  if (failing_call != call || exempt) {
+  if (failing_call != call || is_exempt) {
     return false;
   }
-  const int n = ++calls;
-  return n == first_failure || (fail_later_ones && n > first_failure);
+  const int n = ++call_count;
+  return n >= first_failure && n <= last_failure;
+}
+
+void FailBetween(Call call, int first, int last) {
+  failing_call = Call::kNone;
+  call_count = 0;
+  first_failure = first;
+  last_failure = last;
+  failing_call = call;
 }
 
 }  // namespace
@@ -47,19 +60,15 @@ const char* NameOf(Call call) {
   return kNames[static_cast<int>(call)];
 }
 
-void FailNth(Call call, int n, bool all_later_ones) {
-  failing_call = Call::kNone;
-  calls = 0;
-  first_failure = n;
-  fail_later_ones = all_later_ones;
-  failing_call = call;
-}
+void FailNth(Call call, int n) { FailBetween(call, n, n); }
 
-int CallsSinceFailNth() { return calls; }
+void FailFrom(Call call, int n) { FailBetween(call, n, INT_MAX); }
+
+int CallCount() { return call_count; }
 
 void StopFailing() { failing_call = Call::kNone; }
 
-void ExemptThread() { exempt = true; }
+void ExemptThread() { is_exempt = true; }
 
 Resources LiveResources() {
   return {mapped_bytes, reserved_bytes, multi_handles, easy_handles};
@@ -68,6 +77,7 @@ Resources LiveResources() {
 }  // namespace verbs3
 
 using verbs3::Call;
+using verbs3::MustFail;
 
 // The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
 extern "C" {
@@ -91,17 +101,19 @@ void* __wrap_mmap(void* address, size_t size, int protection, int flags, int fd,
   const bool reserve = (flags & MAP_FIXED) != 0;
   // A failure for want of huge pages is normal and has a fallback.
   if ((flags & MAP_HUGETLB) == 0 &&
-      verbs3::MustFail(reserve ? Call::kReserve : Call::kMap)) {
+      MustFail(reserve ? Call::kReserve : Call::kMap)) {
     errno = ENOMEM;
     return MAP_FAILED;
   }
-  void* result = __real_mmap(address, size, protection, flags, fd, offset);
+  void* const result =
+      __real_mmap(address, size, protection, flags, fd, offset);
   if (result != MAP_FAILED) {
+    const auto bytes = static_cast<int64_t>(size);
     if (reserve) {
-      verbs3::mapped_bytes -= static_cast<int64_t>(size);
-      verbs3::reserved_bytes += static_cast<int64_t>(size);
+      verbs3::mapped_bytes -= bytes;
+      verbs3::reserved_bytes += bytes;
     } else {
-      verbs3::mapped_bytes += static_cast<int64_t>(size);
+      verbs3::mapped_bytes += bytes;
     }
   }
   return result;
@@ -113,7 +125,7 @@ int __wrap_munmap(void* address, size_t size) {
 }
 
 CURLM* __wrap_curl_multi_init() {
-  if (verbs3::MustFail(Call::kMultiInit)) {
+  if (MustFail(Call::kMultiInit)) {
     return nullptr;
   }
   ++verbs3::multi_handles;
@@ -126,7 +138,7 @@ CURLMcode __wrap_curl_multi_cleanup(CURLM* handle) {
 }
 
 CURL* __wrap_curl_easy_init() {
-  if (verbs3::MustFail(Call::kEasyInit)) {
+  if (MustFail(Call::kEasyInit)) {
     return nullptr;
   }
   ++verbs3::easy_handles;
@@ -142,47 +154,43 @@ void __wrap_curl_easy_cleanup(CURL* handle) {
 CURLcode __wrap_curl_easy_setopt(CURL* handle, CURLoption option, ...) {
   va_list arguments;
   va_start(arguments, option);
-  void* value = va_arg(arguments, void*);
+  void* const value = va_arg(arguments, void*);
   va_end(arguments);
-  return verbs3::MustFail(Call::kSetOption)
+  return MustFail(Call::kSetOption)
              ? CURLE_OUT_OF_MEMORY
              : __real_curl_easy_setopt(handle, option, value);
 }
 
 curl_slist* __wrap_curl_slist_append(curl_slist* list, const char* line) {
-  return verbs3::MustFail(Call::kAppendHeader)
-             ? nullptr
-             : __real_curl_slist_append(list, line);
+  return MustFail(Call::kAppendHeader) ? nullptr
+                                       : __real_curl_slist_append(list, line);
 }
 
 CURLMcode __wrap_curl_multi_add_handle(CURLM* multi, CURL* easy) {
-  return verbs3::MustFail(Call::kAdd)
-             ? CURLM_OUT_OF_MEMORY
-             : __real_curl_multi_add_handle(multi, easy);
+  return MustFail(Call::kAdd) ? CURLM_OUT_OF_MEMORY
+                              : __real_curl_multi_add_handle(multi, easy);
 }
 
 CURLMcode __wrap_curl_multi_remove_handle(CURLM* multi, CURL* easy) {
-  return verbs3::MustFail(Call::kRemove)
-             ? CURLM_BAD_EASY_HANDLE
-             : __real_curl_multi_remove_handle(multi, easy);
+  return MustFail(Call::kRemove) ? CURLM_BAD_EASY_HANDLE
+                                 : __real_curl_multi_remove_handle(multi, easy);
 }
 
 CURLMcode __wrap_curl_multi_perform(CURLM* multi, int* running) {
-  return verbs3::MustFail(Call::kPerform)
-             ? CURLM_INTERNAL_ERROR
-             : __real_curl_multi_perform(multi, running);
+  return MustFail(Call::kPerform) ? CURLM_INTERNAL_ERROR
+                                  : __real_curl_multi_perform(multi, running);
 }
 
 CURLMcode __wrap_curl_multi_poll(CURLM* multi, curl_waitfd* extra,
                                  unsigned count, int milliseconds, int* ready) {
-  return verbs3::MustFail(Call::kPoll)
+  return MustFail(Call::kPoll)
              ? CURLM_OUT_OF_MEMORY
              : __real_curl_multi_poll(multi, extra, count, milliseconds, ready);
 }
 
 CURLMcode __wrap_curl_multi_wakeup(CURLM* multi) {
-  return verbs3::MustFail(Call::kWakeup) ? CURLM_WAKEUP_FAILURE
-                                         : __real_curl_multi_wakeup(multi);
+  return MustFail(Call::kWakeup) ? CURLM_WAKEUP_FAILURE
+                                 : __real_curl_multi_wakeup(multi);
 }
 
 // std::thread::_M_start_thread(std::unique_ptr<_State>, void (*)()), which
@@ -197,7 +205,7 @@ void wrap_start_thread(std::thread* self, void* state, void (*depend)()) __asm__
     "StateESt14default_deleteIS1_EEPFvvE");
 
 void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
-  if (verbs3::MustFail(Call::kStartThread)) {
+  if (MustFail(Call::kStartThread)) {
     throw std::system_error(EAGAIN, std::generic_category(),
                             "injected thread failure");
   }
@@ -208,8 +216,7 @@ void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
 
 // All other forms of new and delete end up in these two.
 void* operator new(size_t size) {
-  void* memory =
-      verbs3::MustFail(Call::kAllocate) ? nullptr : std::malloc(size);
+  void* const memory = MustFail(Call::kAllocate) ? nullptr : std::malloc(size);
   if (memory == nullptr) {
     throw std::bad_alloc();
   }
