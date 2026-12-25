@@ -34,11 +34,19 @@ BUCKET=${BASE#s3://}; BUCKET=${BUCKET%%/*}; PREFIX=${BASE#s3://"$BUCKET"/}
 aws_() { aws --endpoint-url "$AWS_ENDPOINT_URL" "$@"; }
 objects() { aws_ s3api list-objects-v2 --bucket "$BUCKET" --prefix "$PREFIX/$1" --query KeyCount --no-paginate; }
 uploads() { aws_ s3api list-multipart-uploads --bucket "$BUCKET" --prefix "$PREFIX/$1" --query 'length(Uploads || `[]`)' --output text; }
+versions() { # with the markers of deleted objects
+    aws_ s3api list-object-versions --bucket "$BUCKET" --prefix "$PREFIX/" --no-paginate \
+        --query 'length([Versions, DeleteMarkers][])' --output text
+}
 
-VERSIONING=$(aws_ s3api get-bucket-versioning --bucket "$BUCKET" --query Status --output text) ||
-    echo "warning: can't find out whether the bucket keeps old versions of objects"
-[[ $VERSIONING != Enabled && $VERSIONING != Suspended ]] ||
-    die "versioning of the bucket is $VERSIONING, so deleting the test objects would leave versions or markers behind"
+if VERSIONING=$(aws_ s3api get-bucket-versioning --bucket "$BUCKET" --query Status --output text); then
+    [[ $VERSIONING != Enabled && $VERSIONING != Suspended ]] ||
+        die "versioning of the bucket is $VERSIONING, so deleting the test objects would leave versions or markers behind"
+else
+    VERSIONING=unknown
+    echo "warning: can't find out whether the bucket keeps old versions of objects, so the versions are counted at the end"
+    [ "$(versions)" = 0 ] || die "can't list them either, so it would stay unknown whether the tests leave any behind"
+fi
 [ "$(objects "")" = 0 ] || die "can't list $BASE/, or it isn't empty"
 
 WORK=$(mktemp -d "$SCRATCH/verbs3-store-XXXXXX") || die "can't create a directory in $SCRATCH"
@@ -48,15 +56,26 @@ COMPLETED=0
 
 # ---- the end, whatever happens ----------------------------------------------------------------------------------
 
+# First the programs, which can need the server to abort their uploads
+stop_jobs() {
+    local pid
+    for pid in $(jobs -p); do
+        [ "$pid" = "$SERVER" ] || { kill "$pid"; wait "$pid"; } 2> /dev/null # it can have ended already
+    done
+    [ -z "$SERVER" ] || stop_server
+}
+
 delete_objects() {
-    aws_ s3 rm --recursive --only-show-errors "$BASE/" && [ "$(objects "")" = 0 ] && [ "$(uploads "")" = 0 ]
+    aws_ s3 rm --recursive --only-show-errors "$BASE/" && [ "$(objects "")" = 0 ] && [ "$(uploads "")" = 0 ] &&
+        { [ "$VERSIONING" != unknown ] || [ "$(versions)" = 0 ]; }
 }
 
 finish() {
     local code=$? g
     failed() { [ -z "${1:-}" ] || echo "  FAIL  $1"; [ $code != 0 ] || code=1; }
     trap - EXIT
-    [ -z "$SERVER" ] || kill "$SERVER"
+    trap '' INT TERM
+    stop_jobs
     delete_objects || failed "something may be left below $BASE/"
     for g in "${SELECTED[@]}"; do grep -q "^$g ok " "$RESULTS" || failed "no check passed in the group $g"; done
     ! grep -q '^[a-z]* FAIL ' "$RESULTS" || failed
@@ -105,6 +124,13 @@ start_server() {
     die "this did not start: $*: $(tail -n 3 "$log")"
 }
 stop_server() { local pid=$SERVER; SERVER=""; kill "$pid"; wait "$pid"; } # returns its exit code
+
+# wait_for <command>...: until it succeeds, for up to 30 seconds. On a busy machine everything can take a while.
+wait_for() {
+    local i
+    for((i = 0; i < 300; i++)); do "$@" && return; sleep 0.1; done
+    return 1
+}
 
 rdma_ip() { # the local address that routes to the endpoint
     local host=${AWS_ENDPOINT_URL#*://}
@@ -156,7 +182,8 @@ t_sync() {
     ln -s "big one.bin" "$t/link"
     sleep 2 # verbs3 compares whole seconds and uploads again when in doubt
     check "sync a tree of $(find "$t" -type f | wc -l) files" v sync "$t" "$BASE/tree/"; grep -E 'Uploaded|Verified|Skipped' "$D/out" | sed 's/^/          /'
-    check "symlink and empty directory are reported" grep -q 'link (symlink)' "$D/out"
+    check "the symlink is reported" grep -q 'link (symlink)' "$D/out"
+    check "the empty directory is reported" grep -q 'empty-dir (empty directory)' "$D/out"
     aws_ s3 cp --recursive --only-show-errors "$BASE/tree/" "$D/tree.back" # an independent client
     rm "$t/link"; rmdir "$t/empty-dir"
     check "all files identical when fetched with the AWS CLI" diff -r "$t" "$D/tree.back"
@@ -178,11 +205,13 @@ t_interrupt() {
     done
     check "upload for the download test" v cp "$D/f" "$BASE/int/f"
     mkdir "$D/dl"
-    for i in 0.4 0.8 1.2; do
+    has_temporary_file() { compgen -G "$D/dl/f.verbs3-*" > /dev/null; }
+    for i in 0.2 0.6 1; do
         echo old > "$D/dl/f"
         "$V" cp "$BASE/int/f" "$D/dl/f" > "$D/out" 2>&1 & pid=$!
+        check "a download starts" wait_for has_temporary_file
         sleep $i; kill -INT $pid; local t0=$SECONDS; wait $pid; rc=$?
-        check "Ctrl-C after ${i}s of a download exits with 130 (got $rc)" [ $rc -eq 130 ]
+        check "  Ctrl-C after ${i}s exits with 130 (got $rc)" [ $rc -eq 130 ]
         check "  within 2 s" [ $((SECONDS - t0)) -le 2 ]
         check "  the old file is untouched and no temporary file is left" [ "$(ls -A "$D/dl") $(head -c 9 "$D/dl/f" | tr -d '\0')" = "f old" ]
     done
@@ -223,10 +252,9 @@ t_retries() {
 
     start_server "$D/hang.log" python3 "$HERE/flaky_proxy.py" "$AWS_ENDPOINT_URL" "$ip" hang
     "$V" cp "$D/f" "$BASE/retry/h" --endpoint "http://$ip:$PORT" > "$D/out" 2>&1 & local pid=$!
-    # Before the request is out there is nothing to warn about, and on a busy machine that can take a while.
-    for((i = 0; i < 150; i++)); do grep -q "got a POST" "$D/hang.log" && break; sleep 0.2; done
+    check "the server gets a request that it doesn't answer" wait_for grep -q "got a POST" "$D/hang.log"
     kill -INT $pid; local t0=$SECONDS; wait $pid; local rc=$?
-    check "Ctrl-C while the server doesn't answer: exits with 130 (got $rc)" [ $rc = 130 ]
+    check "  Ctrl-C exits with 130 (got $rc)" [ $rc = 130 ]
     check "  within 6 s" [ $((SECONDS - t0)) -le 6 ]
     check "  it says that an upload may be left" grep -q "may be left" "$D/out"
     check "  the proxy ends without an error" stop_server
@@ -248,22 +276,25 @@ t_bench() {
     check "bench --compare" v bench "$BASE/bench/" --compare --threads 1 --concurrency 1 --part-size 5M --duration 2
     check "  it deleted all its objects" [ "$(objects bench/)" = 0 ]
     "$V" bench "$BASE/bench/" --duration 5 --part-size 8M > "$D/out" 2>&1 & local pid=$!
-    sleep 3; kill -INT $pid; wait $pid; local rc=$?
-    check "Ctrl-C exits with 130 (got $rc)" [ $rc -eq 130 ]
+    has_objects() { [ "$(objects bench/)" -gt 0 ]; }
+    check "bench writes objects" wait_for has_objects
+    kill -INT $pid; wait $pid; local rc=$?
+    check "  Ctrl-C exits with 130 (got $rc)" [ $rc -eq 130 ]
     check "  it deleted all its objects" [ "$(objects bench/)" = 0 ]
 }
 
 t_tls() {
-    local ep=https://${AWS_ENDPOINT_URL#*://}
+    local ep=https://${AWS_ENDPOINT_URL#*://} insecure=""
     random 20000000 "$D/f"
     if v cp "$D/f" "$BASE/tls/f" --endpoint "$ep"; then
-        ok "HTTPS with a trusted certificate"
+        ok "the certificate is trusted"
     else
         check "untrusted certificate is refused" grep -qi certificate "$D/out"
         grep '^verbs3' "$D/out" | cut -c1-200 | sed 's/^/          /'
-        check "--insecure, RDMA" round "$D/f" tls/f rdma rdma --part-size 5M --insecure --endpoint "$ep"
-        check "--insecure, TCP" round "$D/f" tls/f tcp tcp --part-size 5M --insecure --endpoint "$ep"
+        insecure=--insecure
     fi
+    check "HTTPS, RDMA $insecure" round "$D/f" tls/f rdma rdma --part-size 5M --endpoint "$ep" ${insecure:+"$insecure"}
+    check "HTTPS, TCP $insecure" round "$D/f" tls/f tcp tcp --part-size 5M --endpoint "$ep" ${insecure:+"$insecure"}
 }
 
 for g in "${SELECTED[@]}"; do

@@ -37,7 +37,8 @@ FAKE_AWS = """#!/bin/bash
 echo "aws $*" >> "$CALLS"
 shift 2 # --endpoint-url <URL>
 case "$1 $2" in
-  "s3api get-bucket-versioning") echo "${VERSIONING:-None}" ;;
+  "s3api get-bucket-versioning") [ "${VERSIONING:-}" != denied ] || exit 254; echo "${VERSIONING:-None}" ;;
+  "s3api list-object-versions") [ -n "${VERSIONS:-}" ] || exit 254; echo "$VERSIONS" ;;
   "s3api list-objects-v2") find "$STORE/$4/$6" -type f 2> /dev/null | wc -l ;;
   "s3api list-multipart-uploads") echo 0 ;;
   "s3 rm") rm -rf "$STORE/${5#s3://}" ;;
@@ -144,6 +145,35 @@ class StoreScript(ScriptTest):
                 self.env["VERSIONING"] = status
                 self.assert_failed(self.store_sh("sizes"), 2, f"versioning of the bucket is {status}")
                 self.assert_nothing_was_written()
+
+    def test_versioning_that_nobody_may_ask_for(self):
+        """Then the versions themselves have to show that nothing is left."""
+        self.env["VERSIONING"] = "denied"
+        self.assert_failed(self.store_sh("sizes"), 2, "can't list them either")
+        self.assert_nothing_was_written()
+        self.env["VERSIONS"] = "0"
+        self.assertEqual(self.store_sh("sizes"), 0, self.output)
+        self.assertRegex(self.output, "warning: can't find out whether")
+        self.stub("aws", FAKE_AWS.replace('echo "$VERSIONS"', 'grep -q "verbs3 cp" "$CALLS" && echo 2 || echo 0'))
+        self.calls.write_text("")
+        self.assert_failed(self.store_sh("sizes"), 1, f"may be left below {self.PARENT}/run-")
+
+    def test_stop_ends_what_runs_in_the_background(self):
+        self.stub("verbs3", """
+            case "$*" in *--compare*) exit 0 ;; esac
+            mkdir -p "$STORE/${2#s3://}"; touch "$STORE/${2#s3://}object"
+            trap 'echo stopped >> "$CALLS"; exit 130' INT TERM
+            echo started >> "$CALLS"; sleep 30 & wait""")
+        command = ["bash", ROOT / "tests/store.sh", self.bin / "verbs3", self.PARENT, self.directory, "bench"]
+        with subprocess.Popen(list(map(str, command)), env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as script:
+            self.assertTrue(wait_until(lambda: "started" in self.calls.read_text()))
+            script.send_signal(signal.SIGTERM)
+            self.output = script.communicate(timeout=20)[0]
+        self.assertEqual(script.returncode, 130, self.output)
+        self.assertRegex(self.output, "(?m)^FAILED: bench$")
+        self.assertIn("stopped", self.calls.read_text())
+        self.assert_only_the_sentinel_is_left()
 
     def test_store_that_cannot_be_listed(self):
         self.stub("aws", "exit 255")
@@ -296,6 +326,103 @@ class VerifyScript(ScriptTest):
     def test_program_fails_for_another_reason(self):
         other = VERBS3_IN_CONTAINER.replace("is not an RDMA NIC", "is wrong")
         self.assert_failed(self.verify_sh(self.archive(other)), 1, "did not say: is not an RDMA NIC")
+
+
+# Runs commands on this machine. "/v/" are the files of the archive.
+FAKE_DOCKER_WITH_NIC = """#!/bin/bash
+echo "docker $*" >> "$CALLS"
+[ "$1" != build ] || exit 0
+files=
+while [ "$1" != verbs3-nic-test ]; do case $1 in *:/v:ro) files=${1%:/v:ro} ;; esac; shift; done
+shift
+exec "${@/#\\/v\\//$files/}"
+"""
+
+FAKE_STORE_SH = """#!/bin/bash
+# <verbs3> <prefix> <scratch directory> <group>
+echo "store.sh $*" >> "$CALLS"
+trap 'sleep 0.2; echo "deleted $4" >> "$CALLS"; echo "FAILED: $4"; exit 130' INT TERM
+[ "$4" != "${HANGS:-}" ] || { echo "hangs" >> "$CALLS"; sleep 30 & wait; }
+[ -z "${WARNS:-}" ] || echo "warning: something about $4"
+[ "$4" != "${FAILS:-}" ] || { echo "  FAIL  reason"; echo "FAILED: $4"; exit 1; }
+echo "PASSED: $4"
+"""
+
+
+class NicScript(ScriptTest):
+    """packaging/test-on-nic.sh, with a stand-in for tests/store.sh"""
+    GROUPS = ("sizes", "sync", "interrupt", "errors", "retries", "notoken", "tls", "bench")
+
+    def setUp(self):
+        super().setUp()
+        tree = self.directory / "tree"
+        (tree / "packaging").mkdir(parents=True)
+        (tree / "tests").mkdir()
+        self.script = tree / "packaging/test-on-nic.sh"
+        shutil.copy(ROOT / "packaging/test-on-nic.sh", self.script)
+        store = tree / "tests/store.sh"
+        store.write_text(FAKE_STORE_SH)
+        store.chmod(0o755)
+        self.stub("docker", FAKE_DOCKER_WITH_NIC)
+        self.stub("find", "exit 0")
+        self.archive = self.directory / "verbs3-0.0.0.tar.gz"
+        self.pack('echo "verbs3 $1"')
+
+    def pack(self, program):
+        with tarfile.open(self.archive, "w:gz") as archive:
+            data = ("#!/bin/bash\n" + program + "\n").encode()
+            entry = tarfile.TarInfo("verbs3-0.0.0/verbs3")
+            entry.size, entry.mode = len(data), 0o755
+            archive.addfile(entry, io.BytesIO(data))
+
+    def assert_failed(self, code, expected_code, reason):
+        """Single groups can have passed."""
+        self.assertEqual(code, expected_code, self.output)
+        self.assertRegex(self.output, reason)
+        self.assertNotIn("ALL PASSED", self.output)
+
+    def run_on_nic(self, *args):
+        return self.run_script(self.script, *(args or (self.archive, "s3://bucket/x/")))
+
+    def test_complete_run(self):
+        self.assertEqual(self.run_on_nic(), 0, self.output)
+        self.assertRegex(self.output, "(?m)^ALL PASSED$")
+        started = [line.split() for line in self.calls.read_text().splitlines() if line.startswith("store.sh")]
+        self.assertCountEqual([(words[2], words[4]) for words in started],
+                              [(f"s3://bucket/x/{group}", group) for group in self.GROUPS])
+
+    def test_every_part_counts(self):
+        self.pack('[ "$1" != check ]')
+        self.assert_failed(self.run_on_nic(), 1, "(?m)^FAILED$")
+        self.pack('[ "$1" != bench ]')
+        self.assert_failed(self.run_on_nic(), 1, "(?m)^FAILED$")
+        self.pack("exit 0")
+        self.env["FAILS"] = "tls"
+        self.assert_failed(self.run_on_nic(), 1, "FAIL  reason\nFAILED: tls\n(.*\n)*FAILED$")
+
+    def test_libraries_of_nvidia(self):
+        self.stub("find", "echo /usr/lib/libcufile.so")
+        self.assert_failed(self.run_on_nic(), 1, "/usr/lib/libcufile.so")
+        self.stub("find", "echo 'cannot search' >&2; exit 1")  # that says nothing about them
+        self.assert_failed(self.run_on_nic(), 1, "cannot search")
+
+    def test_warnings_are_shown_after_a_success(self):
+        self.env["WARNS"] = "1"
+        self.assertEqual(self.run_on_nic(), 0, self.output)
+        self.assertIn("warning: something about tls", self.output)
+
+    def test_stop_waits_until_all_objects_are_deleted(self):
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=number):
+                self.calls.write_text("")
+                self.env["HANGS"] = "sync"
+                with subprocess.Popen(["bash", str(self.script), str(self.archive), "s3://bucket/x/"], env=self.env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as script:
+                    self.assertTrue(wait_until(lambda: "hangs" in self.calls.read_text()))
+                    script.send_signal(number)
+                    self.output = script.communicate(timeout=20)[0]
+                self.assert_failed(script.returncode, 130, "FAILED: sync\n(.*\n)*FAILED$")
+                self.assertIn("deleted sync", self.calls.read_text())
 
 
 class Helpers(ScriptTest):
