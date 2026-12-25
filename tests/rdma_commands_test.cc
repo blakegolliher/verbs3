@@ -3,6 +3,7 @@
 //
 // The real commands over RDMA, from the options to the result, with a fake
 // store and two fake NICs. Nothing here says how real NICs behave.
+#include <sched.h>
 #include <sys/inotify.h>
 #include <unistd.h>
 
@@ -30,6 +31,7 @@
 #include "protocol.h"
 #include "rdma.h"
 #include "s3_message.h"
+#include "session.h"
 #include "support/fake_home.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
@@ -101,6 +103,9 @@ class Fixture {
   FakeNic& nic() { return nic_; }
   FakeStore& store() { return store_; }
   const FakeSystem& system() const { return system_; }
+  void SetNumaNode(const std::string& nic, const std::string& node) {
+    system_.Set("class/infiniband/" + nic + "/device/numa_node", node);
+  }
   const TemporaryDirectory& directory() const { return home_.directory(); }
 
   // Returns the options for a command with these arguments.
@@ -375,6 +380,28 @@ TEST(CheckEndsWithCtrlC) {
   EXPECT_ERROR(RunCheck(fixture.MakeOptions({"s3://bucket/x/"})),
                "interrupted");
   EXPECT(fixture.store().objects().empty());
+}
+
+// Somebody can have chosen the CPUs, for example with taskset.
+TEST(OnlyAllowedCpusAreUsed) {
+  Fixture fixture;
+  for (const char* nic : {"mlx5_0", "mlx5_1"}) {
+    fixture.SetNumaNode(nic, "0");
+  }
+  cpu_set_t allowed;
+  EXPECT_EQ(sched_getaffinity(/*pid=*/0, sizeof(allowed), &allowed), 0);
+  size_t cpu = 0;
+  while (!CPU_ISSET(cpu, &allowed)) {
+    ++cpu;
+  }
+  CPU_ZERO(&allowed);
+  CPU_SET(cpu, &allowed);
+  EXPECT_EQ(sched_setaffinity(/*pid=*/0, sizeof(allowed), &allowed), 0);
+
+  const Session session(fixture.MakeOptions({"s3://bucket/x/"}));
+  cpu_set_t used;
+  EXPECT_EQ(sched_getaffinity(/*pid=*/0, sizeof(used), &used), 0);
+  EXPECT(CPU_EQUAL(&used, &allowed));
 }
 
 // ---- bench ----

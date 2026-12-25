@@ -25,8 +25,14 @@ namespace verbs3 {
 namespace {
 
 // Keeps this process, and with it the memory that it touches first, on a NUMA
-// node. That is only faster, so a failure doesn't matter.
+// node. Uses only CPUs that it may already use, because somebody may have
+// chosen them, for example with taskset. If none of them belongs to the node,
+// nothing changes. All of that is only faster, so a failure doesn't matter.
 void BindToNode(int node) {
+  cpu_set_t allowed;
+  if (sched_getaffinity(/*pid=*/0, sizeof(allowed), &allowed) != 0) {
+    return;
+  }
   // Such as "0-63,128-191".
   const std::string list = ReadLine("/sys/devices/system/node/node" +
                                     std::to_string(node) + "/cpulist");
@@ -43,6 +49,8 @@ void BindToNode(int node) {
       CPU_SET(static_cast<size_t>(cpu), &cpus);
     }
   }
+  CPU_AND(&cpus, &cpus, &allowed);
+  // This fails without any CPU.
   sched_setaffinity(/*pid=*/0, sizeof(cpus), &cpus);
 }
 
