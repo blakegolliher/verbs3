@@ -12,6 +12,8 @@
 #include "rdma.h"
 #include "s3.h"
 
+namespace verbs3 {
+
 // What every command sets up first: configuration, NICs and, unless over TCP, RDMA.
 struct Session {
     S3Config s3;
@@ -26,3 +28,5 @@ struct Session {
 private:
     void ChooseNics(const Options& opt);
 };
+
+} // namespace verbs3

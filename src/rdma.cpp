@@ -15,6 +15,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 namespace {
 
 // Owns an object of the library. The result of the release function is ignored, as nothing could be done about it.
@@ -218,3 +220,5 @@ std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>& nics, const RdmaSettings&
 {
     return std::make_unique<Client>(nics, settings);
 }
+
+} // namespace verbs3

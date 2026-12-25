@@ -7,6 +7,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 // Random when the program starts, then another number for every request. Fresh random numbers would cost much more
 // than the stamps of a small request.
 static uint64_t NextSeed()
@@ -52,3 +54,5 @@ size_t UnchangedStamps(const char* buf, size_t len, uint64_t seed)
     });
     return unchanged;
 }
+
+} // namespace verbs3

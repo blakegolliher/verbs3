@@ -19,6 +19,8 @@
 #include "transfer.h"
 #include "util.h"
 
+namespace verbs3 {
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -349,3 +351,5 @@ int RunSync(const Options& opt)
     printf("Verified: all %zu objects are listed with the right size.\n", set.files.size());
     return 0;
 }
+
+} // namespace verbs3

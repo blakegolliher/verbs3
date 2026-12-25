@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+namespace verbs3 {
+
 struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -37,3 +39,5 @@ inline double Now()
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
+
+} // namespace verbs3

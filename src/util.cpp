@@ -11,6 +11,8 @@
 #include <system_error>
 #include <unistd.h>
 
+namespace verbs3 {
+
 void ThrowSystemError(int error, const std::string& what)
 {
     throw Error(what + ": " + std::generic_category().message(error));
@@ -97,3 +99,5 @@ void FillRandom(void* buf, size_t len)
         memcpy(p + i, &v, std::min<size_t>(8, len - i));
     }
 }
+
+} // namespace verbs3

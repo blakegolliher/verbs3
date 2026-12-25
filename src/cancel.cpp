@@ -5,6 +5,8 @@
 #include <csignal>
 #include <unistd.h>
 
+namespace verbs3 {
+
 CancelFlag interrupted{false};
 
 static void OnSignal(int)
@@ -37,3 +39,5 @@ double RetryDelay(int failures)
         default: return 5;
     }
 }
+
+} // namespace verbs3

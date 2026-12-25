@@ -11,6 +11,8 @@
 #include "protocol.h"
 #include "rdma.h"
 
+namespace verbs3 {
+
 inline constexpr size_t kHugePage = 2 * 1024 * 1024;
 
 // Zeroed memory of its own, of huge pages if there are any. The size must be a multiple of kHugePage.
@@ -62,3 +64,5 @@ private:
     std::unique_ptr<RdmaBuffer> registration_; // below the memory, so that it ends first
     TransferBuffer* next_abandoned_ = nullptr;
 };
+
+} // namespace verbs3

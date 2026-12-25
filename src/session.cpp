@@ -10,6 +10,8 @@
 #include "route.h"
 #include "util.h"
 
+namespace verbs3 {
+
 // Keeps this process, and with it the memory that it touches first, on the NUMA node of the NIC. That is only faster, so
 // a failure doesn't matter.
 static void BindToNode(int node)
@@ -78,3 +80,5 @@ BufferPlan Session::Plan(const Options& opt, uint64_t request_size, uint64_t req
 {
     return PlanBuffers({request_size, requests, opt.threads, opt.concurrency, rdma ? nics.size() : 0}, CurrentMemoryLimits());
 }
+
+} // namespace verbs3

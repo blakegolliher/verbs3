@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+namespace verbs3 {
+
 // One port of an RDMA NIC, with the IPv4 address that we use it by
 struct Nic {
     std::string netdev; // ens2f0np0, or what is on top of it, such as a bond or a VLAN
@@ -30,3 +32,5 @@ void ReadDetails(Nic& nic, const std::string& sysfs = "/sys"); // the rest
 
 // The 16 bytes of the RoCE GID of an IPv4 address
 std::array<uint8_t, 16> GidOf(const std::string& ipv4);
+
+} // namespace verbs3

@@ -10,6 +10,8 @@
 #include "counters.h"
 #include "util.h"
 
+namespace verbs3 {
+
 int OpenDirect(const std::string& path, int flags, mode_t mode)
 {
     int fd = open(path.c_str(), flags | O_DIRECT | O_CLOEXEC, mode);
@@ -95,3 +97,5 @@ int RunCp(const Options& opt)
     return to ? UploadOne(opt, opt.args[0], ParseS3Url(opt.args[1])) :
                 DownloadOne(opt, ParseS3Url(opt.args[0]), opt.args[1]);
 }
+
+} // namespace verbs3

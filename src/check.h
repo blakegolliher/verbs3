@@ -10,6 +10,8 @@
 #include "s3.h"
 #include "s3_url.h"
 
+namespace verbs3 {
+
 struct CheckTarget {
     const S3Config& s3;
     const std::vector<Nic>& nics;
@@ -25,3 +27,5 @@ struct CheckResult {
 // Uploads, checks and downloads one object over one path, and deletes it again. Prints every step. Throws Error if there
 // is no way to go on, and Interrupted.
 CheckResult CheckPath(const CheckTarget& target, size_t path);
+
+} // namespace verbs3

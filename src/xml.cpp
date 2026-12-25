@@ -9,6 +9,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 namespace {
 
 constexpr int kMaxDepth = 32; // S3 needs 5. The limit protects the stack.
@@ -215,3 +217,5 @@ std::string XmlEscape(std::string_view text)
             out += c;
     return out;
 }
+
+} // namespace verbs3

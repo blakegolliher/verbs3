@@ -8,9 +8,13 @@
 
 #include "s3.h"
 
+namespace verbs3 {
+
 // Call this before the first write. Throws Error if the bucket keeps old versions of its objects, or once did. Not to
 // know it is no error, because asking needs a permission of its own. Then this prints what can happen.
 void RequireUnversionedBucket(S3Conn& c, const std::string& bucket);
 
 // The ID of the version that an upload created. Empty in a bucket without versioning.
 std::string CreatedVersion(const S3Response& r);
+
+} // namespace verbs3

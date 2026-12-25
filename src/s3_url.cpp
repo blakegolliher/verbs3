@@ -4,6 +4,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 S3Url ParseS3Url(const std::string& url)
 {
     const std::string rest = url.starts_with("s3://") ? url.substr(5) : "";
@@ -21,3 +23,5 @@ S3Url ParseS3Prefix(const std::string& url)
         u.key += '/';
     return u;
 }
+
+} // namespace verbs3

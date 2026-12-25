@@ -6,6 +6,8 @@
 #include <bit>
 #include <cmath>
 
+namespace verbs3 {
+
 uint64_t LatencyHistogram::BucketOf(uint64_t nanoseconds)
 {
     if(nanoseconds < kSteps)
@@ -52,3 +54,5 @@ std::optional<double> LatencyHistogram::Percentile(double share) const
         bucket++;
     return MiddleOf(bucket) / 1e9;
 }
+
+} // namespace verbs3

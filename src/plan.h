@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <string>
 
+namespace verbs3 {
+
 inline constexpr int kDefaultThreads = 8;
 inline constexpr uint64_t kDiskBlock = 4096; // alignment of direct disk I/O
 inline constexpr uint64_t kMaxParts = 10000; // of one object. A limit of S3.
@@ -53,3 +55,5 @@ struct BufferPlan {
 // If possible, there is room for one more buffer per thread. A failed RDMA request needs it for its next attempt,
 // because its old buffer ends only after the new one is registered. Without that room, such a retry can fail.
 BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits);
+
+} // namespace verbs3

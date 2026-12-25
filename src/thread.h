@@ -8,6 +8,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 // Like the constructor of std::jthread, but the error says what failed
 template<typename Function> std::jthread StartThread(Function&& function)
 {
@@ -18,3 +20,5 @@ template<typename Function> std::jthread StartThread(Function&& function)
         throw Error(std::string("cannot start a thread: ") + e.what());
     }
 }
+
+} // namespace verbs3

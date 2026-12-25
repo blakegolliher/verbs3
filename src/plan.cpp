@@ -8,6 +8,8 @@
 #include "protocol.h"
 #include "util.h"
 
+namespace verbs3 {
+
 // The queues of a NIC are locked memory too: a few pages. This is an estimate with some room.
 static constexpr uint64_t kNicQueueBytes = 64 * 1024;
 
@@ -136,3 +138,5 @@ BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits)
         plan.limit = room.in_locked_memory < room.in_half_of_memory ? LockLimit(limits) : MemoryLimit(limits);
     return plan;
 }
+
+} // namespace verbs3

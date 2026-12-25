@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 
+namespace verbs3 {
+
 // What client and server tell each other about an RDMA transfer: the client's token and the server's reply.
 // https://seaweedfs.com/docs/reference/s3_rdma/
 
@@ -35,3 +37,5 @@ enum class RdmaReply {
 };
 
 RdmaReply ClassifyReply(const std::string& text);
+
+} // namespace verbs3

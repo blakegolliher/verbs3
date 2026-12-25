@@ -8,6 +8,8 @@
 
 #include "s3.h"
 
+namespace verbs3 {
+
 // A part of one version of an object, for downloads in several requests
 struct ObjectRange {
     uint64_t first = 0, size = 0;
@@ -31,3 +33,5 @@ struct ContentRange {
 };
 // The value of a Content-Range header, "bytes 0-99/1000". Empty if anything is missing, unknown or impossible.
 std::optional<ContentRange> ParseContentRange(std::string_view s);
+
+} // namespace verbs3

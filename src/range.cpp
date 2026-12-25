@@ -4,6 +4,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 static std::string Interval(const ObjectRange& r)
 {
     return std::to_string(r.first) + "-" + std::to_string(r.first + r.size - 1);
@@ -51,3 +53,5 @@ std::string RangeProblem(const ObjectRange& range, const S3Response& r, bool rdm
         return "the server sent a range without an ETag, so it could belong to another version of the object";
     return "";
 }
+
+} // namespace verbs3

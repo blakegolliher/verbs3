@@ -7,7 +7,10 @@
 #include "commands.h"
 #include "options.h"
 
-static int Run(const Options& options)
+namespace verbs3 {
+namespace {
+
+int Run(const Options& options)
 {
     switch(options.command) {
         case Command::kCheck: return RunCheck(options);
@@ -24,15 +27,18 @@ static int Run(const Options& options)
     return 2;
 }
 
+} // namespace
+} // namespace verbs3
+
 int main(int argc, char** argv)
 {
-    InstallSignalHandlers();
+    verbs3::InstallSignalHandlers();
     try {
-        return Run(ParseArguments({argv + 1, argv + argc}));
+        return verbs3::Run(verbs3::ParseArguments({argv + 1, argv + argc}));
     }
     catch(const std::exception& e) {
         fflush(stdout);
         fprintf(stderr, "verbs3: %s\n", e.what());
-        return interrupted ? 130 : 1;
+        return verbs3::interrupted ? 130 : 1;
     }
 }

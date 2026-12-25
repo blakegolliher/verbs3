@@ -7,6 +7,8 @@
 #include "ops.h"
 #include "util.h"
 
+namespace verbs3 {
+
 void RequireUnversionedBucket(S3Conn& c, const std::string& bucket)
 {
     const VersioningStatus v = GetVersioningStatus(c, bucket);
@@ -22,3 +24,5 @@ std::string CreatedVersion(const S3Response& r)
 {
     return r.HttpSucceeded() ? r.Header("x-amz-version-id") : "";
 }
+
+} // namespace verbs3

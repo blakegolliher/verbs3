@@ -12,6 +12,8 @@
 #include "s3.h"
 #include "xml.h"
 
+namespace verbs3 {
+
 struct ObjectInfo {
     uint64_t size = 0;
     std::string etag;
@@ -63,3 +65,5 @@ struct OutcomeUnknown : Error {
     using Error::Error;
 };
 bool AbortUpload(S3Conn& c, const std::string& bucket, const std::string& key, const std::string& id);
+
+} // namespace verbs3

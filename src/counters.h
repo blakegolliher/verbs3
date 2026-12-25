@@ -12,6 +12,8 @@
 
 #include "nic.h"
 
+namespace verbs3 {
+
 struct PortCounters {
     std::string port; // "mlx5_0 port 1"
     std::map<std::string, uint64_t> values; // only those that there are
@@ -30,3 +32,5 @@ std::vector<PortChanges> ChangesBetween(const std::vector<PortCounters>& before,
 
 // Several lines for the user. `period` is what lies between the two times, such as "this run".
 std::string CounterText(const std::vector<PortChanges>& changes, const std::string& period);
+
+} // namespace verbs3

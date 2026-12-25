@@ -11,6 +11,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 namespace fs = std::filesystem;
 
 // Ask the kernel which local address it would use, without sending anything.
@@ -126,3 +128,5 @@ void ReadDetails(Nic& nic, const std::string& sysfs)
     nic.active_mtu = ActiveMtu(nic.ibdev, nic.port);
     nic.traffic_class = SystemTrafficClass(device, nic.port);
 }
+
+} // namespace verbs3

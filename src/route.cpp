@@ -8,6 +8,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 static bool SamePort(const Nic& a, const Nic& b)
 {
     return a.ibdev == b.ibdev && a.port == b.port;
@@ -107,3 +109,5 @@ std::vector<Nic> FollowRoutes(std::vector<Path>& servers, const std::vector<Nic>
     servers = std::move(paths);
     return nics;
 }
+
+} // namespace verbs3

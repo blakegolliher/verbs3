@@ -13,6 +13,8 @@
 #include "cancel.h"
 #include "s3.h"
 
+namespace verbs3 {
+
 // Threads for work that can block: the disk, and control requests in the middle of a transfer.
 class IoPool {
 public:
@@ -37,3 +39,5 @@ private:
     std::deque<Job> queue_; // guarded by mutex
     std::vector<std::jthread> threads_; // last, so that they end before anything they use
 };
+
+} // namespace verbs3

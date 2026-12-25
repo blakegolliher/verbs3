@@ -12,7 +12,10 @@
 #include "rdma.h"
 #include "util.h"
 
-static void* symbol(const char* library, const char* name)
+namespace verbs3 {
+namespace {
+
+void* Symbol(const char* library, const char* name)
 {
     void* lib = dlopen(library, RTLD_NOW | RTLD_GLOBAL);
     if(!lib)
@@ -25,11 +28,15 @@ static void* symbol(const char* library, const char* name)
     return f;
 }
 
+} // namespace
+
 void RequireRdmaLibraries()
 {
-    symbol("libibverbs.so.1", "ibv_open_device");
-    symbol("libmlx5.so.1", "mlx5dv_create_qp");
+    Symbol("libibverbs.so.1", "ibv_open_device");
+    Symbol("libmlx5.so.1", "mlx5dv_create_qp");
 }
+
+} // namespace verbs3
 
 #undef ibv_query_port // verbs.h wraps these two in macros
 #undef ibv_reg_mr
@@ -37,7 +44,7 @@ void RequireRdmaLibraries()
 #define FORWARD(library, result, name, params, args) \
     extern "C" result name params \
     { \
-        static const auto f = reinterpret_cast<result(*) params>(symbol(library, #name)); \
+        static const auto f = reinterpret_cast<result(*) params>(verbs3::Symbol(library, #name)); \
         return f args; \
     }
 #define VERBS(...) FORWARD("libibverbs.so.1", __VA_ARGS__)

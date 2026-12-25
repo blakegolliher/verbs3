@@ -15,6 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace verbs3 {
+
 // The CPU touches one cache line in 16 for this, twice. A gap that starts just behind the first byte of a stamp must
 // reach over the whole next one, and the last stamp can be 7 bytes farther away than the others. So 1 KiB gaps need a
 // distance of at most 1024 + 1 - 8 - 7 = 1010 bytes. This is the largest multiple of 16 below that.
@@ -22,3 +24,5 @@ constexpr size_t kStampDistance = 1008;
 
 uint64_t StampBuffer(char* buf, size_t len); // returns the seed of the stamps, new every time
 size_t UnchangedStamps(const char* buf, size_t len, uint64_t seed);
+
+} // namespace verbs3

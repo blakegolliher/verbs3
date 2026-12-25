@@ -15,6 +15,8 @@
 #include "thread.h"
 #include "util.h"
 
+namespace verbs3 {
+
 // Empty if every sample of the buffer changed since it was stamped
 static std::string MissingDataProblem(const char* buf, size_t size, uint64_t stamp)
 {
@@ -651,3 +653,5 @@ uint64_t Engine::BytesDone() const
         sum += w->bytes;
     return sum;
 }
+
+} // namespace verbs3

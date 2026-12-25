@@ -10,6 +10,8 @@
 #include "cancel.h"
 #include "util.h"
 
+namespace verbs3 {
+
 namespace fs = std::filesystem;
 
 static bool Same(const timespec& a, const timespec& b)
@@ -76,3 +78,5 @@ Directory ReadDirectory(const std::string& path)
         [](const LocalFile& a, const LocalFile& b) { return a.name < b.name; });
     return result;
 }
+
+} // namespace verbs3

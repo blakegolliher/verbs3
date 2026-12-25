@@ -6,6 +6,8 @@
 
 #include "thread.h"
 
+namespace verbs3 {
+
 IoPool::IoPool(const S3Config& s3, size_t count, const CancelFlag& cancel)
 {
     // Before the first thread starts, because an exception couldn't leave a thread
@@ -43,3 +45,5 @@ void IoPool::Work(const std::stop_token& stop, S3Conn& control)
         job(control);
     }
 }
+
+} // namespace verbs3

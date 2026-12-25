@@ -19,6 +19,8 @@
 #include "transfer.h"
 #include "util.h"
 
+namespace verbs3 {
+
 namespace {
 
 constexpr size_t kSize = 1024 * 1024;
@@ -290,3 +292,5 @@ int RunCheck(const Options& opt)
             unconfirmed ? " All data arrived, but there are no NIC counters that confirm how." : "");
     return bad ? 1 : 0;
 }
+
+} // namespace verbs3

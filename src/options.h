@@ -11,6 +11,8 @@
 #include "rdma.h"
 #include "util.h"
 
+namespace verbs3 {
+
 enum class Command {
     kNone, // there is none, or one that doesn't exist, which is args[0] then
     kHelp,
@@ -49,3 +51,5 @@ std::string Usage(); // what --help prints
 // "16M", "16MiB" and "16777216" are the same. Fractions are possible, and the result is rounded down to whole bytes.
 // Throws Error, also for 0 and for more than 64 bits.
 uint64_t ParseSize(const std::string& text);
+
+} // namespace verbs3

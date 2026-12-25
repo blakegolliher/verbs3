@@ -17,6 +17,8 @@
 #include "nic.h"
 #include "s3.h"
 
+namespace verbs3 {
+
 // The NICs of a comma-separated list of names ("mlx5_1") and IPv4 addresses. Throws Error if one of them is unknown, if
 // it could mean more than one address, or if two of them are the same.
 std::vector<Nic> NicsNamed(const std::string& list, const std::vector<Nic>& available);
@@ -28,3 +30,5 @@ std::vector<Path> PathsThrough(const std::vector<Nic>& nics, const std::vector<P
 // it would use for a server, see LocalAddressFor(). Throws Error and changes nothing if that isn't always an RDMA NIC.
 std::vector<Nic> FollowRoutes(std::vector<Path>& servers, const std::vector<Nic>& available,
                               const std::function<std::string(const std::string&)>& local_address);
+
+} // namespace verbs3

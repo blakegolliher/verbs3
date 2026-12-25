@@ -4,6 +4,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 std::string FormatToken(uint64_t addr, uint32_t size, uint32_t rkey, uint16_t lid, uint32_t dctn,
                         const uint8_t gid[16])
 {
@@ -48,3 +50,5 @@ RdmaReply ClassifyReply(const std::string& text)
         return RdmaReply::kMoved;
     return text == "501" ? RdmaReply::kDeclined : RdmaReply::kFailed;
 }
+
+} // namespace verbs3

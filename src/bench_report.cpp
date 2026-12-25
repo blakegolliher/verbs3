@@ -6,6 +6,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 namespace {
 
 using Value = std::optional<double>;
@@ -82,3 +84,5 @@ std::string ResultTable(const std::vector<PhaseResult>& results)
                 "--part-size.\n";
     return table;
 }
+
+} // namespace verbs3

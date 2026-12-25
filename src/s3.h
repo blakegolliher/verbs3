@@ -14,6 +14,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 using StringMap = std::map<std::string, std::string>;
 using StringPairs = std::vector<std::pair<std::string, std::string>>;
 
@@ -175,3 +177,5 @@ std::string UriEncode(const std::string& s, bool keep_slash);
 std::string PayloadProblem(const S3Request& q, const S3Response& r);
 // The same for a payload of `size` bytes that had to move by RDMA
 std::string RdmaProblem(const S3Response& r, bool put, uint64_t size);
+
+} // namespace verbs3

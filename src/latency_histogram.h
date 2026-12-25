@@ -5,6 +5,8 @@
 #include <optional>
 #include <vector>
 
+namespace verbs3 {
+
 // The latencies of any number of requests, in 36 KiB. Each is kept as one of many ranges, which differs from it by less
 // than half a percent. Keeping the numbers themselves would take gigabytes for an hour of small requests.
 class LatencyHistogram {
@@ -33,3 +35,5 @@ private:
     std::vector<uint64_t> buckets_;
     uint64_t total_ = 0;
 };
+
+} // namespace verbs3

@@ -11,6 +11,8 @@
 #include "nic.h"
 #include "protocol.h"
 
+namespace verbs3 {
+
 struct RdmaSettings {
     int traffic_class = -1; // only used if the system sets none; -1: 0
     uint32_t dc_key = kDefaultDcKey;
@@ -35,3 +37,5 @@ public:
 
 std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>& nics, const RdmaSettings& settings); // throws Error
 void RequireRdmaLibraries(); // throws Error that says which package to install
+
+} // namespace verbs3

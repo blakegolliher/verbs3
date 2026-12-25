@@ -8,6 +8,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 namespace {
 
 struct CounterFile {
@@ -134,3 +136,5 @@ std::string CounterText(const std::vector<PortChanges>& changes, const std::stri
     }
     return text;
 }
+
+} // namespace verbs3

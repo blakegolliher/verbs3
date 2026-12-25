@@ -8,6 +8,8 @@
 
 #include "bench_source.h"
 
+namespace verbs3 {
+
 // How many cores were busy on average. The first three are those of the whole machine. Much of the cost of TCP is kernel
 // work in interrupts that is not charged to any process, so the process alone would look too cheap.
 struct CpuCores {
@@ -25,3 +27,5 @@ struct PhaseResult {
 
 // A table with a column for each phase, and notes. What wasn't measured is "n/a", and never a number.
 std::string ResultTable(const std::vector<PhaseResult>& results);
+
+} // namespace verbs3

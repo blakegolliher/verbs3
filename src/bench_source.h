@@ -13,6 +13,8 @@
 #include "s3_url.h"
 #include "util.h"
 
+namespace verbs3 {
+
 // What was measured in one phase. Only requests that ended in the measured time count, for everything here but `objects`.
 struct PhaseCounts {
     uint64_t requests = 0;
@@ -92,3 +94,5 @@ private:
     std::mutex mutex_;
     std::vector<Version> versions_; // guarded by mutex_
 };
+
+} // namespace verbs3

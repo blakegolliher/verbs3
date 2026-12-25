@@ -21,6 +21,8 @@
 #include "transfer.h"
 #include "util.h"
 
+namespace verbs3 {
+
 namespace {
 
 // Each phase runs this long before measuring starts. Counting from a standing start would miss the requests that are in
@@ -241,3 +243,5 @@ int RunBench(const Options& opt)
         throw Error(left_over);
     return interrupted ? 130 : 0; // while deleting, which went on
 }
+
+} // namespace verbs3

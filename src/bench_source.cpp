@@ -7,6 +7,8 @@
 
 #include "scratch.h"
 
+namespace verbs3 {
+
 BenchSource::BenchSource(const S3Url& url, const Setup& setup) :
     url_(url), capacity_(setup.capacity), size_(setup.object_size), seed_(setup.seed), clock_(setup.clock),
     slots_(setup.slots)
@@ -117,3 +119,5 @@ void BenchSource::Remember(const std::string& key, const std::string& version)
     throw Error("s3://" + url_.bucket + " keeps old versions of its objects, so the data of a benchmark would stay "
         "there after its objects are deleted. Use a bucket without versioning.");
 }
+
+} // namespace verbs3

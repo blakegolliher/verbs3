@@ -25,6 +25,8 @@
 #include "rdma.h"
 #include "s3.h"
 
+namespace verbs3 {
+
 enum class Transfer { kNone, kUpload, kDownload };
 
 // One S3 request and, for data requests, the object range that moves with it. The engine sets req.payload.
@@ -68,7 +70,7 @@ public:
 struct EngineConfig {
     BufferPlan buffers;
     int verbose = 0;
-    double (*retry_delay)(int failures) = ::RetryDelay; // seconds
+    double (*retry_delay)(int failures) = RetryDelay; // seconds
 };
 
 // What a run shows of its progress. The source counts the files.
@@ -235,3 +237,5 @@ private:
 
     std::unique_ptr<IoPool> pool_; // last, so that its threads end before anything they use
 };
+
+} // namespace verbs3

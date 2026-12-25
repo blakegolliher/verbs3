@@ -12,6 +12,8 @@
 #include "util.h"
 #include "xml.h"
 
+namespace verbs3 {
+
 static constexpr int kAttempts = 4;
 
 static bool IsTransient(const std::string& code)
@@ -320,3 +322,5 @@ bool AbortUpload(S3Conn& c, const std::string& bucket, const std::string& key, c
     }
     return false;
 }
+
+} // namespace verbs3

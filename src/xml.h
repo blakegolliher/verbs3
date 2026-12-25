@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+namespace verbs3 {
+
 // The part of XML that S3 uses: elements and text. Attributes are skipped. Namespace prefixes are too, because no
 // answer of S3 has two elements that differ only in them.
 struct XmlElement {
@@ -21,3 +23,5 @@ struct XmlElement {
 std::optional<XmlElement> ParseXml(std::string_view document);
 
 std::string XmlEscape(std::string_view text);
+
+} // namespace verbs3

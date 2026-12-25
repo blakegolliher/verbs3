@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+namespace verbs3 {
+
 // Everything that changes when somebody changes a file or puts another one in its place
 struct FileState {
     uint64_t size = 0;
@@ -42,3 +44,5 @@ struct Directory {
 };
 // Reads the whole tree, without following symlinks. Throws Error or Interrupted.
 Directory ReadDirectory(const std::string& path);
+
+} // namespace verbs3

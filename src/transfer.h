@@ -14,6 +14,8 @@
 #include "session.h"
 #include "util.h"
 
+namespace verbs3 {
+
 inline constexpr uint64_t kDiskChunk = 1 * kMib; // size of one read or write call
 
 int OpenDirect(const std::string& path, int flags, mode_t mode = 0); // throws Error
@@ -43,3 +45,5 @@ void PrintResult(const char* verb, const RunStats& st, Transport transport, size
 // The two directions of cp
 int UploadOne(const Options& opt, const std::string& path, S3Url to);
 int DownloadOne(const Options& opt, const S3Url& from, const std::string& path);
+
+} // namespace verbs3

@@ -12,6 +12,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 using CancelFlag = std::atomic<bool>;
 static_assert(CancelFlag::is_always_lock_free, "the signal handler sets one");
 
@@ -26,3 +28,5 @@ void ThrowIfInterrupted();
 
 // Seconds to wait before another attempt, after so many failed ones: 0.1, 0.4, 1.6, and then 5 every time.
 double RetryDelay(int failures);
+
+} // namespace verbs3

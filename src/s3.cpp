@@ -20,6 +20,8 @@
 #include <sstream>
 #include <unistd.h>
 
+namespace verbs3 {
+
 static std::string Env(const char* name)
 {
     const char* value = getenv(name);
@@ -590,3 +592,5 @@ int S3Conn::OnDebug(CURL*, curl_infotype type, char* data, size_t size, void* se
         });
     return 0;
 }
+
+} // namespace verbs3

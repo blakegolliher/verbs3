@@ -9,6 +9,8 @@
 
 #include "plan.h"
 
+namespace verbs3 {
+
 static constexpr uint64_t kMinPartSize = 5 * kMib; // S3's limit for all parts but the last
 static constexpr uint64_t kMinBenchRequest = 4096;
 
@@ -247,3 +249,5 @@ Options ParseArguments(const std::vector<std::string>& arguments)
     o.args = words;
     return o;
 }
+
+} // namespace verbs3

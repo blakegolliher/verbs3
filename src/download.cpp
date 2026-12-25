@@ -13,6 +13,8 @@
 #include "transfer.h"
 #include "util.h"
 
+namespace verbs3 {
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -138,3 +140,5 @@ int DownloadOne(const Options& opt, const S3Url& from, const std::string& path)
     PrintResult("Downloaded", st, opt.transport, 1);
     return 0;
 }
+
+} // namespace verbs3

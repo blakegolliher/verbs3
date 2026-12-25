@@ -10,6 +10,8 @@
 
 #include "util.h"
 
+namespace verbs3 {
+
 static void* MapAnonymous(size_t size, int more_flags = 0)
 {
     return mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | more_flags, -1, 0);
@@ -87,3 +89,5 @@ void TransferBuffer::Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept
     buffer->next_abandoned_ = first;
     first = buffer.release();
 }
+
+} // namespace verbs3
