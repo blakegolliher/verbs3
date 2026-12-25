@@ -78,9 +78,10 @@ std::string DeleteObject(S3Conn& c, const std::string& bucket,
 
 std::string CreateUpload(S3Conn& c, const std::string& bucket,
                          const std::string& key);
-// Returns only if the server confirmed that the object is complete. Throws
-// OutcomeUnknown if nobody can tell, and any other Error if it certainly is
-// not.
+// Returns only if the server confirmed that the object is complete. If its
+// answer names a bucket and a key, they must be these. Not every server names
+// them. Throws OutcomeUnknown if nobody can tell, and any other Error if it
+// certainly is not.
 void CompleteUpload(S3Conn& c, const std::string& bucket,
                     const std::string& key, const std::string& id,
                     const std::vector<std::string>& etags);

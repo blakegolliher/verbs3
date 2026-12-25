@@ -2,9 +2,14 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "ops.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <iterator>
+#include <optional>
 #include <set>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "cancel.h"
@@ -101,6 +106,31 @@ static void Judge(Operation& op, const std::string& expected_root) {
 
 static std::string Where(const std::string& bucket, const std::string& key) {
   return "s3://" + bucket + "/" + key;
+}
+
+// S3 answers with the name of the bucket behind an access point, never with the
+// alias that was asked for. No bucket can have such a name:
+// https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html
+static bool IsAccessPoint(const std::string& bucket) {
+  static constexpr std::string_view kReservedEndings[] = {
+      "-s3alias", "--op-s3", "--ol-s3", "--xa-s3", ".mrap"};
+  return std::any_of(
+      std::begin(kReservedEndings), std::end(kReservedEndings),
+      [&](std::string_view ending) { return bucket.ends_with(ending); });
+}
+
+// Returns what else than `expected` the elements with this name contain, or
+// nothing. Not every server sends them, so they may be missing. Spaces matter,
+// because they can be a part of a key.
+static std::optional<std::string> Contradiction(const XmlElement& answer,
+                                                std::string_view element,
+                                                const std::string& expected) {
+  for (const XmlElement& child : answer.children) {
+    if (child.name == element && child.text != expected) {
+      return child.text;
+    }
+  }
+  return std::nullopt;
 }
 
 // Sends the request until the answer is clear, but not too often. If the answer
@@ -268,6 +298,12 @@ void ListObjects(S3Conn& c, const std::string& bucket,
     if (op.answer != Answer::kSuccess) {
       throw Error(failure + op.error);
     }
+    if (const std::optional<std::string> other =
+            Contradiction(op.document, "Name", bucket);
+        other && !IsAccessPoint(bucket)) {
+      throw Error(failure + "the server listed the bucket '" + *other +
+                  "' instead");
+    }
     try {
       page = ParseListingPage(op.document);
     } catch (const Error& e) {
@@ -363,22 +399,35 @@ void CompleteUpload(S3Conn& c, const std::string& bucket,
   req.query = {{"uploadId", id}};
   req.payload = HttpUpload{xml.data(), xml.size()};
   const Operation op = Perform(c, req, "CompleteMultipartUploadResult");
+  std::string doubt;
   if (op.answer == Answer::kSuccess) {
-    return;
+    // An answer about something else, say from a confused proxy, says nothing
+    // about this object. An older one with the same name and size may still be
+    // there.
+    std::optional<std::string> other = Contradiction(op.document, "Key", key);
+    if (!other && !IsAccessPoint(bucket)) {
+      other = Contradiction(op.document, "Bucket", bucket);
+    }
+    if (!other) {
+      return;
+    }
+    doubt = "the server's answer is about '" + *other + "' instead";
+  } else {
+    // The upload is gone, and that can be the work of an earlier attempt. An
+    // object with this name proves nothing: it can be older, even if it has the
+    // same size.
+    const bool gone_after_retry = op.response.status == 404 && op.attempts > 1;
+    if (!gone_after_retry && (!op.unclear || ProvesIncomplete(op))) {
+      throw Error("cannot complete the multipart upload of " +
+                  Where(bucket, key) + ": " + op.error);
+    }
+    doubt = op.error;
   }
-  // The upload is gone, and that can be the work of an earlier attempt. An
-  // object with this name proves nothing: it can be older, even if it has the
-  // same size.
-  const bool gone_after_retry = op.response.status == 404 && op.attempts > 1;
-  if (gone_after_retry || (op.unclear && !ProvesIncomplete(op))) {
-    throw OutcomeUnknown("it is unknown whether the multipart upload of " +
-                         Where(bucket, key) + " was completed: " + op.error +
-                         ". Check the object before you use it or upload it "
-                         "again. The upload ID is " +
-                         id);
-  }
-  throw Error("cannot complete the multipart upload of " + Where(bucket, key) +
-              ": " + op.error);
+  throw OutcomeUnknown("it is unknown whether the multipart upload of " +
+                       Where(bucket, key) + " was completed: " + doubt +
+                       ". Check the object before you use it or upload it "
+                       "again. The upload ID is " +
+                       id);
 }
 
 bool AbortUpload(S3Conn& c, const std::string& bucket, const std::string& key,

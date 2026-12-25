@@ -7,7 +7,7 @@ import threading
 from xml.etree import ElementTree
 
 from cli_test import CliTest, MIB
-from fake_s3 import NO_ANSWER, XMLNS, Reply, error, etag_of
+from fake_s3 import NO_ANSWER, XMLNS, Reply, error, etag_of, xml
 
 PART = 5 * MIB
 DATA = b"A" * PART + b"Z"
@@ -95,8 +95,9 @@ class Completion(MultipartTest):
         name = "CompleteMultipartUploadResult"
         for body in (f"<{name}/>", f"<{name}></{name}>", f'<{name} xmlns="{XMLNS}"><ETag>"x"</ETag></{name}>',
                      f"<s3:{name} xmlns:s3='{XMLNS}'><s3:ETag>x</s3:ETag></s3:{name}>",
-                     f'<?xml version="1.0" encoding="UTF-8"?>\n\n<{name}>\n  <Key>a&amp;b</Key>\n</{name}>\n',
-                     f'   \n<?xml version="1.0"?><!-- slow --><{name}><Key><![CDATA[<Error>]]></Key></{name}>'):
+                     f'<?xml version="1.0" encoding="UTF-8"?>\n\n<{name}>\n  <Key>k&#101;y</Key>\n</{name}>\n',
+                     f"<s3:{name} xmlns:s3='{XMLNS}'><s3:Bucket>bucket</s3:Bucket><s3:Key>key</s3:Key></s3:{name}>",
+                     f'   \n<?xml version="1.0"?><!-- slow --><{name}><Key><![CDATA[key]]></Key></{name}>'):
             with self.subTest(body=body):
                 self.reset()
 
@@ -167,6 +168,65 @@ class Completion(MultipartTest):
         self.assert_upload_failed(self.upload(), "InternalError: sorry")
         self.assertEqual(len(self.store.commits()), 4)
         self.assert_aborted()
+
+
+class CompletionIdentity(MultipartTest):
+    """R4: an answer that names another object confirms nothing about this one."""
+
+    def result(self, *names):
+        return Reply(body=xml("CompleteMultipartUploadResult", *names, ("ETag", '"x"')))
+
+    CONTRADICTIONS = (
+        [("Bucket", "bucket"), ("Key", "different")],
+        [("Bucket", "different"), ("Key", "key")],
+        [("Key", "different")],
+        [("Bucket", "different")],
+        [("Key", " key")],
+        [("Key", "key ")],
+        [("Key", "KEY")],
+        [("Key", "")],
+        [("Key", "key"), ("Key", "different")],
+    )
+
+    def assert_unknown(self, result):
+        self.assert_upload_failed(result, "unknown whether.*s3://bucket/key.*id-")
+        self.assertEqual(self.store.sent("DELETE"), [], "nothing may be deleted or aborted")
+
+    def test_answer_for_another_object(self):
+        for names in self.CONTRADICTIONS:
+            with self.subTest(names=names):
+                self.reset()
+                self.answer_commits(self.result(*names))
+                self.assert_unknown(self.upload())
+                self.assertEqual(self.store.objects["key"].data, OLD)
+                self.assertEqual(len(self.store.commits()), 1)
+
+    def test_answer_for_another_object_after_a_lost_one(self):
+        for names in self.CONTRADICTIONS:
+            with self.subTest(names=names):
+                self.reset()
+                self.answer_commits(NO_ANSWER, self.result(*names))
+                self.assert_unknown(self.upload())
+                self.assertEqual(len(self.store.commits()), 2)
+
+    def test_names_are_compared_as_they_are(self):
+        for key in ("a&b<c>'d\".txt", " space around ", "%41+%2B", "ü/ß/日本", "a//b/"[:-1], "]]>"):
+            with self.subTest(key=key):
+                self.reset()
+                self.assert_succeeded(self.tcp("cp", self.file, "s3://bucket/" + key, "--part-size", "5M"))
+                self.assertEqual(self.store.objects[key].data, DATA)
+
+    def test_access_points_have_another_name_than_their_bucket(self):
+        """S3 states the bucket, not the alias of the access point."""
+        for alias in ("mine-0123456789abcdef-s3alias", "mine--op-s3"):
+            with self.subTest(alias=alias):
+                self.reset()
+                self.store.aliases = {alias}
+                target = f"s3://{alias}/key"
+                self.assert_uploaded(self.tcp("cp", self.file, target, "--part-size", "5M"))
+                self.store.requests.clear()
+                self.answer_commits(self.result(("Bucket", "bucket"), ("Key", "different")))
+                self.assert_upload_failed(self.tcp("cp", self.file, target, "--part-size", "5M"), "unknown whether")
 
 
 class PartTags(MultipartTest):

@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "util.h"
+#include "xml.h"
 
 namespace verbs3 {
 namespace {
@@ -422,10 +423,11 @@ StoreReply FakeStore::Complete(const StoreRequest& request) {
     data += part;
   }
   objects_[upload->second.key] = data;
-  uploads_.erase(upload);
   StoreReply reply;
-  reply.body = "<CompleteMultipartUploadResult><Bucket>bucket</Bucket><ETag>" +
-               FakeEtag(data) + "</ETag></CompleteMultipartUploadResult>";
+  reply.body = "<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>" +
+               XmlEscape(upload->second.key) + "</Key><ETag>" + FakeEtag(data) +
+               "</ETag></CompleteMultipartUploadResult>";
+  uploads_.erase(upload);
   return reply;
 }
 

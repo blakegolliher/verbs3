@@ -312,6 +312,25 @@ class Listings(SyncTest):
         self.assert_no_upload()
         self.assert_succeeded(self.sync())
 
+    def test_listing_of_another_bucket(self):
+        """Its objects say nothing about ours, even if they have the same names."""
+        for name in ("different", "BUCKET", ""):
+            with self.subTest(name=name):
+                self.answer(page=self.PAGE.replace("{more}", "<Name>" + name + "</Name>{more}"))
+                self.assert_refused("cannot list s3://bucket/x/: the server listed the bucket '" + name)
+        self.answer(page=self.PAGE.replace("{more}", "<Name>bucket</Name>{more}"))
+        self.assert_succeeded(self.sync("--skip-unchanged"))
+
+    def test_access_points_have_another_name_than_their_bucket(self):
+        self.store.aliases = {"mine-0123456789abcdef-s3alias"}
+        self.file("file")
+        target = "s3://mine-0123456789abcdef-s3alias/x/"
+        self.assert_succeeded(self.tcp("sync", self.root, target))
+        self.store_later("file")
+        self.store.requests.clear()
+        self.assert_succeeded(self.tcp("sync", self.root, target, "--skip-unchanged"))
+        self.assert_no_upload()
+
     def test_empty_object(self):
         self.answer(size="0")
         self.file("file", b"")

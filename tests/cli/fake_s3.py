@@ -96,6 +96,7 @@ class FakeS3(ThreadingHTTPServer):
         self.hook = None
         self.failures = []  # tracebacks of defects in this file or in a hook
         self.page_size = 1000
+        self.aliases = set()  # Other names of the bucket. Answers never contain them.
         self.keep_alive = True  # False: a new connection for every request
         self.versioning = ""  # or Enabled, Suspended
         self.versions = {}  # (key, version ID) -> data, or None: delete marker
@@ -162,7 +163,7 @@ class FakeS3(ThreadingHTTPServer):
             f"<Size>{len(self.objects[k].data)}</Size></Contents>" for k in page)
         token = f"<NextContinuationToken>{escape(page[-1])}</NextContinuationToken>" if more else ""
         return Reply(body=(
-            f'<?xml version="1.0" encoding="UTF-8"?>\n<ListBucketResult xmlns="{XMLNS}">'
+            f'<?xml version="1.0" encoding="UTF-8"?>\n<ListBucketResult xmlns="{XMLNS}"><Name>{BUCKET}</Name>'
             f"<EncodingType>url</EncodingType><IsTruncated>{str(more).lower()}</IsTruncated>"
             f"{token}{contents}</ListBucketResult>").encode())
 
@@ -259,7 +260,8 @@ class _Handler(BaseHTTPRequestHandler):
         request = Request(
             self.command, self.path, key, dict(parse_qsl(url.query, keep_blank_values=True)),
             {name.lower(): value for name, value in self.headers.items()}, body)
-        reply = self.server.answer(request) if bucket == BUCKET else error(404, "NoSuchBucket")
+        known = bucket == BUCKET or bucket in self.server.aliases
+        reply = self.server.answer(request) if known else error(404, "NoSuchBucket")
         if reply is NO_ANSWER:
             self.close_connection = True
             return
