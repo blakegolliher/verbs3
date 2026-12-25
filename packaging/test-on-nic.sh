@@ -15,38 +15,10 @@ PREFIX=${2%/}
 STORE_GROUPS=(sizes sync interrupt errors retries notoken tls bench)
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 FAILED=0
-PIDS=() # the correctness tests that nobody waited for yet, with the indexes of STORE_GROUPS
-
-wait_for_groups() {
-    local i log
-    for i in "${!PIDS[@]}"; do
-        log=$TMP/${STORE_GROUPS[i]}.log
-        if wait "${PIDS[i]}"; then grep '^warning:' "$log"; tail -n 1 "$log"; else FAILED=1; cat "$log"; fi
-        unset "PIDS[i]"
-    done
-}
-
-# A child of this shell has these handlers too, until its program starts. There they must not do anything.
-clean_up() { [ $BASHPID != $$ ] || rm -rf "$TMP"; }
-
-stop() {
-    [ $BASHPID = $$ ] || exit 130
-    trap '' INT TERM
-    echo "stopped, waiting until the test objects are deleted"
-    local running
-    while running=$(jobs -pr); [ -n "$running" ]; do
-        # shellcheck disable=SC2086 # one word for each process
-        kill -TERM $running 2> /dev/null # again and again, because one that has only just started can miss it
-        sleep 0.2
-    done
-    wait_for_groups
-    echo "FAILED"
-    exit 130
-}
 
 TMP=$(mktemp -d) || exit 2
-trap clean_up EXIT
-trap stop INT TERM
+trap 'rm -rf "$TMP"' EXIT
+trap 'echo "FAILED"; exit 130' INT TERM
 sha256sum "$ARCHIVE"
 tar -xzf "$ARCHIVE" -C "$TMP" --strip-components=1 || exit 2
 
@@ -63,10 +35,26 @@ echo "== check"; clean /v/verbs3 check "$PREFIX/check/" || FAILED=1
 echo "== bench"; clean /v/verbs3 bench "$PREFIX/bench/" --compare || FAILED=1
 
 echo "== correctness tests"
+# From here on a signal only sets a variable, and nothing happens at an exit. A group that is just starting is still a
+# copy of this shell and would run its handlers too. And inside of a handler, bash can lose track of its children.
+SIGNAL=0 # does nothing, but `kill` fails when the process has ended
+trap - EXIT
+trap 'SIGNAL=TERM; echo "stopped, waiting until the test objects are deleted"' INT TERM
+PIDS=() # of the groups that are still running, with the indexes of STORE_GROUPS
 for g in "${STORE_GROUPS[@]}"; do
     "$HERE/tests/store.sh" "$TMP/verbs3" "$PREFIX/$g" "$TMP" "$g" > "$TMP/$g.log" 2>&1 &
     PIDS+=($!)
 done
-wait_for_groups
+while [ ${#PIDS[@]} != 0 ]; do
+    sleep 0.2
+    for i in "${!PIDS[@]}"; do
+        kill -s $SIGNAL "${PIDS[i]}" 2> /dev/null && continue # TERM too: a group can miss it while it is starting
+        log=$TMP/${STORE_GROUPS[i]}.log
+        if wait "${PIDS[i]}"; then grep '^warning:' "$log"; tail -n 1 "$log"; else FAILED=1; cat "$log"; fi
+        unset "PIDS[i]"
+    done
+done
+rm -rf "$TMP"
+[ $SIGNAL = 0 ] || { echo "FAILED"; exit 130; }
 if [ $FAILED = 0 ]; then echo "ALL PASSED"; else echo "FAILED"; fi
 exit $FAILED

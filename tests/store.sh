@@ -86,7 +86,7 @@ finish() {
     exit $code
 }
 trap finish EXIT
-trap 'exit 130' INT TERM
+trap 'trap "" INT TERM; exit 130' INT TERM # a second signal must not end the cleanup
 
 # ---- tools for the tests ----------------------------------------------------------------------------------------
 
