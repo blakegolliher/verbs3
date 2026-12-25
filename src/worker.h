@@ -41,6 +41,8 @@ struct WorkerConfig {
   Rdma* rdma = nullptr;
   RunState* run = nullptr;
   size_t buffer_size = 0;
+  // The S3Request::patience_seconds of a request that moves data by RDMA.
+  int rdma_patience_seconds = 0;
   // See Options::verbose.
   int verbose = 0;
   // Returns how many seconds to wait after so many failed attempts.

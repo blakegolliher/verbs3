@@ -329,6 +329,9 @@ void Worker::StartRequest(Slot& slot) {
   S3Request& request = slot.task.request;
   request.payload = slot.buffer.PayloadFor(slot.task, transport_,
                                            slot.connection->path().nic);
+  if (UsesRdma(request)) {
+    request.patience_seconds = config_.rdma_patience_seconds;
+  }
   CURL* const easy = slot.connection->Start(request);
   CheckMulti(curl_multi_add_handle(multi_.get(), easy), "start a request");
   if (UsesRdma(request)) {

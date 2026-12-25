@@ -397,8 +397,11 @@ std::string CreateUpload(S3Connection& connection, const std::string& bucket,
 void CompleteUpload(S3Connection& connection, const std::string& bucket,
                     const std::string& key, const std::string& id,
                     const std::vector<std::string>& etags) {
+  // S3 may need minutes to put thousands of parts together.
+  constexpr int kPatienceSeconds = 600;
   const std::string document = CompletionDocument(etags);
   S3Request request = MakeRequest("POST", bucket, key);
+  request.patience_seconds = kPatienceSeconds;
   request.query = {{"uploadId", id}};
   request.payload = HttpUpload{document.data(), document.size()};
   const Operation operation =

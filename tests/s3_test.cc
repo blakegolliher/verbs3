@@ -5,6 +5,7 @@
 #include <curl/curl.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <ctime>
 #include <string>
@@ -219,6 +220,34 @@ TEST(RdmaNeedsAConfirmation) {
     EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
               description + (test_case.is_accepted ? ": yes" : ": no"));
   }
+}
+
+// However long a transfer takes, it is fine as long as data moves.
+TEST(OnlySilenceEndsATransfer) {
+  FakeStore store;
+  store.Put("object", std::string(100'000, 'x'));
+  const S3Config config = store.Config();
+  S3Connection connection(&config, 0);
+  std::string buffer(100'000, '\0');
+  S3Request request =
+      MakeRequest("GET", HttpDownload{buffer.data(), buffer.size()});
+  request.patience_seconds = 1;
+
+  Fault slow;
+  slow.pause_between_pieces = std::chrono::milliseconds(300);
+  store.set_faults([slow](const StoreRequest& /*request*/) { return slow; });
+  const S3Response response = connection.Run(request);
+  EXPECT_EQ(response.ErrorText(), "");
+  EXPECT(response.seconds > 2);
+  EXPECT_EQ(buffer, std::string(100'000, 'x'));
+
+  Fault silent;
+  silent.delay = std::chrono::seconds(4);
+  store.set_faults(
+      [silent](const StoreRequest& /*request*/) { return silent; });
+  EXPECT_EQ(connection.Run(request).curl, CURLE_OPERATION_TIMEDOUT);
+  request.payload = NoPayload{};
+  EXPECT_EQ(connection.Run(request).curl, CURLE_OPERATION_TIMEDOUT);
 }
 
 // Windows starts to count in 1601, which nanoseconds in 64 bits can't express.

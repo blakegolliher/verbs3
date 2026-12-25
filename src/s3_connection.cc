@@ -33,10 +33,6 @@ constexpr CurlLong kConnectTimeoutSeconds = 5;
 // cancelled.
 constexpr double kCancelGraceSeconds = 3;
 
-// A request may take this long, plus its payload at 10 MB/s.
-constexpr CurlLong kBaseTimeoutMs = 60'000;
-constexpr size_t kPayloadBytesPerMs = 10'000;
-
 // The most of a body that is hashed for the signature.
 constexpr size_t kMaxHashedBytes = kMib;
 
@@ -74,20 +70,6 @@ void CheckPayload(const S3Request& request) {
   if (!is_possible) {
     throw Error("a " + method + " request can't carry this payload");
   }
-}
-
-// Returns the size of the payload, whichever way it moves.
-size_t PayloadSize(const Payload& payload) {
-  if (const auto* const upload = std::get_if<HttpUpload>(&payload)) {
-    return upload->size;
-  }
-  if (const auto* const download = std::get_if<HttpDownload>(&payload)) {
-    return download->size;
-  }
-  if (const auto* const rdma = std::get_if<RdmaTransfer>(&payload)) {
-    return rdma->size;
-  }
-  return 0;
 }
 
 // Returns the time in the form that x-amz-date needs.
@@ -316,6 +298,9 @@ void S3Connection::Configure(const S3Request& request, const Target& target) {
     Set(CURLOPT_NOBODY, 1L);
   }
   Set(CURLOPT_CUSTOMREQUEST, request.method.c_str());
+  // These two belong together: less than a byte per second for so long.
+  Set(CURLOPT_LOW_SPEED_LIMIT, 1L);
+  Set(CURLOPT_LOW_SPEED_TIME, CurlLong{request.patience_seconds});
   ConfigureSizes(request.payload);
 }
 
@@ -329,9 +314,6 @@ void S3Connection::ConfigureSizes(const Payload& payload) {
   Set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(sent, 64 * kKib, 2048 * kKib));
   Set(CURLOPT_BUFFERSIZE,
       std::clamp(received, 16 * kKib, CurlLong{CURL_MAX_READ_SIZE}));
-  Set(CURLOPT_TIMEOUT_MS,
-      kBaseTimeoutMs +
-          static_cast<CurlLong>(PayloadSize(payload) / kPayloadBytesPerMs));
 }
 
 // ---- Finishing a request ----------------------------------------------------

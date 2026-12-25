@@ -58,6 +58,9 @@ struct S3Request {
   StringPairs query;
   StringPairs headers;
   Payload payload;
+  // The request fails if no data moves on its connection for so long, however
+  // long it takes as a whole. Data that moves by RDMA isn't seen here.
+  int patience_seconds = 60;
   // How much is kept of a body that isn't the payload.
   size_t max_body = 64 << 10;
 };

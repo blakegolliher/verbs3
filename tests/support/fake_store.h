@@ -70,6 +70,8 @@ struct Fault {
   std::optional<StoreReply> reply;
   // Before the reply.
   std::chrono::milliseconds delay{0};
+  // If this isn't 0, the reply comes in ten pieces, with this pause after each.
+  std::chrono::milliseconds pause_between_pieces{0};
   // Moves only this many bytes by RDMA, and reports a complete transfer.
   std::optional<uint64_t> rdma_bytes;
   // It closes the connection afterwards, but the client has already sent its

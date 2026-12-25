@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -73,6 +74,22 @@ bool Send(int connection, std::string_view data) {
       return false;
     }
     data.remove_prefix(static_cast<size_t>(sent));
+  }
+  return true;
+}
+
+// Sends ten pieces, with this pause after each. Returns false if the connection
+// has ended.
+bool SendSlowly(int connection, std::string_view data,
+                std::chrono::milliseconds pause) {
+  constexpr size_t kPieces = 10;
+  const size_t size = data.size() / kPieces + 1;
+  while (!data.empty()) {
+    if (!Send(connection, data.substr(0, size))) {
+      return false;
+    }
+    data.remove_prefix(std::min(size, data.size()));
+    std::this_thread::sleep_for(pause);
   }
   return true;
 }
@@ -327,10 +344,13 @@ bool FakeStore::ServeRequest(int connection, StoreRequest& request,
     reply = Handle(request, fault);
   }
   std::this_thread::sleep_for(fault.delay);
+  const std::string text = Serialize(fault.reply.value_or(reply),
+                                     /*with_body=*/request.method != "HEAD");
   const bool is_sent =
       fault.answer &&
-      Send(connection, Serialize(fault.reply.value_or(reply),
-                                 /*with_body=*/request.method != "HEAD"));
+      (fault.pause_between_pieces.count() == 0
+           ? Send(connection, text)
+           : SendSlowly(connection, text, fault.pause_between_pieces));
   ++answered_;
   if (is_sent && fault.last) {
     ReadRequest(connection, buffer);

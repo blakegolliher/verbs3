@@ -84,6 +84,15 @@ void JoinAll(std::vector<std::jthread>& threads) {
   }
 }
 
+// Returns how long a server may take for one request by RDMA. Its answer comes
+// only after the data, and it may be busy with the data of all other slots. So
+// this is a minute more than it needs for all of it at 100 MB/s.
+int RdmaPatienceSeconds(const BufferPlan& plan) {
+  constexpr uint64_t kBytesPerSecond = 100'000'000;
+  const uint64_t all = uint64_t{plan.slots()} * plan.BufferSize();
+  return static_cast<int>(60 + all / kBytesPerSecond);
+}
+
 }  // namespace
 
 // ---- Setting up -------------------------------------------------------------
@@ -99,6 +108,7 @@ Engine::Engine(const S3Config* s3, const EngineConfig& config, Rdma* rdma)
   worker_config.rdma = rdma_;
   worker_config.run = &run_;
   worker_config.buffer_size = plan.BufferSize();
+  worker_config.rdma_patience_seconds = RdmaPatienceSeconds(plan);
   worker_config.verbose = config_.verbose;
   worker_config.retry_delay = config_.retry_delay;
   const size_t slots_per_worker = static_cast<size_t>(plan.concurrency);
