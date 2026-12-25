@@ -126,6 +126,8 @@ foreach(source ${TESTS})
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+set_tests_properties(cancel_test route_test slot_time_test PROPERTIES RUN_SERIAL ON) # they measure short times
+
 # Its own versions of two functions, which open fake NICs, come first and win
 target_link_options(rdma_commands_test PRIVATE LINKER:--allow-multiple-definition)
 

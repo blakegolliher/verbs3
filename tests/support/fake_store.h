@@ -65,7 +65,9 @@ class FakeStore {
   S3Config Config(size_t paths = 1) const;
   int port() const { return port_; }
 
-  // Called for every request, from the thread of its connection.
+  // Called for every request, from the thread of its connection. That can be at
+  // work on a request that the client has given up, even at the end of a test.
+  // Then all that `plan` refers to must be declared before the store.
   void set_faults(std::function<Fault(const StoreRequest&)> plan);
 
   // What it says about its bucket, also in its replies to PUT and DELETE. It

@@ -141,16 +141,20 @@ TEST(PausesBeforeAnotherAttempt) {
 
 TEST(WaitingForAnIoThread) {
   // There are 16 I/O threads at most. So half of these slots have to wait
-  // while the others read their files.
+  // while the others read their files. That takes much longer than 32 requests
+  // on a busy machine.
+  static constexpr double kRead = 0.4;
   Setting setting;
   setting.slots = 32;
   setting.tasks = 32;
-  setting.on_fill = [](S3Conn&) { std::this_thread::sleep_for(kSleep); };
+  setting.on_fill = [](S3Conn&) {
+    std::this_thread::sleep_for(std::chrono::duration<double>(kRead));
+  };
   const RunStats stats = Run(setting);
   EXPECT_EQ(stats.slots, 32u);
-  EXPECT(stats.slot_seconds.queue >= 16 * kDelay * 0.9);
-  EXPECT(stats.slot_seconds.files >= 32 * kDelay);
-  EXPECT(stats.slot_seconds.data < 16 * kDelay);
+  EXPECT(stats.slot_seconds.queue >= 16 * kRead * 0.9);
+  EXPECT(stats.slot_seconds.files >= 32 * kRead);
+  EXPECT(stats.slot_seconds.data < 16 * kRead);
 }
 
 TEST(RunsDoNotAddUp) {

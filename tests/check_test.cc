@@ -176,9 +176,9 @@ TEST(OnlyTheOwnVersionIsDeleted) {
 
 TEST(CtrlCEndsItAndTheObjectGoes) {
   for (const char* method : {"PUT", "GET"}) {
-    Fixture f;
     Fault slow;
     slow.delay = std::chrono::milliseconds(700);
+    Fixture f;
     f.store.set_faults([&](const StoreRequest& r) {
       if (r.method == method) {
         interrupted = true;

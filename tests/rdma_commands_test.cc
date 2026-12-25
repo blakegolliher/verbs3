@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -279,8 +280,11 @@ TEST(LostPartsAreMovedAgain) {
     EXPECT(output.find("1 request had to be retried") != std::string::npos);
     EXPECT(f.store().objects().at("key") == data);
     EXPECT(ReadFile(file) == data);
-    EXPECT_EQ(plan.tokens().size(), 2u);
-    EXPECT(plan.tokens().front() != plan.tokens().back());
+    // Old versions of libcurl can send the lost request again, with the old
+    // token. Its answer doesn't count, see S3Conn::OnSend().
+    const std::vector<std::string> tokens = plan.tokens();
+    EXPECT_EQ(std::set(tokens.begin(), tokens.end()).size(), 2u);
+    EXPECT(tokens.front() != tokens.back());
     ExpectOnlyRdma(f.store());
   }
 }

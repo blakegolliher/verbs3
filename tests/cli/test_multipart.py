@@ -145,6 +145,7 @@ class Completion(MultipartTest):
         self.assert_aborted()
 
     def test_transient_errors_are_retried_with_their_reason(self):
+        self.store.keep_alive = False  # for NO_ANSWER, see LostAnswers
         for answer, reason in (
                 (Reply(body=error_xml("InternalError", "try again")), "InternalError: try again"),
                 (Reply(body=b'<?xml version="1.0"?>\n' + error_xml("SlowDown")), "SlowDown"),
@@ -230,6 +231,12 @@ class Start(MultipartTest):
 
 class LostAnswers(MultipartTest):
     """W05: an upload whose answer got lost is neither a success nor a failure."""
+
+    def setUp(self):
+        super().setUp()
+        # Old versions of libcurl send a request again by themselves if an old connection was closed, and that would
+        # use up one of the answers. s3_test covers old connections.
+        self.store.keep_alive = False
 
     def assert_unknown(self, result):
         self.assert_upload_failed(result, "unknown whether.*s3://bucket/key.*id-")

@@ -343,11 +343,11 @@ class FailingJob : public Source {
 };
 
 void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
+  std::mutex mutex;
+  std::map<std::string, int> attempts;
   FakeNic nic;
   nic.lock_limit = real_limit;
   FakeStore store(&nic);
-  std::mutex mutex;
-  std::map<std::string, int> attempts;
   store.set_faults([&](const StoreRequest& request) {
     const std::lock_guard lock(mutex);
     Fault fault;

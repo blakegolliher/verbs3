@@ -183,7 +183,7 @@ class StoreScript(ScriptTest):
         self.assert_nothing_was_written()
 
     def test_wrong_data(self):
-        self.stub("verbs3", FAKE_VERBS3 + '[ ! -s "$to" ] || printf x | dd of="$to" conv=notrunc 2> /dev/null\n')
+        self.stub("verbs3", FAKE_VERBS3 + 'size=$(wc -c < "$to"); head -c "$size" /dev/zero > "$to"\n')
         self.assert_failed(self.store_sh("sizes"), 1, "(?m)^FAILED: sizes$")
         self.assertIn("FAIL  4096 bytes, up RDMA, down TCP", self.output)
         self.assert_only_the_sentinel_is_left()
@@ -333,7 +333,7 @@ class VerifyScript(ScriptTest):
 # Runs commands on this machine. "/v/" are the files of the archive.
 FAKE_DOCKER_WITH_NIC = """#!/bin/bash
 echo "docker $*" >> "$CALLS"
-[ "$1" != build ] || exit 0
+[ "$1" != build ] || { cat > /dev/null; exit 0; }
 files=
 while [ "$1" != verbs3-nic-test ]; do case $1 in *:/v:ro) files=${1%:/v:ro} ;; esac; shift; done
 shift

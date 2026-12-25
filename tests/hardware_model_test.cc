@@ -7,7 +7,6 @@
 #include <atomic>
 #include <csignal>
 #include <functional>
-#include <mutex>
 #include <thread>
 
 #include "cancel.h"
@@ -41,7 +40,6 @@ struct Lab {
   FakeStore store{&nic};
   S3Config config = store.Config();
   std::vector<Nic> nics;  // none, so that no port counters are read
-  std::mutex mutex;
 
   Lab() {
     for (const auto& [key, data] : kForeign) {
@@ -81,8 +79,8 @@ TEST(TwoRunsAtOnceLeaveEachOtherAlone) {
 }
 
 TEST(FailedRunDeletesWhatItWroteAndFails) {
-  Lab lab;
   std::atomic<int> uploads{0};
+  Lab lab;
   lab.store.set_faults([&](const StoreRequest& request) {
     Fault fault;
     if (request.method == "PUT" && ++uploads > 10) {
@@ -225,10 +223,9 @@ TEST(RevokedTokensHaveToBeTried) {
 }
 
 TEST(InterruptedTestsDeleteTheirObjects) {
+  std::atomic<int> uploads{0};
   Lab lab;
-  int uploads = 0;
   lab.store.set_faults([&](const StoreRequest& request) {
-    const std::lock_guard lock(lab.mutex);
     if (request.method == "PUT" && ++uploads == 3) {
       interrupted = true;
     }

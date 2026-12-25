@@ -96,6 +96,7 @@ class FakeS3(ThreadingHTTPServer):
         self.hook = None
         self.failures = []  # tracebacks of defects in this file or in a hook
         self.page_size = 1000
+        self.keep_alive = True  # False: a new connection for every request
         self.versioning = ""  # or Enabled, Suspended
         self.versions = {}  # (key, version ID) -> data, or None: delete marker
         self.next_id = 1
@@ -276,6 +277,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
         if length is None or str(length) != str(len(reply.body)) and self.command != "HEAD":
             self.close_connection = True  # what follows on this connection would be nonsense
+        if not self.server.keep_alive:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(reply.body)
