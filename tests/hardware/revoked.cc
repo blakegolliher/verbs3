@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
 #include "util.h"
@@ -29,17 +30,16 @@ class RevokedTest {
  public:
   RevokedTest(const TestTarget& target, OwnedObjects& owned)
       : rdma_(target.rdma),
+        owned_(owned),
         connection_(target.s3, 0),
-        nic_(connection_.path().nic),
-        bucket_(owned.bucket()),
-        object_(owned.Claim("object")),
-        failed_upload_(owned.Claim("failed-upload")) {}
+        nic_(connection_.path().nic) {}
 
   bool Run() {
     char* data = NewBuffer();
     FillRandom(data, kSize);
     const auto data_registration = rdma_.RegisterBuffer(data, kSize);
     const std::string upload_token = data_registration->Token(0, kSize, nic_);
+    object_ = owned_.Claim("object");
     const std::string problem =
         RdmaProblem(Send("PUT", object_, upload_token), true, kSize);
     Check(problem.empty(), "upload", problem);
@@ -48,6 +48,7 @@ class RevokedTest {
     char* old = NewBuffer();
     auto old_registration = rdma_.RegisterBuffer(old, kSize);
     for (int round = 1; round <= kRounds; ++round) {
+      ThrowIfInterrupted();
       std::printf("round %d\n", round);
       const std::string stale = old_registration->Token(0, kSize, nic_);
       char* fresh = NewBuffer();
@@ -90,7 +91,7 @@ class RevokedTest {
                   const std::string& token) {
     S3Request request;
     request.method = method;
-    request.bucket = bucket_;
+    request.bucket = owned_.bucket();
     request.key = key;
     request.payload = RdmaTransfer{token, kSize};
     return connection_.Run(request);
@@ -109,22 +110,37 @@ class RevokedTest {
         first.rkey, second.rkey);
   }
 
+  // Did the server use the token? Its RDMA operation failed then, and it says
+  // so, or it claims success, see src/arrival.h. Any other answer would be the
+  // same with a good token, so it proves nothing.
+  static bool TriedRdma(const S3Response& response) {
+    const RdmaReply reply = ClassifyReply(response.Header("x-amz-rdma-reply"));
+    return response.status == 500 ||
+           (response.HttpSucceeded() &&
+            (reply == RdmaReply::kMoved || reply == RdmaReply::kFailed));
+  }
+
+  static std::string Describe(const S3Response& response, double seconds) {
+    return StrFormat(
+        "HTTP %ld, x-amz-rdma-reply '%s' (%.3f s) %s", response.status,
+        response.Header("x-amz-rdma-reply").c_str(), seconds,
+        response.HttpSucceeded() ? "" : ("- " + response.ErrorText()).c_str());
+  }
+
   void UseStaleToken(const std::string& stale, const char* old,
                      const char* fresh) {
-    const double start = Now();
-    const S3Response response = Send("GET", object_, stale);
-    // The server may claim success here, see src/arrival.h.
-    std::printf(
-        "  note  download with a revoked token: HTTP %ld, "
-        "x-amz-rdma-reply %s (%.3f s)\n",
-        response.status, response.Header("x-amz-rdma-reply").c_str(),
-        Now() - start);
+    double start = Now();
+    const S3Response download = Send("GET", object_, stale);
+    Check(TriedRdma(download), "the server tried to download with it:",
+          Describe(download, Now() - start));
     Check(Changes(old).empty(), "the old buffer is untouched", Changes(old));
     Check(Changes(fresh).empty(), "the new buffer is untouched",
           Changes(fresh));
-    const std::string problem =
-        RdmaProblem(Send("PUT", failed_upload_, stale), true, kSize);
-    Check(!problem.empty(), "upload with a revoked token fails:", problem);
+    start = Now();
+    const S3Response upload = Send("PUT", owned_.Claim("failed-upload"), stale);
+    Check(TriedRdma(upload) && !RdmaProblem(upload, true, kSize).empty(),
+          "the server tried to upload with it, and failed:",
+          Describe(upload, Now() - start));
   }
 
   void CheckNextDownload(const std::string& token, const char* buffer,
@@ -138,11 +154,10 @@ class RevokedTest {
   }
 
   Rdma& rdma_;
+  OwnedObjects& owned_;
   S3Conn connection_;
   const size_t nic_;
-  const std::string bucket_;
-  const std::string object_;
-  const std::string failed_upload_;
+  std::string object_;  // its key, empty before the upload
   std::vector<Memory> memory_;
   int failures_ = 0;
 };

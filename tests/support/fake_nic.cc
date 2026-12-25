@@ -80,7 +80,8 @@ std::unique_ptr<RdmaBuffer> FakeNic::RegisterBuffer(void* buf, uint64_t size) {
 }
 
 uint64_t FakeNic::Accessible(const TokenInfo& token) const {
-  if (unprotected) {
+  if (unprotected_nic >= 0 &&
+      token.gid.ends_with(StrFormat("%02x", unprotected_nic + 1))) {
     return token.size;
   }
   const auto found = ranges_.find(token.rkey);

@@ -39,8 +39,9 @@ class FakeNic : public Rdma {
   std::atomic<int> revocations_until_failure{-1};
   // How much memory can be registered at the same time, like with `ulimit -l`.
   std::atomic<uint64_t> lock_limit{UINT64_MAX};
-  // Lets the server use any address, whatever is registered.
-  std::atomic<bool> unprotected{false};
+  // Through this NIC, the server can use any address, whatever is registered.
+  // -1: none.
+  std::atomic<int> unprotected_nic{-1};
 
  private:
   friend class FakeRegistration;

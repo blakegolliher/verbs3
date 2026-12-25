@@ -21,7 +21,6 @@ bool Test(int argc, char** argv) {
   settings.seconds = ParseSeconds(argv[2]);
   Options options;
   options.nics = argc == 4 ? argv[3] : "";
-  InstallSignalHandlers();
   const Session session(options);
   std::fputs(session.About().c_str(), stdout);
   return RunSoakTest({session.s3, session.nics, *session.rdma, parent},

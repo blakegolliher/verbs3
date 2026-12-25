@@ -54,7 +54,8 @@ EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
 S3Url ParseTestPrefix(const std::string& url);  // s3://bucket/prefix/
 double ParseSeconds(const std::string& text);   // finite and above 0
 
-// Runs `test`, prints the verdict and returns the exit code.
+// Runs `test`, prints the verdict and returns the exit code, which is 130 after
+// Ctrl-C.
 int HardwareTestMain(const char* name, const std::function<bool()>& test);
 
 }  // namespace verbs3

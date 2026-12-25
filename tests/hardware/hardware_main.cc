@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "util.h"
 
@@ -39,15 +40,19 @@ EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
 }
 
 int HardwareTestMain(const char* name, const std::function<bool()>& test) {
+  InstallSignalHandlers();  // so that Ctrl-C deletes the objects
+  bool passed = false;
   try {
-    const bool passed = test();
+    passed = test() && !interrupted;
     std::puts(passed ? "ALL PASSED" : "FAILED");
-    return passed ? 0 : 1;
   } catch (const std::exception& e) {
     std::fflush(stdout);
     std::fprintf(stderr, "%s: %s\n", name, e.what());
-    return 1;
   }
+  if (interrupted) {
+    return 130;
+  }
+  return passed ? 0 : 1;
 }
 
 }  // namespace verbs3

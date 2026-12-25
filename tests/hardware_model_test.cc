@@ -4,8 +4,13 @@
 // What the hardware tests do to a bucket, modeled with a fake store and a fake
 // NIC. This shows that they delete only their own objects and that they can't
 // pass without doing their work. It proves nothing about RDMA.  W01.01-W01.03
+#include <atomic>
+#include <csignal>
+#include <functional>
+#include <mutex>
 #include <thread>
 
+#include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"
 #include "support/fake_nic.h"
@@ -31,6 +36,7 @@ struct Lab {
   FakeStore store{&nic};
   S3Config config = store.Config();
   std::vector<Nic> nics;  // none, so that no port counters are read
+  std::mutex mutex;
 
   Lab() {
     for (const auto& [key, data] : kForeign) {
@@ -157,8 +163,7 @@ TEST(FailedSetupChangesNothing) {
   EXPECT(!RunRevokedTest(lab.target()));
   size_t writes = 0;
   for (const StoreRequest& request : lab.store.log()) {
-    // Deleting a key that it claimed but never wrote is harmless.
-    writes += IsWrite(request) && request.method != "DELETE";
+    writes += IsWrite(request);
   }
   EXPECT_EQ(writes, 0u);
   EXPECT(lab.OnlyForeignLeft());
@@ -167,9 +172,106 @@ TEST(FailedSetupChangesNothing) {
 TEST(FaultsTestFailsIfAFaultGoesUnnoticed) {
   // The negative control: bad tokens work here, so nothing can be noticed.
   Lab lab;
-  lab.nic.unprotected = true;
+  lab.nic.unprotected_nic = 0;
   EXPECT(!RunFaultsTest(lab.target(), SmallFaults()));
   EXPECT(lab.OnlyForeignLeft());
+}
+
+// W07.04: faults on one NIC say nothing about the other.
+TEST(FaultsAreExpectedOnEveryNic) {
+  for (const int unprotected : {-1, 0, 1}) {
+    Lab lab;
+    lab.nics.resize(2);
+    lab.config = lab.store.Config(2);
+    lab.config.paths[1].nic = 1;
+    lab.nic.unprotected_nic = unprotected;
+    EXPECT_EQ(RunFaultsTest(lab.target(), SmallFaults()), unprotected == -1);
+    EXPECT(lab.OnlyForeignLeft());
+  }
+  // Both have to be used at all.
+  Lab lab;
+  lab.nics.resize(2);
+  lab.config = lab.store.Config(2);
+  EXPECT(!RunFaultsTest(lab.target(), SmallFaults()));
+}
+
+// An upload that is refused for another reason would fail with any token.
+TEST(RevokedTokensHaveToBeTried) {
+  for (const char* method : {"PUT", "GET"}) {
+    for (const int status : {403, 404, 503}) {
+      Lab lab;
+      int downloads = 0;
+      lab.store.set_faults([&](const StoreRequest& request) {
+        Fault fault;
+        // The downloads take turns: one with the old token, one with the new.
+        const bool stale = request.key.ends_with("failed-upload") ||
+                           (request.method == "GET" && !request.key.empty() &&
+                            ++downloads % 2 == 1);
+        if (stale && request.method == method) {
+          fault.apply = false;
+          fault.reply = StoreReply{status, {}, "", {}};
+        }
+        return fault;
+      });
+      EXPECT(!RunRevokedTest(lab.target()));
+      EXPECT(lab.OnlyForeignLeft());
+    }
+  }
+}
+
+TEST(InterruptedTestsDeleteTheirObjects) {
+  Lab lab;
+  int uploads = 0;
+  lab.store.set_faults([&](const StoreRequest& request) {
+    const std::lock_guard lock(lab.mutex);
+    if (request.method == "PUT" && ++uploads == 3) {
+      interrupted = true;
+    }
+    return Fault{};
+  });
+  const std::function<bool()> tests[] = {
+      [&] { return RunSoakTest(lab.target(), {60, 2, 4, 64 << 10}); },
+      [&] { return RunFaultsTest(lab.target(), {2, 4, 100000, 8192}); },
+      [&] { return RunRevokedTest(lab.target()); }};
+  for (const auto& test : tests) {
+    uploads = 0;
+    int exit_code = -1;
+    const std::string output = testing::OutputOf(
+        [&] { exit_code = HardwareTestMain("the test", test); });
+    EXPECT_EQ(exit_code, 130);
+    EXPECT(output.find("below s3://bucket/tests/") != std::string::npos);
+    EXPECT(uploads >= 3 && uploads < 100);
+    EXPECT(lab.OnlyForeignLeft());
+    interrupted = false;
+  }
+}
+
+TEST(CtrlCReachesEveryHardwareTest) {
+  const int exit_code = HardwareTestMain("the test", [] {
+    raise(SIGINT);
+    return !interrupted;
+  });
+  EXPECT_EQ(exit_code, 130);
+}
+
+// W13.02: asking for the versioning needs a permission of its own.
+TEST(OldVersionsAreNoticedWithoutAsking) {
+  Lab lab;
+  lab.store.set_versioning("Enabled");
+  lab.store.set_faults([](const StoreRequest& request) {
+    Fault fault;
+    if (request.Has("versioning")) {
+      fault.reply = StoreReply{403, {}, "", {}};
+    }
+    return fault;
+  });
+  bool passed = true;
+  const std::string output =
+      testing::OutputOf([&] { passed = RunRevokedTest(lab.target()); });
+  EXPECT(!passed);
+  EXPECT(output.find("NOT DELETED") != std::string::npos);
+  EXPECT(output.find("keeps old versions") != std::string::npos);
+  EXPECT(!RunSoakTest(lab.target(), SmallSoak()));
 }
 
 TEST(BadArgumentsAreRefused) {

@@ -68,7 +68,8 @@ class FakeStore {
   // Called for every request, from the thread of its connection.
   void set_faults(std::function<Fault(const StoreRequest&)> plan);
 
-  // What it says about its bucket. It never keeps old versions.
+  // What it says about its bucket, also in its replies to PUT and DELETE. It
+  // never really keeps old versions.
   void set_versioning(const std::string& status);
 
   std::map<std::string, std::string> objects() const;

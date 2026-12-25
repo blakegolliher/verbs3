@@ -330,9 +330,15 @@ StoreReply FakeStore::Handle(StoreRequest& request, const Fault& fault) {
   if (request.method == "PUT") {
     reply.headers["ETag"] = FakeEtag(request.body);
     objects_[request.key] = std::move(request.body);
+    if (!versioning_.empty()) {
+      reply.headers["x-amz-version-id"] = "some-version";
+    }
   } else if (request.method == "DELETE") {
     objects_.erase(request.key);
     reply.status = 204;
+    if (!versioning_.empty() && !request.Has("versionId")) {
+      reply.headers["x-amz-delete-marker"] = "true";
+    }
   } else if (!request.key.empty()) {
     return Get(request, fault);
   }

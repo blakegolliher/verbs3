@@ -4,6 +4,7 @@
 
 #include <cstdio>
 
+#include "ops.h"
 #include "scratch.h"
 #include "util.h"
 
@@ -30,6 +31,9 @@ std::string DeleteAndConfirm(S3Conn& connection, const std::string& bucket,
     const S3Response deleted = connection.Run(request);
     request.method = "HEAD";
     const S3Response found = connection.Run(request);
+    if (const std::string kept = KeptVersionProblem(deleted); !kept.empty()) {
+      return kept;
+    }
     if (found.status == 404) {
       return "";
     }
@@ -47,6 +51,9 @@ OwnedObjects::OwnedObjects(const S3Config& config, const S3Url& parent,
       prefix_(parent.key + test + "-" + RandomId() + "/") {
   S3Conn connection(config_, 0);
   RequireUnversionedBucket(connection, bucket_);
+  // Somebody has to find them if this process gets killed.
+  std::printf("The objects of this run are below s3://%s/%s\n", bucket_.c_str(),
+              prefix_.c_str());
 }
 
 std::string OwnedObjects::Claim(const std::string& name) {

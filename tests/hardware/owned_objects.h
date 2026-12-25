@@ -17,9 +17,9 @@ namespace verbs3 {
 
 class OwnedObjects {
  public:
-  // Objects go to <parent><test>-<random number>/. Throws Error if the bucket
-  // keeps old versions of its objects: deleting them would only hide them.
-  // `config` has to outlive this object.
+  // Objects go to <parent><test>-<random number>/, which this prints. Throws
+  // Error if the bucket keeps old versions of its objects: deleting them would
+  // only hide them. `config` has to outlive this object.
   OwnedObjects(const S3Config& config, const S3Url& parent,
                const std::string& test);
 
@@ -28,7 +28,8 @@ class OwnedObjects {
   // Can be called from several threads.
   std::string Claim(const std::string& name);
 
-  // Deletes the claimed keys and nothing else, and looks whether they are gone.
+  // Deletes the claimed keys and nothing else, and looks whether they are gone,
+  // also as old versions.
   // Prints what is left. True if nothing is. A write that never got an answer
   // could still arrive later; no client can rule that out.
   bool DeleteAll();
