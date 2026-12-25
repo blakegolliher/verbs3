@@ -222,6 +222,19 @@ TEST(RevokedTokensHaveToBeTried) {
   }
 }
 
+// Some servers do that after a failed transfer, and don't announce it. It says
+// nothing about the NIC.
+TEST(ConnectionsMayCloseAfterEveryTransfer) {
+  Lab lab;
+  lab.store.set_faults([](const StoreRequest& request) {
+    Fault fault;
+    fault.last = request.headers.count("x-amz-rdma-token") > 0;
+    return fault;
+  });
+  EXPECT(RunRevokedTest(lab.target()));
+  EXPECT(lab.OnlyForeignLeft());
+}
+
 TEST(InterruptedTestsDeleteTheirObjects) {
   std::atomic<int> uploads{0};
   Lab lab;

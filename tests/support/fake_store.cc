@@ -263,6 +263,10 @@ void FakeStore::Serve(int connection, const std::string& client) {
                                     request.method == "HEAD"))) {
       break;
     }
+    if (fault.last) {
+      ReadRequest(connection, buffer, request);
+      break;
+    }
   }
   const std::lock_guard lock(mutex_);
   for (int& known : connections_) {

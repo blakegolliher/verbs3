@@ -29,10 +29,10 @@ constexpr int kRounds = 5;
 class RevokedTest {
  public:
   RevokedTest(const TestTarget& target, OwnedObjects& owned)
-      : rdma_(target.rdma),
+      : config_(target.s3),
+        rdma_(target.rdma),
         owned_(owned),
-        connection_(target.s3, 0),
-        nic_(connection_.path().nic) {}
+        nic_(target.s3.paths.at(0).nic) {}
 
   bool Run() {
     char* data = NewBuffer();
@@ -87,6 +87,9 @@ class RevokedTest {
     failures_ += ok ? 0 : 1;
   }
 
+  // Every request has its own connection, because a server may close one after
+  // a transfer that failed. The next request on it would fail too, whatever the
+  // NIC does.
   S3Response Send(const char* method, const std::string& key,
                   const std::string& token) {
     S3Request request;
@@ -94,7 +97,7 @@ class RevokedTest {
     request.bucket = owned_.bucket();
     request.key = key;
     request.payload = RdmaTransfer{token, kSize};
-    return connection_.Run(request);
+    return S3Conn(config_, 0).Run(request);
   }
 
   void PrintKeyReuse() {
@@ -153,9 +156,9 @@ class RevokedTest {
           problem + StrFormat(" (%.3f s)", Now() - start));
   }
 
+  const S3Config& config_;
   Rdma& rdma_;
   OwnedObjects& owned_;
-  S3Conn connection_;
   const size_t nic_;
   std::string object_;  // its key, empty before the upload
   std::vector<Memory> memory_;

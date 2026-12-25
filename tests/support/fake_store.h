@@ -49,6 +49,9 @@ struct Fault {
   std::chrono::milliseconds delay{0};  // before the reply
   // Moves only this many bytes by RDMA, and reports a complete transfer
   std::optional<uint64_t> rdma_bytes;
+  // It closes the connection afterwards, but the client has already sent its
+  // next request by then. That one gets no answer, and isn't in the log.
+  bool last = false;
 };
 
 class FakeStore {
