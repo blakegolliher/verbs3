@@ -30,19 +30,19 @@ int Run(const Options& options) {
     case Command::kBench:
       return RunBench(options);
     case Command::kHelp:
-      fputs(Usage().c_str(), stdout);
+      std::fputs(Usage().c_str(), stdout);
       return 0;
     case Command::kVersion:
-      printf("verbs3 %s\n", VERBS3_VERSION);
+      std::printf("verbs3 %s\n", VERBS3_VERSION);
       return 0;
     case Command::kNone:
       break;
   }
   if (!options.arguments.empty()) {
-    fprintf(stderr, "verbs3: unknown command '%s'\n\n",
-            options.arguments.front().c_str());
+    std::fprintf(stderr, "verbs3: unknown command '%s'\n\n",
+                 options.arguments.front().c_str());
   }
-  fputs(Usage().c_str(), stderr);
+  std::fputs(Usage().c_str(), stderr);
   return kUsageError;
 }
 
@@ -54,8 +54,8 @@ int main(int argc, char** argv) {
   try {
     return verbs3::Run(verbs3::ParseArguments({argv + 1, argv + argc}));
   } catch (const std::exception& e) {
-    fflush(stdout);
-    fprintf(stderr, "verbs3: %s\n", e.what());
+    std::fflush(stdout);
+    std::fprintf(stderr, "verbs3: %s\n", e.what());
     return verbs3::interrupted ? verbs3::kInterruptedStatus : verbs3::kFailure;
   }
 }

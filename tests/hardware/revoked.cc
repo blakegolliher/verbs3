@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-//
-// What happens when the server uses a token after its buffer was deregistered?
-// That is what a server does that is still busy with a request we gave up on.
-// The memory must stay untouched, and other requests on the same NIC must go on
-// working.
-//
-// Deregistering alone doesn't achieve that: registering the same memory again
-// usually gets the same key, and then the old token is valid again. So the
-// engine moves to a new address, registers that first, and never uses the old
-// address again. This test does the same.
+#include "hardware/revoked.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -173,7 +165,9 @@ S3Response RevokedTest::Send(Transfer direction, const std::string& key,
 void RevokedTest::Check(bool passed, const char* step,
                         const std::string& detail) {
   std::printf("  %s  %s %s\n", passed ? "ok  " : "FAIL", step, detail.c_str());
-  failures_ += passed ? 0 : 1;
+  if (!passed) {
+    ++failures_;
+  }
 }
 
 void RevokedTest::Upload(const std::string& token) {

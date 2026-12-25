@@ -41,11 +41,11 @@ void ProgressLine::Update(uint64_t bytes, size_t files) {
   const double average_rate = static_cast<double>(bytes) / (now - start_);
   const std::string text = Text(bytes, files, current_rate, average_rate);
   if (on_terminal_) {
-    printf("%s%s", kStartOver, text.c_str());
+    std::printf("%s%s", kStartOver, text.c_str());
   } else {
-    printf("%s\n", text.c_str());
+    std::printf("%s\n", text.c_str());
   }
-  fflush(stdout);
+  std::fflush(stdout);
   shown_at_ = now;
   shown_bytes_ = bytes;
 }
@@ -55,8 +55,8 @@ void ProgressLine::Finish(uint64_t bytes, size_t files, double seconds) const {
     return;
   }
   const double rate = static_cast<double>(bytes) / seconds;
-  printf("%s%s\n", kStartOver, Text(bytes, files, rate, rate).c_str());
-  fflush(stdout);
+  std::printf("%s%s\n", kStartOver, Text(bytes, files, rate, rate).c_str());
+  std::fflush(stdout);
 }
 
 std::string ProgressLine::Text(uint64_t bytes, size_t files,

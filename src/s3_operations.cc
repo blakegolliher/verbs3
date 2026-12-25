@@ -111,9 +111,9 @@ Operation Perform(S3Connection& connection, const S3Request& request,
       break;
     }
     if (connection.verbose()) {
-      fprintf(stderr, "retrying %s %s: %s\n", request.method.c_str(),
-              Where(request.bucket, request.key).c_str(),
-              operation.error.c_str());
+      std::fprintf(stderr, "retrying %s %s: %s\n", request.method.c_str(),
+                   Where(request.bucket, request.key).c_str(),
+                   operation.error.c_str());
     }
     connection.Pause(RetryDelay(operation.attempts));
   }
@@ -372,10 +372,11 @@ std::string CreateUpload(S3Connection& connection, const std::string& bucket,
       Perform(connection, request, "InitiateMultipartUploadResult");
   if (operation.unclear) {
     // Nobody ever learned its ID, so it can't be aborted.
-    fprintf(stderr,
-            "verbs3: a request to start a multipart upload of %s got no "
-            "answer. An empty unfinished upload may be left in the bucket.\n",
-            Where(bucket, key).c_str());
+    std::fprintf(
+        stderr,
+        "verbs3: a request to start a multipart upload of %s got no "
+        "answer. An empty unfinished upload may be left in the bucket.\n",
+        Where(bucket, key).c_str());
   }
   const std::string id = operation.document.Value("UploadId");
   if (operation.answer != Answer::kSuccess || id.empty()) {

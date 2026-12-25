@@ -100,7 +100,7 @@ empty object, because it has no data that RDMA could move.
 A download in several parts must not mix two versions of an object. So every part asks for the ETag that the object
 had at the start (`If-Match`), and the server has to answer with that ETag and with a `Content-Range` that states
 exactly the requested bytes. If it can't, the download fails and the old file stays. An object that fits in one
-`--part-size` needs none of this.
+`--part-size` needs none of this. For that, the server has to answer the only request with the whole object (HTTP 200).
 
 ### The protocol
 
@@ -168,7 +168,8 @@ size if a file would need more than 10,000 parts. Downloads go to a temporary na
 they are complete.
 
 **`sync`** uploads every regular file and keeps relative paths. It never deletes anything in the bucket.
-It doesn't follow symlinks, and it lists everything it skipped. At the end it lists the prefix and
+It doesn't follow symlinks below the directory, also not one that takes the place of a file or a directory while it
+runs, and it lists everything it skipped. At the end it lists the prefix and
 checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
 example because both dates are the same second, it uploads the file.
 
@@ -178,12 +179,13 @@ of both versions.
 **`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
 requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt
 of a request; p50 and p99 are nearest ranks, exact to half a percent. `n/a` means that there was nothing to measure.
-With `--compare`, RDMA and TCP get the same number of requests of the same size, one after the other. That compares
-the cost of the same work. It doesn't show the best that each could do with settings of its own.
+With `--compare`, RDMA and TCP get the same number of request slots, the same request size and the same time, one after
+the other. How many requests each completes in that time is the result. It doesn't show the best that each could do with
+settings of its own.
 
 **`check` and `bench` need a bucket without versioning.** In one that keeps old versions, deleting their objects
 would leave all of the data behind. So they refuse to start there, also if versioning is suspended. If they may not
-ask for it, they print a warning and go on.
+ask for it, they print a warning that names the prefix where old versions can be left, and go on.
 
 **On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C or
 a fatal error it stops, aborts open multipart uploads, and says which ones are left if it can't. `bench` and `check`
@@ -243,7 +245,7 @@ over RDMA and once over plain HTTP, and looks at the NIC's counters.
 
 ```
 PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-reply=200
-    token: address 0x7f8cd8e00000, length 46137344, rkey 0x2abd9, LID 0, DCT 0xa88d, GID 00000000000000000000ffffc0000205; server verb (inferred): RDMA READ
+    token: address 0x7f8cd8e00000, length 46137344, rkey 0x2abd9, LID 0, DCT number 0xa88d, GID 00000000000000000000ffffc0000205; server verb (inferred): RDMA READ
 ```
 
 - **token** is what the server gets to see: where the buffer is, its remote key, and how to reach this NIC
@@ -273,7 +275,7 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 | `can't connect from the local address` | The NIC lost its address, or can't reach the server. |
 | `the server declined RDMA` | S3 over RDMA isn't enabled for this bucket or this address. |
 | `it ignored the RDMA token` | The server doesn't support S3 over RDMA. |
-| `NO DATA ARRIVED`, `data is missing` | The RDMA transfer failed. The MTU may differ between client and server: compare `active_mtu` in `ibv_devinfo` with the server. |
+| `NO DATA ARRIVED`, `data seems to be missing` | The RDMA transfer failed. The MTU may differ between client and server: compare `active_mtu` in `ibv_devinfo` with the server. |
 | HTTP works, but RDMA requests fail with HTTP 500 or time out | MTU mismatch, wrong `--dc-key`, or a firewall that blocks RoCE (UDP port 4791) |
 | `could not register a ... buffer` | The locked memory limit is too low. Check `ulimit -l`. |
 | Certificate error | Install the CA certificate on this host, point `SSL_CERT_FILE` to it, or use `--insecure` if you accept the risk. |
@@ -286,7 +288,6 @@ PUT test/f part 3: HTTP 200 from 192.0.2.13, 44.0 MiB in 66.80 ms, x-amz-rdma-re
 scripts/setup.sh                                # lists missing packages; --install installs them
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure -j8  # needs python3 with botocore, but no NIC and no bucket
-scripts/format.sh                               # formats the C++ code; --check only looks
 packaging/build.sh                              # the release archive, in a container
 ```
 
@@ -300,7 +301,8 @@ build/revoked_test s3://mybucket/test/          # late access to the buffer of a
 build/soak_test s3://mybucket/test/ 600         # mixed uploads and downloads, every byte verified
 ```
 
-`RELEASING.md` describes how a release is made and tested.
+`CONTRIBUTING.md` describes how the code is organized, formatted and checked, and `RELEASING.md` how a release is made
+and tested.
 
 ## Limits
 

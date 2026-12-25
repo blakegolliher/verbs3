@@ -150,6 +150,7 @@ void Worker::HandleReturnedSlots() {
         return;
       }
       slot = returned_.front();
+      // This moves the pointers of the other slots, which are few.
       returned_.erase(returned_.begin());
     }
     const bool was_filling = slot->state == SlotState::kFilling;
@@ -422,7 +423,7 @@ void Worker::Retry(Slot& slot, const std::string& problem) {
   }
   config_.run->AddRetry(slot.failures, problem);
   if (config_.verbose > 0) {
-    fprintf(stderr, "retrying %s\n", problem.c_str());
+    std::fprintf(stderr, "retrying %s\n", problem.c_str());
   }
   slot.backoff_since = Now();
   slot.retry_at = slot.backoff_since + config_.retry_delay(slot.failures);

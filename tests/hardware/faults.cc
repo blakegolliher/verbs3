@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-//
-// Makes some of the server's RDMA operations fail, and looks whether the engine
-// notices every time. One request in five gets a token that claims the whole
-// buffer although only a part of it, or nothing, is registered. The server can
-// then move only that part. All data is compared byte for byte at the end.
+#include "hardware/faults.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>

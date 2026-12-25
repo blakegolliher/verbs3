@@ -30,11 +30,11 @@ std::string StrFormat(const char* format, ...) {
   va_start(arguments, format);
   va_list same_arguments;
   va_copy(same_arguments, arguments);
-  const int size = vsnprintf(nullptr, 0, format, arguments);
+  const int size = std::vsnprintf(nullptr, 0, format, arguments);
   va_end(arguments);
   std::string text(static_cast<size_t>(std::max(size, 0)), '\0');
   // The string has room for the zero at the end.
-  vsnprintf(text.data(), text.size() + 1, format, same_arguments);
+  std::vsnprintf(text.data(), text.size() + 1, format, same_arguments);
   va_end(same_arguments);
   return text;
 }

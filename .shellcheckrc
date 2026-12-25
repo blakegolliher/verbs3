@@ -1,0 +1,4 @@
+# The scripts pass the names of functions to other functions, such as check().
+# ShellCheck takes the code of such a function for unused.
+disable=SC2317
+disable=SC2329

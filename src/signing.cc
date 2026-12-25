@@ -39,7 +39,7 @@ std::string Hex(std::string_view bytes) {
   constexpr char kDigits[] = "0123456789abcdef";
   std::string text;
   for (const char byte : bytes) {
-    const unsigned char value = static_cast<unsigned char>(byte);
+    const auto value = static_cast<unsigned char>(byte);
     text += {kDigits[value / 16], kDigits[value % 16]};
   }
   return text;
@@ -58,7 +58,7 @@ void AppendEncoded(std::string& text, char character) {
     text += character;
     return;
   }
-  const unsigned char value = static_cast<unsigned char>(character);
+  const auto value = static_cast<unsigned char>(character);
   text += {'%', kDigits[value / 16], kDigits[value % 16]};
 }
 

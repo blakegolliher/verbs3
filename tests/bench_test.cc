@@ -338,14 +338,16 @@ TEST(PercentilesUseTheNearestRank) {
 }
 
 TEST(EveryLatencyIsKeptWithinHalfAPercent) {
-  for (double seconds = 1.0e-6; seconds < 3000; seconds *= 1.07) {
+  double seconds = 1.0e-6;
+  while (seconds < 3000) {
     LatencyHistogram histogram;
     histogram.Add(seconds);
     EXPECT(IsNear(*histogram.Percentile(0.5), seconds));
+    seconds *= 1.07;
   }
   LatencyHistogram extremes;
-  for (const double seconds : {-1.0, 0.0, 1.0e9}) {
-    extremes.Add(seconds);
+  for (const double extreme : {-1.0, 0.0, 1.0e9}) {
+    extremes.Add(extreme);
   }
   EXPECT_EQ(extremes.count(), 3U);
   EXPECT(*extremes.Percentile(0) >= 0);

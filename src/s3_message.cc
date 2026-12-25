@@ -18,7 +18,7 @@ namespace verbs3 {
 namespace {
 
 bool IsControlCharacter(char character) {
-  const unsigned char code = static_cast<unsigned char>(character);
+  const auto code = static_cast<unsigned char>(character);
   return code < 0x20 || code == 0x7f;
 }
 

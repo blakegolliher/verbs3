@@ -9,6 +9,7 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -g1")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # for scripts/lint.sh
 
 # For all code of this project. -Wnull-dereference is not here, because GCC 13 finds something in its own library.
 set(WARNINGS -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wcast-qual -Wshadow -Wformat=2
@@ -110,7 +111,7 @@ add_library(header_checks OBJECT ${HEADER_CHECKS})
 target_compile_options(header_checks PRIVATE ${WARNINGS})
 target_link_libraries(header_checks PRIVATE core)
 
-add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cc tests/hardware/hardware_main.cc
+add_library(hardware_tests STATIC EXCLUDE_FROM_ALL tests/hardware/faults.cc tests/hardware/hardware_tests.cc
   tests/hardware/owned_objects.cc tests/hardware/revoked.cc tests/hardware/soak.cc)
 target_compile_options(hardware_tests PRIVATE ${WARNINGS})
 target_include_directories(hardware_tests PUBLIC ${CMAKE_SOURCE_DIR}/tests)
@@ -148,6 +149,7 @@ set(TESTS
   rdma_commands_test
   rdma_test
   route_test
+  s3_config_test
   s3_test
   signing_test
   slot_time_test

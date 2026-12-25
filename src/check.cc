@@ -33,10 +33,10 @@ void PrintPath(const Session& session, size_t index) {
   const S3Config& s3 = session.s3();
   const Path& path = s3.paths[index];
   const Endpoint& endpoint = s3.endpoints[path.endpoint];
-  printf("\nPath %zu of %zu: %s://%s at %s, through %s\n", index + 1,
-         s3.paths.size(), endpoint.tls ? "https" : "http",
-         endpoint.Authority().c_str(), path.ip.c_str(),
-         session.nics()[path.nic].ibdev.c_str());
+  std::printf("\nPath %zu of %zu: %s://%s at %s, through %s\n", index + 1,
+              s3.paths.size(), endpoint.tls ? "https" : "http",
+              endpoint.Authority().c_str(), path.ip.c_str(),
+              session.nics()[path.nic].ibdev.c_str());
 }
 
 void PrintSummary(const Summary& summary) {
@@ -45,20 +45,20 @@ void PrintSummary(const Summary& summary) {
     if (summary.failed < summary.paths) {
       scope = StrFormat(" on %zu of %zu paths", summary.failed, summary.paths);
     }
-    printf("\nRDMA is NOT working%s.\n", scope.c_str());
+    std::printf("\nRDMA is NOT working%s.\n", scope.c_str());
   } else {
     if (summary.paths > 1) {
       scope = StrFormat(" on all %zu paths", summary.paths);
     }
-    printf("\nRDMA works in both directions%s.%s\n", scope.c_str(),
-           summary.unconfirmed > 0
-               ? " All data arrived, but there are no NIC counters that "
-                 "confirm how."
-               : "");
+    std::printf("\nRDMA works in both directions%s.%s\n", scope.c_str(),
+                summary.unconfirmed > 0
+                    ? " All data arrived, but there are no NIC counters that "
+                      "confirm how."
+                    : "");
   }
   if (summary.objects_left > 0) {
-    printf("%zu test object%s could not be deleted, see above.\n",
-           summary.objects_left, summary.objects_left == 1 ? "" : "s");
+    std::printf("%zu test object%s could not be deleted, see above.\n",
+                summary.objects_left, summary.objects_left == 1 ? "" : "s");
   }
 }
 
@@ -67,7 +67,7 @@ void PrintSummary(const Summary& summary) {
 int RunCheck(const Options& options) {
   const S3Url url = ParseS3Prefix(options.arguments[0]);
   const Session session(options);
-  fputs(session.About().c_str(), stdout);
+  std::fputs(session.About().c_str(), stdout);
   RequireUnversionedBucket(*OpenControlConnection(session), url.bucket,
                            url.key + kCheckKeyStart);
 

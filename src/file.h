@@ -39,7 +39,8 @@ class FileDescriptor {
   void Close();
 
  private:
-  int descriptor_ = -1;  // -1: none
+  // -1 if there is none.
+  int descriptor_ = -1;
 };
 
 // Opens `name` relative to an open directory, or to the working directory if

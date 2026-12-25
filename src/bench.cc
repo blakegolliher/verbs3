@@ -45,9 +45,11 @@ constexpr size_t kMinObjectsPerSlot = 2;
 // when the phase is cancelled.
 void SleepUntil(const std::function<double()>& time) {
   constexpr double kMaxStep = 0.05;
-  for (double left = time() - Now(); left > 0; left = time() - Now()) {
+  double left = time() - Now();
+  while (left > 0) {
     std::this_thread::sleep_for(
         std::chrono::duration<double>(std::min(left, kMaxStep)));
+    left = time() - Now();
   }
 }
 
@@ -85,8 +87,8 @@ PhaseResult RunPhase(const Options& options, const Session& session,
   result.name = std::string(NameOf(transport)) +
                 (direction == Transfer::kUpload ? " PUT" : " GET");
   result.seconds = options.duration;
-  printf("%s for %.0f s...\n", result.name.c_str(), options.duration);
-  fflush(stdout);
+  std::printf("%s for %.0f s...\n", result.name.c_str(), options.duration);
+  std::fflush(stdout);
 
   engine.SetTransport(transport);
   source.StartPhase(direction, options.warmup, options.duration);
@@ -126,13 +128,13 @@ void PrintBenchSetup(const Options& options, const Session& session,
                      const Engine& engine, double seconds) {
   const BufferPlan& plan = engine.buffers();
   const size_t path_count = session.s3().paths.size();
-  printf(
+  std::printf(
       "Endpoint: %zu path%s to the server, %d threads x %d requests, %s per "
       "request\n",
       path_count, path_count == 1 ? "" : "s", plan.threads, plan.concurrency,
       HumanBytes(options.part_size).c_str());
-  fputs(session.About().c_str(), stdout);
-  printf(
+  std::fputs(session.About().c_str(), stdout);
+  std::printf(
       "Setup took %.2f s: %zu request slots, each with a connection and a "
       "%sbuffer (%s%s)\n",
       seconds, plan.slots(), session.rdma() != nullptr ? "registered " : "",
@@ -143,9 +145,9 @@ void PrintBenchSetup(const Options& options, const Session& session,
 
 void PrintResults(const Session& session,
                   const std::vector<PhaseResult>& results) {
-  fputs(ResultTable(results).c_str(), stdout);
+  std::fputs(ResultTable(results).c_str(), stdout);
   if (session.s3().endpoints.front().tls) {
-    printf(
+    std::printf(
         "\nThe endpoint is HTTPS: the TCP payload was encrypted on the wire, "
         "the RDMA payload was not.\n");
   }
@@ -182,7 +184,7 @@ int RunBench(const Options& options) {
     // The user has to know both, but this failure stays the one that counts.
     const std::string left_over = DeleteBenchObjects(engine, source, url);
     if (!left_over.empty()) {
-      fprintf(stderr, "verbs3: %s\n", left_over.c_str());
+      std::fprintf(stderr, "verbs3: %s\n", left_over.c_str());
     }
     throw;
   }

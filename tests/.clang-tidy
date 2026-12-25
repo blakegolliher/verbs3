@@ -2,8 +2,8 @@
 # framework and the replaced functions of the system can't do without.
 InheritParentConfig: true
 Checks: >
+  -bugprone-throwing-static-initialization,
   -bugprone-unchecked-optional-access,
-  -cert-err58-cpp,
   -cppcoreguidelines-avoid-non-const-global-variables,
   -cppcoreguidelines-macro-usage,
   -cppcoreguidelines-pro-type-member-init

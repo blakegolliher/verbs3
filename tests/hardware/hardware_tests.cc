@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-//
-// What the programs of the hardware tests have in common.
+#include "hardware/hardware_tests.h"
+
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -12,7 +12,6 @@
 
 #include "cancel.h"
 #include "engine.h"
-#include "hardware/hardware_tests.h"
 #include "memory_limits.h"
 #include "plan.h"
 #include "s3_url.h"

@@ -3,6 +3,7 @@
 //
 // Usage: revoked_test s3://bucket/prefix/
 #include "hardware/hardware_tests.h"
+#include "hardware/revoked.h"
 #include "options.h"
 #include "s3_url.h"
 #include "session.h"

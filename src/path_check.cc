@@ -226,8 +226,8 @@ bool PathCheck::DeleteObjectAgain() noexcept {
     problem = e.what();
   }
   if (!problem.empty()) {
-    printf("  note  could not delete the test object s3://%s/%s: %s\n",
-           bucket.c_str(), key_.c_str(), problem.c_str());
+    std::printf("  note  could not delete the test object s3://%s/%s: %s\n",
+                bucket.c_str(), key_.c_str(), problem.c_str());
   }
   return problem.empty();
 }
@@ -332,8 +332,8 @@ void PathCheck::LogToken(const std::string& token, Transfer direction) const {
   if (target_.verbose == 0) {
     return;
   }
-  printf("        %s\n", DescribeToken(token).c_str());
-  printf(
+  std::printf("        %s\n", DescribeToken(token).c_str());
+  std::printf(
       "        the server is expected to issue RDMA %s (inferred from the "
       "protocol)\n",
       direction == Transfer::kUpload ? "READ, pulling from our buffer"
@@ -343,10 +343,10 @@ void PathCheck::LogToken(const std::string& token, Transfer direction) const {
 void PathCheck::LogResponse(const S3Request& request,
                             const S3Response& response) const {
   if (target_.verbose > 1) {
-    printf("\n%s%s%s\n", response.request_head.c_str(),
-           response.response_head.c_str(), response.body.c_str());
+    std::printf("\n%s%s%s\n", response.request_head.c_str(),
+                response.response_head.c_str(), response.body.c_str());
   } else if (target_.verbose > 0) {
-    printf(
+    std::printf(
         "        %s %s: HTTP %d from %s in %.2f ms, x-amz-rdma-reply='%s', "
         "x-amz-rdma-bytes-transferred='%s'\n",
         request.method.c_str(), request.key.c_str(), response.status,
@@ -358,8 +358,8 @@ void PathCheck::LogResponse(const S3Request& request,
 
 void PathCheck::PrintStep(const char* verdict, const std::string& step,
                           const std::string& detail) {
-  printf("  %-4s  %-34s %s\n", verdict, step.c_str(), detail.c_str());
-  fflush(stdout);
+  std::printf("  %-4s  %-34s %s\n", verdict, step.c_str(), detail.c_str());
+  std::fflush(stdout);
 }
 
 void PathCheck::AddStep(bool passed, const std::string& step,

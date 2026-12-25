@@ -2,59 +2,148 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #
-# Test a release archive on a host with a ConnectX NIC, against a bucket with S3 over RDMA.
-#   packaging/test-on-nic.sh verbs3-<version>-linux-x86_64.tar.gz s3://bucket/prefix/
-# `check` and `bench` run in a clean container, where no NVIDIA library exists. The correctness tests run on
-# the host, because they need the aws command. Set AWS_PROFILE and AWS_ENDPOINT_URL first.
-# After Ctrl-C the correctness tests still delete their objects, which can take some seconds.
+# Tests a release archive on a host with a ConnectX NIC, against a bucket with
+# S3 over RDMA.
+#
+# Usage: packaging/test-on-nic.sh verbs3-<version>-linux-x86_64.tar.gz
+#            s3://bucket/prefix/
+#
+# "verbs3 check" and "verbs3 bench" run in a clean container, where no NVIDIA
+# library exists. The correctness tests run on the host, because they need the
+# aws command. Needs AWS_PROFILE and AWS_ENDPOINT_URL, and docker (or set
+# DOCKER=podman). After Ctrl-C, the correctness tests still delete their
+# objects, which can take some seconds.
+#
+# Exit code:
+#   0  Everything ran and passed.
+#   1  Something failed.
+#   2  The tests could not run.
+
 set -uo pipefail
-DOCKER=${DOCKER:-docker}
-[ $# = 2 ] || { echo "usage: packaging/test-on-nic.sh <archive> s3://bucket/prefix/" >&2; exit 2; }
-ARCHIVE=$(realpath "$1") && [ -f "$ARCHIVE" ] || exit 2
-PREFIX=${2%/}
-STORE_GROUPS=(sizes sync interrupt errors retries notoken tls bench)
-HERE=$(cd "$(dirname "$0")/.." && pwd)
-FAILED=0
 
-TMP=$(mktemp -d) || exit 2
-trap 'rm -rf "$TMP"' EXIT
-trap 'echo "FAILED"; exit 130' INT TERM
-sha256sum "$ARCHIVE"
-tar -xzf "$ARCHIVE" -C "$TMP" --strip-components=1 || exit 2
+readonly DOCKER="${DOCKER:-docker}"
+readonly IMAGE=verbs3-nic-test
+readonly STORE_GROUPS=(sizes sync interrupt errors retries notoken tls bench)
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+readonly HERE
 
-printf 'FROM rockylinux/rockylinux:9\nRUN printf "minrate=200k\\ntimeout=10\\n" >> /etc/dnf/dnf.conf\nRUN dnf install -y rdma-core libibverbs && dnf clean all\n' |
-    $DOCKER build -q -t verbs3-nic-test - > /dev/null || exit 1
-clean() {
-    $DOCKER run --rm --network host --device /dev/infiniband --ulimit memlock=-1 -v "$TMP:/v:ro" \
-        -v "$HOME/.aws:/root/.aws:ro" -e AWS_PROFILE -e AWS_ENDPOINT_URL -e AWS_REGION verbs3-nic-test "$@"
+# What is in the container. The options of dnf skip mirrors that have stalled.
+readonly DOCKERFILE='
+FROM rockylinux/rockylinux:9
+RUN printf "minrate=200k\ntimeout=10\n" >> /etc/dnf/dnf.conf
+RUN dnf install -y rdma-core libibverbs && dnf clean all
+'
+# Lists the libraries of NVIDIA in the container, and fails if there are any.
+# shellcheck disable=SC2016
+readonly FIND_LIBRARIES='
+  found="$(find / -xdev \
+    \( -iname "*cuobj*" -o -iname "libcufile*" -o -iname "libcuda*" \))" \
+    || exit 2
+  echo "${found:-none}"
+  [[ -z "${found}" ]]
+'
+
+# 1 as soon as anything fails.
+failed=0
+# What Ctrl-C passes on to the groups. Until then, `kill -s 0` only tells
+# whether a process still runs.
+stop_signal=0
+
+die() {
+  echo "test-on-nic.sh: $*" >&2
+  exit 2
 }
-echo "== NVIDIA libraries in the container"
-clean bash -c 'found=$(find / -xdev \( -iname "*cuobj*" -o -iname "libcufile*" -o -iname "libcuda*" \)) || exit 2
-    echo "${found:-none}"; [ -z "$found" ]' || FAILED=1
-echo "== check"; clean /v/verbs3 check "$PREFIX/check/" || FAILED=1
-echo "== bench"; clean /v/verbs3 bench "$PREFIX/bench/" --compare || FAILED=1
 
-echo "== correctness tests"
-# From here on a signal only sets a variable, and nothing happens at an exit. A group that is just starting is still a
-# copy of this shell and would run its handlers too. And inside of a handler, bash can lose track of its children.
-SIGNAL=0 # does nothing, but `kill` fails when the process has ended
-trap - EXIT
-trap 'SIGNAL=TERM; echo "stopped, waiting until the test objects are deleted"' INT TERM
-PIDS=() # of the groups that are still running, with the indexes of STORE_GROUPS
-for g in "${STORE_GROUPS[@]}"; do
-    "$HERE/tests/store.sh" "$TMP/verbs3" "$PREFIX/$g" "$TMP" "$g" > "$TMP/$g.log" 2>&1 &
-    PIDS+=($!)
-done
-while [ ${#PIDS[@]} != 0 ]; do
+# Sets ARCHIVE and PREFIX to what the user asked for, and FILES to a new
+# directory with what is in the archive.
+unpack() {
+  (($# == 2)) \
+    || die "usage: packaging/test-on-nic.sh <archive> s3://bucket/prefix/"
+  ARCHIVE="$(realpath "$1")" && [[ -f "${ARCHIVE}" ]] || die "no such file: $1"
+  readonly ARCHIVE
+  readonly PREFIX="${2%/}"
+  FILES="$(mktemp -d)" || die "can't create a temporary directory"
+  readonly FILES
+  trap 'rm -rf "${FILES}"' EXIT
+  trap 'echo "FAILED"; exit 130' INT TERM
+  sha256sum "${ARCHIVE}"
+  tar -xzf "${ARCHIVE}" -C "${FILES}" --strip-components=1 \
+    || die "can't unpack ${ARCHIVE}"
+}
+
+# Runs a command in a clean container that can use the NICs.
+run_in_container() {
+  "${DOCKER}" run --rm --network host --device /dev/infiniband \
+    --ulimit memlock=-1 -v "${FILES}:/v:ro" -v "${HOME}/.aws:/root/.aws:ro" \
+    -e AWS_PROFILE -e AWS_ENDPOINT_URL -e AWS_REGION "${IMAGE}" "$@"
+}
+
+test_in_container() {
+  "${DOCKER}" build -q -t "${IMAGE}" - <<< "${DOCKERFILE}" > /dev/null \
+    || die "can't build the container"
+  echo "== NVIDIA libraries in the container"
+  run_in_container bash -c "${FIND_LIBRARIES}" || failed=1
+  echo "== check"
+  run_in_container /v/verbs3 check "${PREFIX}/check/" || failed=1
+  echo "== bench"
+  run_in_container /v/verbs3 bench "${PREFIX}/bench/" --compare || failed=1
+}
+
+# Runs all groups of tests/store.sh at the same time, and waits for all of them,
+# also after Ctrl-C.
+test_on_host() {
+  echo "== correctness tests"
+  # From here on, a signal only sets a variable, and nothing happens at an exit.
+  # A group that is just starting is still a copy of this shell and would run
+  # its handlers, too. And inside of a handler, bash can lose track of its
+  # children.
+  trap - EXIT
+  trap 'stop_signal=TERM
+    echo "stopped, waiting until the test objects are deleted"' INT TERM
+  local group
+  # Those that still run, with the indexes of STORE_GROUPS.
+  local -a pids=()
+  for group in "${STORE_GROUPS[@]}"; do
+    "${HERE}/tests/store.sh" "${FILES}/verbs3" "${PREFIX}/${group}" \
+      "${FILES}" "${group}" > "${FILES}/${group}.log" 2>&1 &
+    pids+=($!)
+  done
+
+  local i log
+  while ((${#pids[@]} != 0)); do
     sleep 0.2
-    for i in "${!PIDS[@]}"; do
-        kill -s $SIGNAL "${PIDS[i]}" 2> /dev/null && continue # TERM too: a group can miss it while it is starting
-        log=$TMP/${STORE_GROUPS[i]}.log
-        if wait "${PIDS[i]}"; then grep '^warning:' "$log"; tail -n 1 "$log"; else FAILED=1; cat "$log"; fi
-        unset "PIDS[i]"
+    for i in "${!pids[@]}"; do
+      # This also repeats the signal, because a group can miss it while it is
+      # starting.
+      kill -s "${stop_signal}" "${pids[i]}" 2> /dev/null && continue
+      log="${FILES}/${STORE_GROUPS[i]}.log"
+      if wait "${pids[i]}"; then
+        grep '^warning:' "${log}"
+        tail -n 1 "${log}"
+      else
+        failed=1
+        cat "${log}"
+      fi
+      unset "pids[i]"
     done
-done
-rm -rf "$TMP"
-[ $SIGNAL = 0 ] || { echo "FAILED"; exit 130; }
-if [ $FAILED = 0 ]; then echo "ALL PASSED"; else echo "FAILED"; fi
-exit $FAILED
+  done
+  rm -rf "${FILES}"
+}
+
+main() {
+  unpack "$@"
+  test_in_container
+  test_on_host
+  if [[ "${stop_signal}" != 0 ]]; then
+    echo "FAILED"
+    exit 130
+  fi
+  if ((failed)); then
+    echo "FAILED"
+  else
+    echo "ALL PASSED"
+  fi
+  exit "${failed}"
+}
+
+main "$@"

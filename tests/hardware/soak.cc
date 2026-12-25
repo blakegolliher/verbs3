@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-//
-// Mixed uploads and downloads for a long time, with every byte verified.
-// Every slot owns some objects. It keeps overwriting them with new contents and
-// reads random ranges back, so stale, misplaced and missing data are noticed.
+#include "hardware/soak.h"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>

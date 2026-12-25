@@ -37,7 +37,7 @@ Workload DivideIntoParts(const Options& options,
     workload.parts += PartCount(size, workload.part_size);
   }
   if (workload.part_size > RoundUp(options.part_size, kDiskBlock)) {
-    printf(
+    std::printf(
         "Part size raised to %s, because S3 allows at most 10,000 parts per "
         "object.\n",
         HumanBytes(workload.part_size).c_str());
@@ -71,10 +71,11 @@ RunStats RunTransfer(const Options& options, const Session& session,
   const std::vector<PortCounters> before =
       ReadCounters(session.nics(), options.sysfs);
   const RunStats stats = engine.Run(source, progress);
-  fputs(SlotTimeText(stats).c_str(), stdout);
+  std::fputs(SlotTimeText(stats).c_str(), stdout);
   const std::vector<PortCounters> after =
       ReadCounters(session.nics(), options.sysfs);
-  fputs(CounterText(ChangesBetween(before, after), period).c_str(), stdout);
+  std::fputs(CounterText(ChangesBetween(before, after), period).c_str(),
+             stdout);
   return stats;
 }
 
@@ -82,9 +83,9 @@ void PrintSetup(const Options& options, const Session& session,
                 const Engine& engine, double seconds) {
   const BufferPlan& plan = engine.buffers();
   if (options.verbose > 0) {
-    fputs(session.About().c_str(), stdout);
+    std::fputs(session.About().c_str(), stdout);
   }
-  printf(
+  std::printf(
       "Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each "
       "(%s%s)\n",
       seconds, plan.slots(), session.rdma() != nullptr ? "registered " : "",
@@ -95,8 +96,8 @@ void PrintSetup(const Options& options, const Session& session,
 
 void PrintLimit(const BufferPlan& plan) {
   if (!plan.limit.empty()) {
-    printf("Note: there are only %zu requests at a time, because %s.\n",
-           plan.slots(), plan.limit.c_str());
+    std::printf("Note: there are only %zu requests at a time, because %s.\n",
+                plan.slots(), plan.limit.c_str());
   }
 }
 
@@ -106,13 +107,15 @@ void PrintResult(const std::string& verb, const RunStats& stats,
     const std::string files = file_count == 1
                                   ? "an empty file"
                                   : StrFormat("%zu empty files", file_count);
-    printf("%s %s in %.2f s\n", verb.c_str(), files.c_str(), stats.seconds);
+    std::printf("%s %s in %.2f s\n", verb.c_str(), files.c_str(),
+                stats.seconds);
   } else {
     const double rate = static_cast<double>(stats.bytes) / stats.seconds;
-    printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n",
-           verb.c_str(), HumanBytes(stats.bytes).c_str(), file_count,
-           file_count == 1 ? "" : "s", stats.seconds, rate / 1.0e9,
-           rate * 8 / 1.0e9, NameOf(transport));
+    std::printf(
+        "%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n",
+        verb.c_str(), HumanBytes(stats.bytes).c_str(), file_count,
+        file_count == 1 ? "" : "s", stats.seconds, rate / 1.0e9,
+        rate * 8 / 1.0e9, NameOf(transport));
   }
   PrintRetries(stats.retries);
 }

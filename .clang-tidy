@@ -13,7 +13,6 @@ Checks: >
   bugprone-*,
   -bugprone-easily-swappable-parameters,
   -bugprone-exception-escape,
-  cert-err58-cpp,
   cppcoreguidelines-avoid-non-const-global-variables,
   cppcoreguidelines-init-variables,
   cppcoreguidelines-macro-usage,
@@ -55,6 +54,10 @@ Checks: >
 WarningsAsErrors: '*'
 HeaderFilterRegex: '/(src|tests)/[^/]*(/[^/]*)?\.h$'
 CheckOptions:
+  # The C interfaces of RDMA want zeros in what their masks don't mention.
+  bugprone-invalid-enum-default-initialization.IgnoredEnums: 'ibv_.*;mlx5dv_.*'
+  # It gets the end of the text, too.
+  bugprone-suspicious-stringview-data-usage.AllowedCallees: '::std::from_chars'
   bugprone-unused-return-value.AllowCastToVoid: true
   # Symbols of <curl/curl.h> and <infiniband/verbs.h> come from headers that
   # these include. What POSIX adds to the C library is also in the C++ headers.

@@ -152,19 +152,23 @@ StoreReply ErrorReply(int status, const std::string& code) {
 
 // Reduces the reply for a whole object to the range that was asked for.
 StoreReply ReplyWithRange(const StoreReply& whole, const std::string& range) {
-  uint64_t first = 0;
-  uint64_t last = 0;
-  if (std::sscanf(range.c_str(), "bytes=%" SCNu64 "-%" SCNu64, &first, &last) !=
-          2 ||
-      first >= whole.body.size()) {
+  constexpr std::string_view kUnit = "bytes=";
+  std::optional<uint64_t> first;
+  std::optional<uint64_t> last;
+  const std::vector<std::string> ends = Split(range, '-');
+  if (ends.size() == 2 && ends[0].starts_with(kUnit)) {
+    first = ParseByteCount(ends[0].substr(kUnit.size()));
+    last = ParseByteCount(ends[1]);
+  }
+  if (!first || !last || *first >= whole.body.size()) {
     return ErrorReply(416, "InvalidRange");
   }
   StoreReply reply = whole;
   reply.status = 206;
-  reply.body = whole.body.substr(first, last - first + 1);
+  reply.body = whole.body.substr(*first, *last - *first + 1);
   reply.headers["Content-Range"] =
-      StrFormat("bytes %" PRIu64 "-%" PRIu64 "/%zu", first,
-                first + reply.body.size() - 1, whole.body.size());
+      StrFormat("bytes %" PRIu64 "-%" PRIu64 "/%zu", *first,
+                *first + reply.body.size() - 1, whole.body.size());
   return reply;
 }
 

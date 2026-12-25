@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Usage: faults_test s3://bucket/prefix/ [nics]
+#include "hardware/faults.h"
 #include "hardware/hardware_tests.h"
 #include "options.h"
 #include "s3_url.h"

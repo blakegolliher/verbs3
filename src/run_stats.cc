@@ -16,17 +16,17 @@ void PrintRetries(const RetryStats& stats) {
   if (stats.retries == 0) {
     return;
   }
-  printf("%" PRIu64 " request%s had to be retried", stats.requests,
-         stats.requests == 1 ? "" : "s");
+  std::printf("%" PRIu64 " request%s had to be retried", stats.requests,
+              stats.requests == 1 ? "" : "s");
   if (stats.retries > stats.requests) {
-    printf(", %" PRIu64 " times in all", stats.retries);
+    std::printf(", %" PRIu64 " times in all", stats.retries);
   }
-  printf(":\n");
+  std::printf(":\n");
   for (const std::string& reason : stats.reasons) {
-    printf("  %s\n", reason.c_str());
+    std::printf("  %s\n", reason.c_str());
   }
   if (stats.retries > stats.reasons.size()) {
-    printf("  ...\n");
+    std::printf("  ...\n");
   }
 }
 

@@ -2,11 +2,15 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // What cp does when the disk fails: it names the file and the cause, and leaves
-// what was at the destination as it was.
+// what was at the destination as it was. And what Ctrl-C does right before the
+// end of a command.
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <cstddef>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -20,6 +24,7 @@
 #include "support/file_failures.h"
 #include "support/temporary_directory.h"
 #include "support/testing.h"
+#include "sync.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -42,7 +47,13 @@ class Fixture {
   std::string ReadFile() const { return directory().Read("file"); }
   std::string ReadObject() const { return store_.objects().at("object"); }
 
-  void Copy(const std::string& from, const std::string& to) {
+  void Copy(const std::string& from, const std::string& to) const {
+    RunCp(MakeOptions(from, to));
+  }
+  void Upload() const { Copy(FilePath(), kObject); }
+  void Download() const { Copy(kObject, FilePath()); }
+
+  Options MakeOptions(const std::string& from, const std::string& to) const {
     Options options;
     options.arguments = {from, to};
     options.endpoints = "http://127.0.0.1:" + std::to_string(store_.port());
@@ -50,10 +61,8 @@ class Fixture {
     options.threads = 1;
     options.concurrency = 3;
     options.part_size = kPart;
-    RunCp(options);
+    return options;
   }
-  void Upload() { Copy(FilePath(), kObject); }
-  void Download() { Copy(kObject, FilePath()); }
 
   // Returns whether nothing but the file is in the directory.
   bool HasNoOtherFiles() const {
@@ -162,6 +171,32 @@ TEST(InterruptCountsUntilTheFileIsPublished) {
       testing::OutputOf([&fixture] { fixture.Download(); });
   EXPECT(fixture.ReadFile() == newer);
   EXPECT(output.find("Downloaded " + HumanBytes(kPart)) != std::string::npos);
+  interrupted = false;
+}
+
+// If there is nothing to upload, Ctrl-C counts until the end.
+TEST(InterruptCountsAlsoIfEverythingIsSkipped) {
+  Fixture fixture;
+  fixture.store().Put("file", fixture.data());
+  // Before the date that the store has for its objects.
+  const timespec times[] = {{.tv_sec = 1, .tv_nsec = 0},
+                            {.tv_sec = 1, .tv_nsec = 0}};
+  EXPECT_EQ(utimensat(AT_FDCWD, fixture.FilePath().c_str(), times, 0), 0);
+  Options options =
+      fixture.MakeOptions(fixture.directory().path(), "s3://bucket/");
+  options.skip_unchanged = true;
+  const std::string output =
+      testing::OutputOf([&options] { EXPECT_EQ(RunSync(options), 0); });
+  EXPECT(output.find("Nothing to upload.") != std::string::npos);
+
+  // After the listing, sync looks at each file once more, and there is only
+  // one. So nothing else but the end follows.
+  fixture.store().set_faults([](const StoreRequest& /*request*/) {
+    BeforeFileCall(FileCall::kFstat, [] { interrupted = true; });
+    return Fault();
+  });
+  EXPECT_ERROR(RunSync(options), "interrupted");
+  EXPECT_EQ(fixture.store().Count("PUT"), 0U);
   interrupted = false;
 }
 

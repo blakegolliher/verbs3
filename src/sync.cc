@@ -85,19 +85,19 @@ size_t CountWrongObjects(const FileSet& files, S3Connection& connection,
         stored ? "stored with " + std::to_string(*stored) +
                      " bytes instead of " + std::to_string(file.state.size)
                : "missing in the bucket";
-    fprintf(stderr, "verbs3: %s%s is %s\n", to.key.c_str(), file.name.c_str(),
-            problem.c_str());
+    std::fprintf(stderr, "verbs3: %s%s is %s\n", to.key.c_str(),
+                 file.name.c_str(), problem.c_str());
   }
   return wrong;
 }
 
 void PrintSkipped(const FileSet& files, size_t unchanged) {
   for (const std::string& name : files.skipped()) {
-    printf("Skipped %s\n", name.c_str());
+    std::printf("Skipped %s\n", name.c_str());
   }
   if (unchanged > 0) {
-    printf("Skipped %zu unchanged file%s\n", unchanged,
-           unchanged == 1 ? "" : "s");
+    std::printf("Skipped %zu unchanged file%s\n", unchanged,
+                unchanged == 1 ? "" : "s");
   }
 }
 
@@ -124,7 +124,7 @@ int RunSync(const Options& options) {
   ThrowIfInterrupted();
   const size_t file_count = files.files().size();
   if (file_count == 0) {
-    printf("Nothing to upload.\n");
+    std::printf("Nothing to upload.\n");
     return 0;
   }
 
@@ -137,8 +137,8 @@ int RunSync(const Options& options) {
         StrFormat("%zu of %zu objects are missing or have the wrong size",
                   wrong, file_count));
   }
-  printf("Verified: all %zu objects are listed with the right size.\n",
-         file_count);
+  std::printf("Verified: all %zu objects are listed with the right size.\n",
+              file_count);
   return 0;
 }
 

@@ -311,14 +311,15 @@ void UploadSource::Abandoned(const Task& task) {
 void UploadSource::ReportInDoubt() const noexcept {
   const size_t named = std::min(files_in_doubt_.size(), kMaxNamed);
   for (size_t i = 0; i < named; ++i) {
-    fprintf(stderr,
-            "verbs3: it is unknown whether the upload of s3://%s/%s "
-            "succeeded. Check the object before you use it.\n",
-            to_.bucket.c_str(), uploads_[files_in_doubt_[i]]->key().c_str());
+    std::fprintf(stderr,
+                 "verbs3: it is unknown whether the upload of s3://%s/%s "
+                 "succeeded. Check the object before you use it.\n",
+                 to_.bucket.c_str(),
+                 uploads_[files_in_doubt_[i]]->key().c_str());
   }
   if (files_in_doubt_.size() > named) {
-    fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
-            files_in_doubt_.size() - named);
+    std::fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
+                 files_in_doubt_.size() - named);
   }
 }
 
@@ -331,10 +332,11 @@ void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
         continue;
       }
       if (upload->outcome_unknown()) {
-        fprintf(stderr,
-                "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n",
-                to_.bucket.c_str(), upload->key().c_str(),
-                upload->upload_id().c_str());
+        std::fprintf(
+            stderr,
+            "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n",
+            to_.bucket.c_str(), upload->key().c_str(),
+            upload->upload_id().c_str());
         continue;
       }
       if (!connection) {
@@ -344,8 +346,8 @@ void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
       Abort(*upload, *connection);
     }
   } catch (const std::exception& e) {
-    fprintf(stderr, "verbs3: could NOT abort all unfinished uploads: %s\n",
-            e.what());
+    std::fprintf(stderr, "verbs3: could NOT abort all unfinished uploads: %s\n",
+                 e.what());
   }
 }
 
@@ -354,11 +356,12 @@ void UploadSource::Abort(const FileUpload& upload,
   const char* const key = upload.key().c_str();
   const std::string& id = upload.upload_id();
   if (AbortUpload(connection, to_.bucket, upload.key(), id)) {
-    fprintf(stderr, "verbs3: aborted the unfinished upload of %s\n", key);
+    std::fprintf(stderr, "verbs3: aborted the unfinished upload of %s\n", key);
   } else {
-    fprintf(stderr,
-            "verbs3: could NOT abort the upload of s3://%s/%s, upload ID %s\n",
-            to_.bucket.c_str(), key, id.c_str());
+    std::fprintf(
+        stderr,
+        "verbs3: could NOT abort the upload of s3://%s/%s, upload ID %s\n",
+        to_.bucket.c_str(), key, id.c_str());
   }
 }
 
@@ -382,7 +385,7 @@ RunStats UploadFiles(const Options& options, const Session& session,
     const Progress progress{"Uploading", workload.bytes, sizes.size()};
     return RunTransfer(options, session, engine, source, progress);
   } catch (...) {
-    printf("\n");
+    std::printf("\n");
     source.ReportInDoubt();
     source.AbortUnfinished(session.s3());
     throw;

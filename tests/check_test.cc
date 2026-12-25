@@ -40,7 +40,7 @@ class Fixture {
                       .parent = {.bucket = "bucket", .key = "test/"},
                       .verbose = 0,
                       .sysfs = sysfs_},
-                     /*index=*/0);
+                     /*path_index=*/0);
   }
 
  private:

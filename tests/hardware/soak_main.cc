@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "hardware/hardware_tests.h"
+#include "hardware/soak.h"
 #include "options.h"
 #include "s3_url.h"
 #include "session.h"

@@ -29,8 +29,7 @@ class Error : public std::runtime_error {
 [[noreturn]] void ThrowSystemError(int error, const std::string& what);
 
 // Formats like printf().
-std::string StrFormat(const char* format, ...)
-    __attribute__((format(printf, 1, 2)));
+[[gnu::format(printf, 1, 2)]] std::string StrFormat(const char* format, ...);
 
 // Returns text such as "1.0 MiB" for 1048576.
 std::string HumanBytes(uint64_t bytes);

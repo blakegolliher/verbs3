@@ -17,7 +17,7 @@ void RequireUnversionedBucket(S3Connection& connection,
                               const std::string& prefix) {
   const VersioningStatus status = GetVersioningStatus(connection, bucket);
   if (!status.known) {
-    printf(
+    std::printf(
         "Note: can't find out whether s3://%s keeps old versions of its "
         "objects (%s). If it does, some of those whose names start with "
         "s3://%s/%s can be left after this test.\n",

@@ -47,7 +47,7 @@ void LogRequest(const Task& task, const S3Response& response,
     text +=
         "\n" + response.request_head + response.response_head + response.body;
   }
-  puts(text.c_str());
+  std::puts(text.c_str());
 }
 
 }  // namespace verbs3

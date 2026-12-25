@@ -394,10 +394,11 @@ void S3Connection::Pause(double seconds) {
   // So often it looks whether it is cancelled.
   constexpr double kMaxStep = 0.02;
   const double start = Now();
-  const double end = start + seconds;
-  for (double left = seconds; left > 0 && !Cancelled(); left = end - Now()) {
+  double left = seconds;
+  while (left > 0 && !Cancelled()) {
     std::this_thread::sleep_for(
         std::chrono::duration<double>(std::min(left, kMaxStep)));
+    left = start + seconds - Now();
   }
   busy_seconds_ += Now() - start;
 }
