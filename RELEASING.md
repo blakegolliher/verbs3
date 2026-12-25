@@ -17,8 +17,17 @@ archive has passed on a real one.
    ```
    It must end with `ALL PASSED`. It runs `check` on every server address, `bench --compare`, and the
    correctness tests.
-5. Compare the throughput with the table in the README. Look into it if it is more than 3% lower.
-6. Publish: `gh release edit v0.2.1 --draft=false`
+5. Run what that script leaves out, from a checkout of the tag. The first command copies 10 GiB with the binary of
+   the archive, and needs 30 GiB of space in the scratch directory. The others are built from the source, so they test
+   the engine, but not the archive:
+   ```bash
+   mkdir release && tar -xzf verbs3-0.2.1-linux-x86_64.tar.gz -C release --strip-components=1
+   tests/store.sh release/verbs3 s3://mybucket/test /scratch/dir big
+   cmake -S . -B build && cmake --build build -j --target faults_test revoked_test soak_test
+   build/faults_test s3://mybucket/test/ && build/revoked_test s3://mybucket/test/ && build/soak_test s3://mybucket/test/ 600
+   ```
+6. Compare the throughput with the table in the README. Look into it if it is more than 3% lower.
+7. Publish: `gh release edit v0.2.1 --draft=false`
 
 If something fails, delete the draft and the tag, fix it, and start again with a new version number.
 

@@ -65,6 +65,10 @@ jobs:
         run: grep -q "^project(verbs3 VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
       - run: packaging/build.sh
       - run: VERBOSE=1 packaging/verify.sh dist/verbs3-*.tar.gz
+      # With the binary that people download. It has other versions of the libraries than the one of the job "test".
+      - run: sudo apt-get update && sudo apt-get install -y python3-botocore
+      - run: mkdir release && tar -xzf dist/verbs3-*.tar.gz -C release --strip-components=1
+      - run: VERBS3=release/verbs3 python3 tests/cli/run.py
       # A draft, because these runners have no RDMA NIC. See RELEASING.md for what has to happen next.
       - name: Create a draft release
         if: startsWith(github.ref, 'refs/tags/v')
