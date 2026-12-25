@@ -115,9 +115,9 @@ class Fixture {
  public:
   explicit Fixture(Transport transport)
       : transport_(transport), store_(&nic_, ExemptThread) {
-    engine_config_.buffers.threads = kThreads;
-    engine_config_.buffers.concurrency = kConcurrency;
-    engine_config_.buffers.request_size = kSize;
+    engine_config_.buffer_plan.threads = kThreads;
+    engine_config_.buffer_plan.concurrency = kConcurrency;
+    engine_config_.buffer_plan.request_size = kSize;
     engine_config_.retry_delay = [](int /*failures*/) { return 0.001; };
   }
   Fixture(const Fixture&) = delete;

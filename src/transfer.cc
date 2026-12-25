@@ -50,7 +50,7 @@ EngineConfig EngineConfigFor(const Session& session, const Workload& workload) {
   const uint64_t largest_part =
       std::min(workload.part_size, workload.largest_file);
   EngineConfig config;
-  config.buffers = session.Plan(largest_part, workload.parts);
+  config.buffer_plan = session.Plan(largest_part, workload.parts);
   return config;
 }
 
@@ -61,15 +61,15 @@ std::unique_ptr<S3Connection> OpenControlConnection(const Session& session) {
 }
 
 RunStats RunTransfer(const Session& session, Engine& engine, Source& source,
-                     const std::optional<Progress>& progress,
+                     const std::optional<TransferTotals>& totals,
                      const std::string& period) {
   const Options& options = session.options();
   if (options.verbosity == 0) {
-    return engine.Run(source, progress);
+    return engine.Run(source, totals);
   }
   const std::vector<PortCounters> before =
       ReadCounters(session.nics(), options.sysfs);
-  const RunStats stats = engine.Run(source, progress);
+  const RunStats stats = engine.Run(source, totals);
   std::fputs(SlotTimeText(stats).c_str(), stdout);
   const std::vector<PortCounters> after =
       ReadCounters(session.nics(), options.sysfs);
@@ -79,7 +79,7 @@ RunStats RunTransfer(const Session& session, Engine& engine, Source& source,
 }
 
 void PrintSetup(const Session& session, const Engine& engine, double seconds) {
-  const BufferPlan& plan = engine.buffers();
+  const BufferPlan& plan = engine.buffer_plan();
   if (session.options().verbosity > 0) {
     std::fputs(session.About().c_str(), stdout);
   }

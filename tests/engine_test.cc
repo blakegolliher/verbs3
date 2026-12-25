@@ -80,9 +80,9 @@ class ListSource : public Source {
 // Returns a configuration for two requests of up to 1 MiB at the same time.
 EngineConfig MakeSmallConfig() {
   EngineConfig config;
-  config.buffers.threads = 1;
-  config.buffers.concurrency = 2;
-  config.buffers.request_size = kMib;
+  config.buffer_plan.threads = 1;
+  config.buffer_plan.concurrency = 2;
+  config.buffer_plan.request_size = kMib;
   return config;
 }
 
@@ -177,7 +177,7 @@ TEST(LateRdmaReachesNoOtherObject) {
   const Objects objects = {
       {"1", "the first"}, {"2", "the second"}, {"3", "the third"}};
   EngineConfig one_slot = MakeSmallConfig();
-  one_slot.buffers.concurrency = 1;
+  one_slot.buffer_plan.concurrency = 1;
   one_slot.retry_delay = [](int /*failures*/) { return 0.001; };
   for (const Direction direction : {Direction::kUpload, Direction::kDownload}) {
     FakeNic nic;
@@ -320,7 +320,7 @@ TEST(TasksHaveToFitIntoTheBuffer) {
   FakeStore store;
   const S3Config config = store.Config();
   Engine engine(&config, MakeSmallConfig(), nullptr);
-  const size_t size = engine.buffers().BufferSize();
+  const size_t size = engine.buffer_plan().BufferSize();
   store.Put("object", std::string(size, 'x'));
   ImpossibleSource too_long(Direction::kDownload, size + 1);
   EXPECT_ERROR(engine.Run(too_long), "doesn't fit");

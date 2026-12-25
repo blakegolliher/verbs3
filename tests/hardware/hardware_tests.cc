@@ -51,13 +51,13 @@ double ParseSeconds(const std::string& text) {
 EngineConfig MakeEngineConfig(const TestTarget& target, int threads,
                               int requests_per_thread, size_t request_size,
                               size_t registrations) {
-  Job job;
-  job.request_size = request_size;
-  job.threads = threads;
-  job.concurrency = requests_per_thread;
-  job.registrations = target.nics->size() * registrations;
+  BufferDemand demand;
+  demand.request_size = request_size;
+  demand.threads = threads;
+  demand.concurrency = requests_per_thread;
+  demand.registrations = target.nics->size() * registrations;
   EngineConfig config;
-  config.buffers = PlanBuffers(job, CurrentMemoryLimits());
+  config.buffer_plan = PlanBuffers(demand, CurrentMemoryLimits());
   return config;
 }
 

@@ -47,43 +47,44 @@ struct Room {
   uint64_t AtMost() const { return std::min(in_memory, in_locked_memory); }
 };
 
-Room RoomFor(const Job& job, const MemoryLimits& limits) {
-  const uint64_t size = BufferSizeFor(job.request_size);
+Room RoomFor(const BufferDemand& demand, const MemoryLimits& limits) {
+  const uint64_t size = BufferSizeFor(demand.request_size);
   Room room;
   room.in_memory = limits.available / 10 * 9 / size;
   room.in_half_of_memory = limits.available / 2 / size;
-  if (job.registrations > 0 && limits.lockable != UINT64_MAX) {
+  if (demand.registrations > 0 && limits.lockable != UINT64_MAX) {
     const uint64_t queues =
-        std::min(limits.lockable, job.registrations * kNicQueueBytes);
+        std::min(limits.lockable, demand.registrations * kNicQueueBytes);
     room.in_locked_memory =
         (limits.lockable - queues) /
-        (job.registrations * TransferBuffer::RegisteredBytes(size));
+        (demand.registrations * TransferBuffer::RegisteredBytes(size));
   }
   return room;
 }
 
 // Returns how many requests each thread has in flight if nothing limits it.
-uint64_t FastestConcurrency(const Job& job, uint64_t threads) {
+uint64_t FastestConcurrency(const BufferDemand& demand, uint64_t threads) {
   const uint64_t bytes_per_round =
-      threads * std::max<uint64_t>(job.request_size, 1);
+      threads * std::max<uint64_t>(demand.request_size, 1);
   return std::clamp(kFastestBytesInFlight / bytes_per_round, kLeastConcurrency,
                     kMostConcurrency);
 }
 
 // Returns how many requests each thread has in flight. That is what the user
 // chose, even if there is no room for it, or else what fits.
-int ConcurrencyFor(const Job& job, uint64_t threads, const Room& room) {
-  uint64_t concurrency = static_cast<uint64_t>(job.concurrency);
-  if (job.concurrency == 0) {
+int ConcurrencyFor(const BufferDemand& demand, uint64_t threads,
+                   const Room& room) {
+  uint64_t concurrency = static_cast<uint64_t>(demand.concurrency);
+  if (demand.concurrency == 0) {
     // One of those that fit is for the replacement of another.
     const uint64_t with_replacement =
         std::max<uint64_t>(room.AtMost() / threads, 2) - 1;
     concurrency =
-        std::min({FastestConcurrency(job, threads),
+        std::min({FastestConcurrency(demand, threads),
                   room.in_half_of_memory / threads, with_replacement});
   }
   const uint64_t useful =
-      DivideRoundingUp(std::max<uint64_t>(job.requests, 1), threads);
+      DivideRoundingUp(std::max<uint64_t>(demand.requests, 1), threads);
   return static_cast<int>(std::max<uint64_t>(1, std::min(concurrency, useful)));
 }
 
@@ -99,8 +100,8 @@ std::string MemoryLimit(const MemoryLimits& limits) {
 }
 
 // Returns the error for a plan that has no room.
-Error NoRoomError(const BufferPlan& plan, const Job& job, const Room& room,
-                  const MemoryLimits& limits) {
+Error NoRoomError(const BufferPlan& plan, const BufferDemand& demand,
+                  const Room& room, const MemoryLimits& limits) {
   const std::string buffers =
       StrFormat("%zu buffers (threads x concurrency) of ", plan.slots()) +
       HumanBytes(plan.BufferSize());
@@ -112,10 +113,11 @@ Error NoRoomError(const BufferPlan& plan, const Job& job, const Room& room,
   }
   return Error(buffers +
                StrFormat(", registered with %zu NIC%s, need ",
-                         job.registrations, job.registrations == 1 ? "" : "s") +
-               HumanBytes(plan.Bytes() * job.registrations) +
+                         demand.registrations,
+                         demand.registrations == 1 ? "" : "s") +
+               HumanBytes(plan.Bytes() * demand.registrations) +
                " of locked memory, and " +
-               HumanBytes(job.registrations * kNicQueueBytes) +
+               HumanBytes(demand.registrations * kNicQueueBytes) +
                " for queues, but " + LockLimit(limits) + hint);
 }
 
@@ -145,34 +147,35 @@ uint32_t PartCount(uint64_t file_size, uint64_t part_size) {
 
 size_t BufferPlan::BufferSize() const { return BufferSizeFor(request_size); }
 
-BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits) {
-  if (job.request_size > kMaxTokenBytes) {
+BufferPlan PlanBuffers(const BufferDemand& demand, const MemoryLimits& limits) {
+  if (demand.request_size > kMaxTokenBytes) {
     throw Error(std::string("a request can carry at most ") +
                 kMaxTokenBytesText);
   }
-  const Room room = RoomFor(job, limits);
-  const uint64_t most_threads = std::min(
-      static_cast<uint64_t>(job.threads == 0 ? kDefaultThreads : job.threads),
-      std::max<uint64_t>(job.requests, 1));
-  const uint64_t least_threads = job.threads == 0 ? 1 : most_threads;
+  const Room room = RoomFor(demand, limits);
+  const uint64_t most_threads =
+      std::min(static_cast<uint64_t>(demand.threads == 0 ? kDefaultThreads
+                                                         : demand.threads),
+               std::max<uint64_t>(demand.requests, 1));
+  const uint64_t least_threads = demand.threads == 0 ? 1 : most_threads;
 
   BufferPlan plan;
-  plan.request_size = job.request_size;
+  plan.request_size = demand.request_size;
   for (uint64_t threads = most_threads; threads >= least_threads; --threads) {
     plan.threads = static_cast<int>(threads);
-    plan.concurrency = ConcurrencyFor(job, threads, room);
+    plan.concurrency = ConcurrencyFor(demand, threads, room);
     const uint64_t with_replacements = plan.slots() + threads;
     if (with_replacements <= room.AtMost()) {
       break;
     }
   }
   if (plan.slots() > room.AtMost()) {
-    throw NoRoomError(plan, job, room, limits);
+    throw NoRoomError(plan, demand, room, limits);
   }
 
   const uint64_t fastest_slots =
       most_threads *
-      static_cast<uint64_t>(ConcurrencyFor(job, most_threads, Room()));
+      static_cast<uint64_t>(ConcurrencyFor(demand, most_threads, Room()));
   if (plan.slots() < fastest_slots) {
     plan.limit = room.in_locked_memory < room.in_half_of_memory
                      ? LockLimit(limits)

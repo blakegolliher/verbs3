@@ -415,8 +415,8 @@ TEST(NicsCanShareAServer) {
   store.Put("key", std::string(100, 'x'));
   const S3Config config = ConfigFrom(store, {"127.0.0.2", "127.0.0.3"});
   EngineConfig engine_config;
-  engine_config.buffers.threads = 1;
-  engine_config.buffers.concurrency = 8;
+  engine_config.buffer_plan.threads = 1;
+  engine_config.buffer_plan.concurrency = 8;
   Engine engine(&config, engine_config, &nic);
   Downloads source(200);
   engine.Run(source);

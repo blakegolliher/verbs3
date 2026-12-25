@@ -166,9 +166,9 @@ class StrictSource : public Source {
 EngineConfig MakeConfig(double (*retry_delay)(int), int threads = 3,
                         int concurrency = 4) {
   EngineConfig config;
-  config.buffers.threads = threads;
-  config.buffers.concurrency = concurrency;
-  config.buffers.request_size = kSize;
+  config.buffer_plan.threads = threads;
+  config.buffer_plan.concurrency = concurrency;
+  config.buffer_plan.request_size = kSize;
   config.retry_delay = retry_delay;
   return config;
 }

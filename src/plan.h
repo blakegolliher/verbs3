@@ -32,7 +32,7 @@ uint64_t PartSizeFor(uint64_t wanted, uint64_t largest_file);
 uint32_t PartCount(uint64_t file_size, uint64_t part_size);
 
 // What a job needs, and what the user wants for it.
-struct Job {
+struct BufferDemand {
   // The most payload of a single request.
   uint64_t request_size = 0;
   // How many there are in all. UINT64_MAX means that there is no end.
@@ -81,7 +81,7 @@ struct BufferPlan {
 // If possible, there is room for one more buffer per thread. A failed RDMA
 // request needs it for its next attempt, because its old buffer ends only after
 // the new one is registered. Without that room, such a retry can fail.
-BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits);
+BufferPlan PlanBuffers(const BufferDemand& demand, const MemoryLimits& limits);
 
 }  // namespace verbs3
 

@@ -429,10 +429,10 @@ RunStats UploadFiles(const Session& session, const FileSet& files,
 
   UploadSource source(&files, to, workload.part_size);
   try {
-    const Progress progress = {.verb = "Uploading",
-                               .total_bytes = workload.bytes,
-                               .total_files = sizes.size()};
-    return RunTransfer(session, engine, source, progress);
+    const TransferTotals totals = {.verb = "Uploading",
+                                   .total_bytes = workload.bytes,
+                                   .total_files = sizes.size()};
+    return RunTransfer(session, engine, source, totals);
   } catch (...) {
     std::printf("\n");  // Ends the line with the progress.
     source.ReportInDoubt();

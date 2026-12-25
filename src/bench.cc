@@ -133,7 +133,7 @@ std::vector<PhaseResult> RunPhases(const Session& session, Engine& engine,
 // Prints what is going to be measured, and what the setup took.
 void PrintBenchSetup(const Session& session, const Engine& engine,
                      double seconds) {
-  const BufferPlan& plan = engine.buffers();
+  const BufferPlan& plan = engine.buffer_plan();
   const size_t path_count = session.s3().paths.size();
   std::printf(
       "Endpoint: %zu path%s to the server, %d threads x %d requests, %s per "
@@ -197,7 +197,7 @@ int RunBench(const Options& options) {
   RequireUnversionedBucket(*OpenControlConnection(session), url.bucket,
                            BenchSource::PrefixOf(url, setup.seed));
   EngineConfig config;
-  config.buffers = session.Plan(options.part_size);
+  config.buffer_plan = session.Plan(options.part_size);
   Engine engine(&session.s3(), config, session.rdma());
   engine.OpenConnections(url.bucket);
   PrintBenchSetup(session, engine, Now() - start);

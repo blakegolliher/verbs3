@@ -53,7 +53,7 @@ std::unique_ptr<S3Connection> OpenControlConnection(const Session& session);
 // what the NICs counted in `period`. Without it, nothing reads the counters.
 // Throws Error or Interrupted.
 RunStats RunTransfer(const Session& session, Engine& engine, Source& source,
-                     const std::optional<Progress>& progress,
+                     const std::optional<TransferTotals>& totals,
                      const std::string& period = "this run");
 
 // Prints what was set up for a transfer and how many seconds that took.

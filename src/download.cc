@@ -282,9 +282,9 @@ RunStats DownloadObject(const Session& session, const S3Url& from,
   PrintSetup(session, engine, Now() - start);
 
   DownloadSource source(from, *object, path, workload.part_size);
-  const Progress progress = {
+  const TransferTotals totals = {
       .verb = "Downloading", .total_bytes = object->size, .total_files = 1};
-  return RunTransfer(session, engine, source, progress);
+  return RunTransfer(session, engine, source, totals);
 }
 
 }  // namespace verbs3

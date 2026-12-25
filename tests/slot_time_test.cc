@@ -71,9 +71,9 @@ RunStats Run(const Setting& setting) {
   FakeStore store;
   store.set_faults(setting.faults);
   EngineConfig config;
-  config.buffers.threads = 1;
-  config.buffers.concurrency = setting.slots;
-  config.buffers.request_size = 100;
+  config.buffer_plan.threads = 1;
+  config.buffer_plan.concurrency = setting.slots;
+  config.buffer_plan.request_size = 100;
   config.retry_delay = setting.retry_delay;
   const S3Config s3 = store.Config();
   Engine engine(&s3, config, nullptr);
@@ -180,7 +180,7 @@ TEST(WaitingForAnIoThreadIsCounted) {
 TEST(RunsDoNotAddUp) {
   const FakeStore store;
   EngineConfig config;
-  config.buffers.request_size = 100;
+  config.buffer_plan.request_size = 100;
   const S3Config s3 = store.Config();
   Engine engine(&s3, config, nullptr);
   Uploads slow(

@@ -12,8 +12,8 @@
 
 namespace verbs3 {
 
-// What there is to do.
-struct Progress {
+// How much there is to transfer.
+struct TransferTotals {
   // Such as "Uploading".
   std::string verb;
   uint64_t total_bytes = 0;
@@ -24,8 +24,8 @@ struct Progress {
 // a second, otherwise a new line every few seconds.
 class ProgressLine {
  public:
-  // Without a `job`, it never prints anything. `start` is a time of Now().
-  ProgressLine(const std::optional<Progress>& job, double start);
+  // Without `totals`, it never prints anything. `start` is a time of Now().
+  ProgressLine(const std::optional<TransferTotals>& totals, double start);
   ProgressLine(const ProgressLine&) = delete;
   ProgressLine& operator=(const ProgressLine&) = delete;
 
@@ -40,9 +40,8 @@ class ProgressLine {
   std::string Text(uint64_t bytes, size_t files, double current_rate,
                    double average_rate) const;
 
-  const bool has_job_;
-  // Empty without a job.
-  const Progress job_;
+  const bool has_totals_;
+  const TransferTotals totals_;
   const double start_;
   const bool on_terminal_;
   // When the last line was printed, and the bytes that it shows.

@@ -137,13 +137,13 @@ std::string Session::About() const {
 }
 
 BufferPlan Session::Plan(uint64_t request_size, uint64_t requests) const {
-  Job job;
-  job.request_size = request_size;
-  job.requests = requests;
-  job.threads = options_.threads;
-  job.concurrency = options_.concurrency;
-  job.registrations = rdma_ ? nics_.size() : 0;
-  return PlanBuffers(job, CurrentMemoryLimits());
+  BufferDemand demand;
+  demand.request_size = request_size;
+  demand.requests = requests;
+  demand.threads = options_.threads;
+  demand.concurrency = options_.concurrency;
+  demand.registrations = rdma_ ? nics_.size() : 0;
+  return PlanBuffers(demand, CurrentMemoryLimits());
 }
 
 }  // namespace verbs3

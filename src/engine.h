@@ -31,7 +31,7 @@ namespace verbs3 {
 
 // How an engine works, whatever the work is.
 struct EngineConfig {
-  BufferPlan buffers;
+  BufferPlan buffer_plan;
   // Returns how many seconds to wait after so many failed attempts.
   double (*retry_delay)(int failures) = RetryDelay;
 };
@@ -60,11 +60,11 @@ class Engine {
   // objects. Throws Error, or Interrupted after Ctrl-C.
   void OpenConnections(const std::string& bucket);
 
-  // Runs until the source has no more work. With a `progress`, shows it
-  // meanwhile. Throws the first error, or Interrupted after Ctrl-C. The engine
-  // can be used again in every case.
+  // Runs until the source has no more work. With `totals`, shows the
+  // progress meanwhile. Throws the first error, or Interrupted after Ctrl-C.
+  // The engine can be used again in every case.
   RunStats Run(Source& source,
-               const std::optional<Progress>& progress = std::nullopt);
+               const std::optional<TransferTotals>& totals = std::nullopt);
   // Does the same for work that has to be done even after Ctrl-C, but with an
   // end: throws Error if it takes more than so many seconds.
   void CleanUp(Source& source, double seconds);
@@ -77,8 +77,8 @@ class Engine {
   // asked for without that.
   void SetTransport(Transport transport);
 
-  const BufferPlan& buffers() const { return config_.buffers; }
-  size_t slots() const { return config_.buffers.slots(); }
+  const BufferPlan& buffer_plan() const { return config_.buffer_plan; }
+  size_t slots() const { return config_.buffer_plan.slots(); }
   // Returns true if all buffers consist of huge pages.
   bool HasHugePages() const;
 
@@ -101,7 +101,7 @@ class Engine {
 
   // Runs until the source has no more work or a limit is reached. Throws the
   // first error, or Interrupted.
-  RunStats Execute(Source& source, const std::optional<Progress>& progress,
+  RunStats Execute(Source& source, const std::optional<TransferTotals>& totals,
                    const Limits& limits);
   // Returns what the workers and the run have counted.
   RunStats CollectStats(double seconds) const;

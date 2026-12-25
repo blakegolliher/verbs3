@@ -100,7 +100,7 @@ Engine::Engine(const S3Config* s3, const EngineConfig& config, Rdma* rdma)
       config_(config),
       rdma_(rdma),
       transport_(rdma != nullptr ? Transport::kRdma : Transport::kTcp) {
-  const BufferPlan& plan = config_.buffers;
+  const BufferPlan& plan = config_.buffer_plan;
   WorkerConfig worker_config;
   worker_config.s3 = s3_;
   worker_config.rdma = rdma_;
@@ -166,8 +166,9 @@ bool Engine::HasHugePages() const {
 
 // ---- Running ----------------------------------------------------------------
 
-RunStats Engine::Run(Source& source, const std::optional<Progress>& progress) {
-  return Execute(source, progress, {&interrupted, kNoDeadline});
+RunStats Engine::Run(Source& source,
+                     const std::optional<TransferTotals>& totals) {
+  return Execute(source, totals, {&interrupted, kNoDeadline});
 }
 
 void Engine::CleanUp(Source& source, double seconds) {
@@ -175,7 +176,7 @@ void Engine::CleanUp(Source& source, double seconds) {
 }
 
 RunStats Engine::Execute(Source& source,
-                         const std::optional<Progress>& progress,
+                         const std::optional<TransferTotals>& totals,
                          const Limits& limits) {
   if (limits.interrupt != nullptr && *limits.interrupt) {
     throw Interrupted();
@@ -194,7 +195,7 @@ RunStats Engine::Execute(Source& source,
         ++finished;
       });
   run_.Contain([&] {
-    ProgressLine line(progress, start);
+    ProgressLine line(totals, start);
     while (finished < threads.size()) {
       CheckLimits(limits);
       line.Update(BytesDone(), source.files_done());

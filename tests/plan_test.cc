@@ -94,11 +94,11 @@ TEST(PartsAreWholeDiskBlocks) {
 
 // ---- Requests and buffers ----
 
-Job MakeJob(uint64_t request_size, uint64_t requests = UINT64_MAX) {
-  Job job;
-  job.request_size = request_size;
-  job.requests = requests;
-  return job;
+BufferDemand MakeDemand(uint64_t request_size, uint64_t requests = UINT64_MAX) {
+  BufferDemand demand;
+  demand.request_size = request_size;
+  demand.requests = requests;
+  return demand;
 }
 
 // Returns "threads x concurrency".
@@ -106,17 +106,17 @@ std::string Shape(const BufferPlan& plan) {
   return std::to_string(plan.threads) + "x" + std::to_string(plan.concurrency);
 }
 
-std::string Shape(const Job& job, const MemoryLimits& limits) {
-  return Shape(PlanBuffers(job, limits));
+std::string Shape(const BufferDemand& demand, const MemoryLimits& limits) {
+  return Shape(PlanBuffers(demand, limits));
 }
 
 TEST(WithoutLimitsTheRequestSizeDecides) {
-  EXPECT_EQ(Shape(MakeJob(4 * kKib), kPlenty), "8x32");
-  EXPECT_EQ(Shape(MakeJob(16 * kMib), kPlenty), "8x32");
-  EXPECT_EQ(Shape(MakeJob(32 * kMib), kPlenty), "8x16");
-  EXPECT_EQ(Shape(MakeJob(kPart), kPlenty), "8x8");
-  EXPECT_EQ(Shape(MakeJob(kMaxTokenBytes), kPlenty), "8x8");
-  EXPECT_EQ(PlanBuffers(MakeJob(kPart), kPlenty).limit, "");
+  EXPECT_EQ(Shape(MakeDemand(4 * kKib), kPlenty), "8x32");
+  EXPECT_EQ(Shape(MakeDemand(16 * kMib), kPlenty), "8x32");
+  EXPECT_EQ(Shape(MakeDemand(32 * kMib), kPlenty), "8x16");
+  EXPECT_EQ(Shape(MakeDemand(kPart), kPlenty), "8x8");
+  EXPECT_EQ(Shape(MakeDemand(kMaxTokenBytes), kPlenty), "8x8");
+  EXPECT_EQ(PlanBuffers(MakeDemand(kPart), kPlenty).limit, "");
 }
 
 TEST(SmallJobsGetFewerBuffers) {
@@ -127,7 +127,7 @@ TEST(SmallJobsGetFewerBuffers) {
                {9, "8x2"},  {15, "8x2"}, {16, "8x2"}, {17, "8x3"},
                {63, "8x8"}, {64, "8x8"}, {65, "8x8"}};
   for (const auto& test_case : cases) {
-    EXPECT_EQ(Shape(MakeJob(kPart, test_case.requests), kPlenty),
+    EXPECT_EQ(Shape(MakeDemand(kPart, test_case.requests), kPlenty),
               test_case.shape);
   }
 }
@@ -148,10 +148,10 @@ TEST(WhatTheUserChoseIsAMaximumForSmallJobs) {
                {5, 1000, 9, "5x1", 640}, {9, 3, 3, "3x3", 1152},
                {9, 0, 1, "8x1", 1024},   {9, 4, 0, "4x3", 1536}};
   for (const auto& test_case : cases) {
-    Job job = MakeJob(kPart, test_case.requests);
-    job.threads = test_case.threads;
-    job.concurrency = test_case.concurrency;
-    const BufferPlan plan = PlanBuffers(job, kPlenty);
+    BufferDemand demand = MakeDemand(kPart, test_case.requests);
+    demand.threads = test_case.threads;
+    demand.concurrency = test_case.concurrency;
+    const BufferPlan plan = PlanBuffers(demand, kPlenty);
     EXPECT_EQ(Shape(plan), test_case.shape);
     EXPECT_EQ(plan.Bytes(), test_case.mib * kMib);
     EXPECT_EQ(plan.limit, "");  // It isn't the memory that is short.
@@ -170,79 +170,79 @@ TEST(BuffersAreWholeHugePages) {
                {kMaxTokenBytes, 4 * kGib}};
   for (const auto& test_case : cases) {
     const BufferPlan plan =
-        PlanBuffers(MakeJob(test_case.request_size, 3), kPlenty);
+        PlanBuffers(MakeDemand(test_case.request_size, 3), kPlenty);
     EXPECT_EQ(plan.BufferSize(), test_case.buffer_size);
     EXPECT_EQ(plan.Bytes(), 3 * test_case.buffer_size);
   }
   for (const uint64_t request : {kMaxTokenBytes + 1, UINT64_MAX}) {
-    EXPECT_ERROR(PlanBuffers(MakeJob(request, 3), kPlenty), "request");
+    EXPECT_ERROR(PlanBuffers(MakeDemand(request, 3), kPlenty), "request");
   }
 }
 
 TEST(AutomaticPlansShrinkToTheLockedMemory) {
-  Job job = MakeJob(4 * kKib);
-  job.registrations = 1;
+  BufferDemand demand = MakeDemand(4 * kKib);
+  demand.registrations = 1;
   // One buffer per thread stays free, for the one that replaces a failed one.
-  EXPECT_EQ(Shape(job, {kGib, 8 * kMib}), "1x2");
-  EXPECT_EQ(Shape(job, {kGib, 3 * kMib}), "1x1");
-  EXPECT_EQ(Shape(job, {1024 * kGib, 64 * kMib}), "8x2");
-  EXPECT_CONTAINS(PlanBuffers(job, {kGib, 8 * kMib}).limit, "ulimit -l");
-  job.registrations = 2;  // Every NIC locks the memory once more.
-  EXPECT_EQ(Shape(job, {kGib, 13 * kMib}), "1x2");
-  EXPECT_EQ(Shape(job, {kGib, 5 * kMib}), "1x1");
-  job.registrations = 0;  // TCP needs no locked memory.
-  EXPECT_EQ(Shape(job, {1024 * kGib, 0}), "8x32");
+  EXPECT_EQ(Shape(demand, {kGib, 8 * kMib}), "1x2");
+  EXPECT_EQ(Shape(demand, {kGib, 3 * kMib}), "1x1");
+  EXPECT_EQ(Shape(demand, {1024 * kGib, 64 * kMib}), "8x2");
+  EXPECT_CONTAINS(PlanBuffers(demand, {kGib, 8 * kMib}).limit, "ulimit -l");
+  demand.registrations = 2;  // Every NIC locks the memory once more.
+  EXPECT_EQ(Shape(demand, {kGib, 13 * kMib}), "1x2");
+  EXPECT_EQ(Shape(demand, {kGib, 5 * kMib}), "1x1");
+  demand.registrations = 0;  // TCP needs no locked memory.
+  EXPECT_EQ(Shape(demand, {1024 * kGib, 0}), "8x32");
 }
 
 TEST(AutomaticPlansUseHalfOfTheMemory) {
-  const Job job = MakeJob(kPart);
-  EXPECT_EQ(Shape(job, {16 * kGib, UINT64_MAX}), "8x8");
-  EXPECT_EQ(Shape(job, {8 * kGib, UINT64_MAX}), "8x4");
-  EXPECT_EQ(Shape(job, {kGib, UINT64_MAX}), "3x1");
-  EXPECT_EQ(Shape(job, {150 * kMib, UINT64_MAX}), "1x1");
-  EXPECT_CONTAINS(PlanBuffers(job, {8 * kGib, UINT64_MAX}).limit, "memory");
+  const BufferDemand demand = MakeDemand(kPart);
+  EXPECT_EQ(Shape(demand, {16 * kGib, UINT64_MAX}), "8x8");
+  EXPECT_EQ(Shape(demand, {8 * kGib, UINT64_MAX}), "8x4");
+  EXPECT_EQ(Shape(demand, {kGib, UINT64_MAX}), "3x1");
+  EXPECT_EQ(Shape(demand, {150 * kMib, UINT64_MAX}), "1x1");
+  EXPECT_CONTAINS(PlanBuffers(demand, {8 * kGib, UINT64_MAX}).limit, "memory");
 }
 
 TEST(WhatTheUserChoseIsKeptOrRefused) {
-  Job job = MakeJob(4 * kKib);
-  job.registrations = 1;
-  job.threads = 2;
+  BufferDemand demand = MakeDemand(4 * kKib);
+  demand.registrations = 1;
+  demand.threads = 2;
   const MemoryLimits tight = {kGib, 8 * kMib};
-  EXPECT_EQ(Shape(job, tight), "2x1");
-  job.threads = 3;
-  EXPECT_EQ(Shape(job, tight), "3x1");
-  job.threads = 4;  // The queues of the NIC need a little too.
-  EXPECT_ERROR(PlanBuffers(job, tight), "ulimit -l");
-  job.threads = 1;
-  job.concurrency = 3;
-  EXPECT_EQ(Shape(job, tight), "1x3");
-  job.concurrency = 4;
-  EXPECT_ERROR(PlanBuffers(job, tight),
+  EXPECT_EQ(Shape(demand, tight), "2x1");
+  demand.threads = 3;
+  EXPECT_EQ(Shape(demand, tight), "3x1");
+  demand.threads = 4;  // The queues of the NIC need a little too.
+  EXPECT_ERROR(PlanBuffers(demand, tight), "ulimit -l");
+  demand.threads = 1;
+  demand.concurrency = 3;
+  EXPECT_EQ(Shape(demand, tight), "1x3");
+  demand.concurrency = 4;
+  EXPECT_ERROR(PlanBuffers(demand, tight),
                "need 8.0 MiB of locked memory, and 64.0 KiB for queues, "
                "but `ulimit -l` allows only 8.0 MiB");
-  job.threads = 0;  // Then only the threads give way.
-  job.concurrency = 2;
-  EXPECT_EQ(Shape(job, tight), "1x2");
-  job.concurrency = 128;
-  EXPECT_ERROR(PlanBuffers(job, tight), "ulimit -l");
-  job.registrations = 0;
-  EXPECT_EQ(Shape(job, tight), "3x128");
-  job.concurrency = 1024;
-  EXPECT_ERROR(PlanBuffers(job, tight), "of memory is available");
+  demand.threads = 0;  // Then only the threads give way.
+  demand.concurrency = 2;
+  EXPECT_EQ(Shape(demand, tight), "1x2");
+  demand.concurrency = 128;
+  EXPECT_ERROR(PlanBuffers(demand, tight), "ulimit -l");
+  demand.registrations = 0;
+  EXPECT_EQ(Shape(demand, tight), "3x128");
+  demand.concurrency = 1024;
+  EXPECT_ERROR(PlanBuffers(demand, tight), "of memory is available");
 }
 
 TEST(NothingFitsIntoNoMemory) {
-  Job job = MakeJob(1);
-  EXPECT_ERROR(PlanBuffers(job, {0, UINT64_MAX}), "of memory is available");
-  EXPECT_ERROR(PlanBuffers(job, {2 * kMib, UINT64_MAX}), "is available");
-  job.registrations = 1;
-  EXPECT_ERROR(PlanBuffers(job, {kGib, 0}), "ulimit -l");
-  EXPECT_ERROR(PlanBuffers(job, {kGib, 2 * kMib}), "ulimit -l");
+  BufferDemand demand = MakeDemand(1);
+  EXPECT_ERROR(PlanBuffers(demand, {0, UINT64_MAX}), "of memory is available");
+  EXPECT_ERROR(PlanBuffers(demand, {2 * kMib, UINT64_MAX}), "is available");
+  demand.registrations = 1;
+  EXPECT_ERROR(PlanBuffers(demand, {kGib, 0}), "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(demand, {kGib, 2 * kMib}), "ulimit -l");
 }
 
 // Returns many jobs with every combination of these properties.
-std::vector<Job> ManyJobs() {
-  std::vector<Job> jobs;
+std::vector<BufferDemand> ManyDemands() {
+  std::vector<BufferDemand> demands;
   for (const uint64_t request_size :
        {uint64_t{0}, kPage, 3 * kMib, kPart, kMaxTokenBytes}) {
     for (const uint64_t requests :
@@ -250,17 +250,17 @@ std::vector<Job> ManyJobs() {
       for (const int threads : {0, 1, 2, 7, 1024}) {
         for (const int concurrency : {0, 1, 5, 1024}) {
           for (const size_t registrations : {0U, 1U, 2U, 9U}) {
-            jobs.push_back({.request_size = request_size,
-                            .requests = requests,
-                            .threads = threads,
-                            .concurrency = concurrency,
-                            .registrations = registrations});
+            demands.push_back({.request_size = request_size,
+                               .requests = requests,
+                               .threads = threads,
+                               .concurrency = concurrency,
+                               .registrations = registrations});
           }
         }
       }
     }
   }
-  return jobs;
+  return demands;
 }
 
 std::vector<MemoryLimits> ManyLimits() {
@@ -274,61 +274,63 @@ std::vector<MemoryLimits> ManyLimits() {
   return limits;
 }
 
-bool FitsIntoMemory(const BufferPlan& plan, const Job& job,
+bool FitsIntoMemory(const BufferPlan& plan, const BufferDemand& demand,
                     const MemoryLimits& limits) {
   const uint64_t locked = plan.slots() *
                           TransferBuffer::RegisteredBytes(plan.BufferSize()) *
-                          job.registrations;
+                          demand.registrations;
   return plan.Bytes() <= limits.available / 10 * 9 && locked <= limits.lockable;
 }
 
 // Returns true if the plan has no more threads and slots than the job can use,
 // and as many as the user asked for otherwise.
-bool SuitsTheJob(const BufferPlan& plan, const Job& job) {
+bool SuitsTheDemand(const BufferPlan& plan, const BufferDemand& demand) {
   if (plan.threads < 1 || plan.concurrency < 1) {
     return false;
   }
-  const uint64_t requests = std::max<uint64_t>(1, job.requests);
+  const uint64_t requests = std::max<uint64_t>(1, demand.requests);
   const auto threads = static_cast<uint64_t>(plan.threads);
   const auto concurrency = static_cast<uint64_t>(plan.concurrency);
-  const auto wanted_threads = static_cast<uint64_t>(job.threads);
-  const auto wanted_concurrency = static_cast<uint64_t>(job.concurrency);
+  const auto wanted_threads = static_cast<uint64_t>(demand.threads);
+  const auto wanted_concurrency = static_cast<uint64_t>(demand.concurrency);
   const uint64_t useful_concurrency = (requests - 1) / threads + 1;
   const uint64_t unused =
       plan.slots() - std::min<uint64_t>(plan.slots(), requests);
   return threads <= requests && unused < threads &&
-         (job.threads == 0 || threads == std::min(wanted_threads, requests)) &&
-         (job.concurrency == 0 ||
+         (demand.threads == 0 ||
+          threads == std::min(wanted_threads, requests)) &&
+         (demand.concurrency == 0 ||
           concurrency == std::min(wanted_concurrency, useful_concurrency));
 }
 
 // Returns true if nobody but verbs3 decides about the size of this plan, and a
 // single request would fit.
-bool CouldBeSmaller(Job job, const MemoryLimits& limits) {
-  if (job.threads != 0 || job.concurrency != 0) {
+bool CouldBeSmaller(BufferDemand demand, const MemoryLimits& limits) {
+  if (demand.threads != 0 || demand.concurrency != 0) {
     return false;
   }
-  job.requests = 1;
-  return testing::ErrorOf([&] { PlanBuffers(job, limits); }).empty();
+  demand.requests = 1;
+  return testing::ErrorOf([&] { PlanBuffers(demand, limits); }).empty();
 }
 
 TEST(PlansKeepEveryLimit) {
   size_t plans = 0;
   size_t refusals = 0;
-  for (const Job& job : ManyJobs()) {
+  for (const BufferDemand& demand : ManyDemands()) {
     for (const MemoryLimits& limits : ManyLimits()) {
       BufferPlan plan;
       const std::string error =
-          testing::ErrorOf([&] { plan = PlanBuffers(job, limits); });
+          testing::ErrorOf([&] { plan = PlanBuffers(demand, limits); });
       if (!error.empty()) {
         ++refusals;
-        EXPECT_OR_SAY(!CouldBeSmaller(job, limits),
+        EXPECT_OR_SAY(!CouldBeSmaller(demand, limits),
                       "a smaller plan is possible, but: " + error);
         continue;
       }
       ++plans;
-      EXPECT_OR_SAY(FitsIntoMemory(plan, job, limits) && SuitsTheJob(plan, job),
-                    "this plan breaks a limit: " + Shape(plan));
+      EXPECT_OR_SAY(
+          FitsIntoMemory(plan, demand, limits) && SuitsTheDemand(plan, demand),
+          "this plan breaks a limit: " + Shape(plan));
     }
   }
   EXPECT(plans > 1000);
@@ -340,10 +342,10 @@ TEST(PlansKeepEveryLimit) {
 TEST(ThePlannedBuffersCanBeLocked) {
   DropPrivilege(CAP_IPC_LOCK);
   SetLockLimit(8 * kMib);
-  Job job = MakeJob(4 * kKib);
-  job.threads = 2;
-  job.registrations = 1;
-  const BufferPlan plan = PlanBuffers(job, CurrentMemoryLimits());
+  BufferDemand demand = MakeDemand(4 * kKib);
+  demand.threads = 2;
+  demand.registrations = 1;
+  const BufferPlan plan = PlanBuffers(demand, CurrentMemoryLimits());
   EXPECT(plan.slots() >= 2);
   EXPECT(plan.slots() <= 4);
   std::vector<std::unique_ptr<Mapping>> buffers;
@@ -361,9 +363,9 @@ TEST(ThePlannedBuffersCanBeLocked) {
 }
 
 // Uploads and downloads whose first attempts all fail.
-class FailingJob : public Source {
+class FailingSource : public Source {
  public:
-  explicit FailingJob(Direction direction) : direction_(direction) {}
+  explicit FailingSource(Direction direction) : direction_(direction) {}
 
   bool Next(Task& task, char* buffer) override {
     const size_t index = next_++;
@@ -395,7 +397,7 @@ class FailingJob : public Source {
   std::atomic<size_t> finished_{0};
 };
 
-// Runs FailingJob in both directions with a plan for one limit of the locked
+// Runs FailingSource in both directions with a plan for one limit of the locked
 // memory, on a NIC that enforces another one.
 void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
   std::mutex mutex;
@@ -411,17 +413,17 @@ void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
     }
     return fault;
   });
-  Job job = MakeJob(4096);
-  job.threads = 3;
-  job.registrations = 1;
+  BufferDemand demand = MakeDemand(4096);
+  demand.threads = 3;
+  demand.registrations = 1;
   EngineConfig config;
-  config.buffers = PlanBuffers(job, {kGib, planned_limit});
+  config.buffer_plan = PlanBuffers(demand, {kGib, planned_limit});
   config.retry_delay = [](int) { return 0.001; };
   const S3Config s3 = store.Config();
   Engine engine(&s3, config, &nic);
-  EXPECT_EQ(engine.slots(), config.buffers.slots());
+  EXPECT_EQ(engine.slots(), config.buffer_plan.slots());
   for (const Direction direction : {Direction::kUpload, Direction::kDownload}) {
-    FailingJob source(direction);
+    FailingSource source(direction);
     EXPECT(engine.Run(source).retries.requests > 0);
   }
 }
