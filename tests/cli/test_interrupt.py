@@ -525,7 +525,27 @@ class FailedCleanup(InterruptTest):
         self.assert_failed(result, "no parts today\n$")
         self.assertRegex(
             result.err,
-            "could NOT abort the upload of s3://bucket/a, upload ID id-")
+            "could NOT abort the upload of s3://bucket/a, upload ID id-.*"
+            "no aborts either\n")
+
+    def test_abort_that_does_not_help_is_reported(self):
+        """Tests a server that says yes to every abort, and does nothing."""
+
+        def hook(request):
+            if "partNumber" in request.query:
+                return fake_s3.error(403, "AccessDenied", "no parts today")
+            if request.method == "DELETE":
+                return fake_s3.Reply(204)
+            return None
+
+        self.store.hook = hook
+        result = self.tcp("cp", self.file(), "s3://bucket/a", "--part-size",
+                          "5M")
+        self.assert_failed(result, "no parts today\n$")
+        self.assertRegex(
+            result.err,
+            "could NOT abort the upload of s3://bucket/a, upload ID id-.*"
+            "still has the upload\n")
 
 
 if __name__ == "__main__":

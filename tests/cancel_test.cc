@@ -82,16 +82,15 @@ TEST(DeadlinesEndEverything) {
   const S3Config config = store.Config();
   S3Connection connection(&config, 0);
   connection.CancelAt(Now() + 0.3);
-  bool is_aborted = true;
   // Without the deadline, this takes 10 rounds of 2 seconds.
-  const double seconds = SecondsFor(
-      [&] { is_aborted = AbortUpload(connection, "bucket", "key", "id"); });
-  EXPECT(!is_aborted);
+  const double seconds = SecondsFor([&] {
+    EXPECT_ERROR(AbortUpload(connection, "bucket", "key", "id"), "HTTP 503");
+  });
   EXPECT_LT(seconds, 1);
   EXPECT_EQ(store.Count("DELETE"), 2U);
 
   const size_t before = store.log().size();
-  EXPECT(!AbortUpload(connection, "bucket", "key", "id"));
+  EXPECT_ERROR(AbortUpload(connection, "bucket", "key", "id"), "no time left");
   EXPECT_EQ(store.log().size(), before);
 }
 

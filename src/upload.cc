@@ -226,9 +226,10 @@ class UploadSource : public Source {
  private:
   // Counts the file with this index as uploaded.
   void EndFile(size_t index);
-  // Aborts one multipart upload, and tells the user what became of it. Throws
-  // Error if there is not even a request.
-  void Abort(const FileUpload& upload, S3Connection& connection) const;
+  // Aborts one multipart upload, and tells the user what became of it. Opens
+  // the connection if there is none yet.
+  void Abort(const FileUpload& upload, const S3Config& s3,
+             std::unique_ptr<S3Connection>& connection) const noexcept;
 
   const FileSet* const files_;
   const S3Url to_;  // The key is the beginning of every key.
@@ -337,44 +338,41 @@ void UploadSource::ReportInDoubt() const noexcept {
 }
 
 void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
-  try {
-    // Another connection than those of the engine, which goes on after Ctrl-C.
-    std::unique_ptr<S3Connection> connection;
-    for (const std::unique_ptr<FileUpload>& upload : uploads_) {
-      if (!upload || upload->upload_id().empty()) {
-        continue;
-      }
-      if (upload->outcome_unknown()) {
-        std::fprintf(
-            stderr,
-            "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n",
-            to_.bucket.c_str(), upload->key().c_str(),
-            upload->upload_id().c_str());
-        continue;
-      }
-      if (!connection) {
-        connection = std::make_unique<S3Connection>(&s3, /*index=*/0);
-        connection->CancelAt(Now() + kAbortSeconds);
-      }
-      Abort(*upload, *connection);
+  std::unique_ptr<S3Connection> connection;
+  for (const std::unique_ptr<FileUpload>& upload : uploads_) {
+    if (!upload || upload->upload_id().empty()) {
+      continue;
     }
-  } catch (const std::exception& e) {
-    std::fprintf(stderr, "verbs3: could NOT abort all unfinished uploads: %s\n",
-                 e.what());
+    if (upload->outcome_unknown()) {
+      std::fprintf(
+          stderr, "verbs3: left the upload of s3://%s/%s alone, upload ID %s\n",
+          to_.bucket.c_str(), upload->key().c_str(),
+          upload->upload_id().c_str());
+      continue;
+    }
+    Abort(*upload, s3, connection);
   }
 }
 
-void UploadSource::Abort(const FileUpload& upload,
-                         S3Connection& connection) const {
+void UploadSource::Abort(
+    const FileUpload& upload, const S3Config& s3,
+    std::unique_ptr<S3Connection>& connection) const noexcept {
   const char* const key = upload.key().c_str();
-  const std::string& id = upload.upload_id();
-  if (AbortUpload(connection, to_.bucket, upload.key(), id)) {
+  const char* const id = upload.upload_id().c_str();
+  // Each upload has to be tried, so a failure must not leave this function.
+  try {
+    if (!connection) {
+      // Unlike those of the engine, this one goes on after Ctrl-C.
+      connection = std::make_unique<S3Connection>(&s3, /*index=*/0);
+      connection->CancelAt(Now() + kAbortSeconds);
+    }
+    AbortUpload(*connection, to_.bucket, upload.key(), upload.upload_id());
     std::fprintf(stderr, "verbs3: aborted the unfinished upload of %s\n", key);
-  } else {
+  } catch (const std::exception& e) {
     std::fprintf(
         stderr,
-        "verbs3: could NOT abort the upload of s3://%s/%s, upload ID %s\n",
-        to_.bucket.c_str(), key, id.c_str());
+        "verbs3: could NOT abort the upload of s3://%s/%s, upload ID %s: %s\n",
+        to_.bucket.c_str(), key, id, e.what());
   }
 }
 

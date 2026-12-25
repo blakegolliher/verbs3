@@ -415,12 +415,13 @@ void CompleteUpload(S3Connection& connection, const std::string& bucket,
   }
 }
 
-bool AbortUpload(S3Connection& connection, const std::string& bucket,
+void AbortUpload(S3Connection& connection, const std::string& bucket,
                  const std::string& key, const std::string& id) {
   constexpr int kMaxRounds = 10;
   constexpr double kPauseSeconds = 0.2;
   S3Request request = MakeRequest("DELETE", bucket, key);
   request.query = {{"uploadId", id}};
+  std::string problem = "there was no time left for it";
   // A part that was in flight can still land after the abort, so this looks
   // whether something is left, and aborts again.
   for (int round = 1; round <= kMaxRounds && !connection.Cancelled(); ++round) {
@@ -429,15 +430,23 @@ bool AbortUpload(S3Connection& connection, const std::string& bucket,
     const bool was_accepted =
         abort.answer == Answer::kSuccess || abort.response.status == 404;
     request.method = "GET";  // This is ListParts.
-    const int found = Perform(connection, request).response.status;
+    const Operation listing = Perform(connection, request);
+    const int found = listing.response.status;
     // Looking needs a permission of its own. Without it, a second abort has to
     // be enough.
     if (found == 404 || (found == 403 && was_accepted && round > 1)) {
-      return true;
+      return;
+    }
+    if (!was_accepted) {
+      problem = abort.error;
+    } else if (listing.answer == Answer::kSuccess) {
+      problem = "the server accepted that, but still has the upload";
+    } else {
+      problem = "it is unknown whether it is gone: " + listing.error;
     }
     connection.Pause(kPauseSeconds);
   }
-  return false;
+  throw Error(problem);
 }
 
 }  // namespace verbs3

@@ -103,10 +103,9 @@ void CompleteUpload(S3Connection& connection, const std::string& bucket,
                     const std::string& key, const std::string& id,
                     const std::vector<std::string>& etags);
 
-// Deletes the parts of an unfinished multipart upload. Returns true if nothing
-// is left of it, or false if that isn't sure. Throws Error only if there is not
-// even a request.
-bool AbortUpload(S3Connection& connection, const std::string& bucket,
+// Deletes the parts of an unfinished multipart upload. Returns as soon as
+// nothing is left of it. Throws Error with the reason if that isn't sure.
+void AbortUpload(S3Connection& connection, const std::string& bucket,
                  const std::string& key, const std::string& id);
 
 }  // namespace verbs3
