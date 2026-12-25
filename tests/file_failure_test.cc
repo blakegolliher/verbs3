@@ -139,6 +139,17 @@ TEST(DownloadsWorkWithoutReservedSpace) {
   }
 }
 
+// The name of the temporary file is longer than the final one, but no name can
+// have more than 255 bytes.
+TEST(DownloadsWorkWithTheLongestPossibleName) {
+  Fixture fixture;
+  fixture.store().Put("object", "data");
+  const std::string name(NAME_MAX, 'x');
+  fixture.Copy(kObject, fixture.directory().PathOf(name));
+  EXPECT_EQ(fixture.directory().Read(name), "data");
+  EXPECT_EQ(fixture.directory().Names().size(), 2U);
+}
+
 TEST(DirectoriesThatCannotBeReadAreNamed) {
   const TemporaryDirectory directory;
   FailFileCalls(FileCall::kOpenAt, EACCES);

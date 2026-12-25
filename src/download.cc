@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +37,16 @@
 
 namespace verbs3 {
 namespace {
+
+// Returns another path in the same directory, for the content of the file until
+// it is complete.
+std::string TemporaryPathFor(const std::string& final_path) {
+  const std::string name = BaseName(final_path);
+  const std::string ending = ".verbs3-" + std::to_string(getpid());
+  // A name can have at most NAME_MAX bytes, and the final one may need them.
+  return final_path.substr(0, final_path.size() - name.size()) +
+         name.substr(0, NAME_MAX - ending.size()) + ending;
+}
 
 // A file that gets its final name only when it is complete. The destructor
 // deletes it if it never came to that.
@@ -76,7 +87,7 @@ class TemporaryFile {
 
 TemporaryFile::TemporaryFile(const std::string& final_path, uint64_t size)
     : final_path_(final_path),
-      path_(final_path + ".verbs3-" + std::to_string(getpid())),
+      path_(TemporaryPathFor(final_path)),
       size_(size),
       descriptor_(OpenAt(AT_FDCWD, path_, O_RDWR | O_CREAT | O_EXCL, 0666)) {
   if (!descriptor_.is_open()) {
