@@ -47,7 +47,8 @@ struct Options {
 
 // Throws Error for everything that isn't clear: options that don't exist or
 // that the command doesn't have, values that are missing, wrong or not
-// expected, and options that contradict each other. Nothing is ignored.
+// expected, and options that contradict each other. If an option is there more
+// than once, the last one counts. Nothing else is ignored.
 Options ParseArguments(const std::vector<std::string>& arguments);
 
 std::string Usage();  // what --help prints

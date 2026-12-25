@@ -56,6 +56,11 @@ TEST(SizesHaveBinaryUnits) {
 }
 
 TEST(OtherSizesAreRefused) {
+  const std::string digits(400, '9');
+  EXPECT_ERROR(ParseSize(digits), "too large");
+  EXPECT_ERROR(ParseSize(digits + ".5M"), "too large");
+  EXPECT_ERROR(ParseSize("0." + std::string(400, '0') + "1M"),
+               "less than one byte");
   for (const char* text : {"",
                            " ",
                            "M",
@@ -239,6 +244,15 @@ TEST(ContradictionsAreRefused) {
   EXPECT(ParseBench({"--compare", "--transport=tcp", "--transport=rdma"})
              .UsesRdma());
   EXPECT(!ParseBench({"--transport=tcp"}).UsesRdma());
+
+  // They would do nothing.
+  for (const char* option : {"--traffic-class=105", "--dc-key=0x1"}) {
+    EXPECT_ERROR(ParseCp({"--transport=tcp", option}), "only for RDMA");
+    EXPECT_ERROR(ParseCp({option, "--transport=tcp"}), "only for RDMA");
+    EXPECT(ParseCp({option}).UsesRdma());
+    EXPECT(ParseBench({option, "--compare"}).UsesRdma());
+  }
+  EXPECT_EQ(ParseCp({"--transport=tcp", "--nics=mlx5_0"}).nics, "mlx5_0");
 }
 
 TEST(PartSizesFitTheCommand) {

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 
@@ -93,7 +94,8 @@ uint64_t ParseSize(const std::string& text) {
         *whole <= std::numeric_limits<uint64_t>::max() >> found->bits) {
       bytes = *whole << found->bits;
     }
-  } else if (const double value = std::ldexp(std::stod(number), found->bits);
+  } else if (const double value =
+                 std::ldexp(std::strtod(number.c_str(), nullptr), found->bits);
              value < std::ldexp(1.0, 64)) {
     bytes = static_cast<uint64_t>(value);
   }
@@ -164,7 +166,8 @@ enum Users : unsigned {
   kSync = 4,
   kBench = 8,
   kTransfers = kCp | kSync | kBench,
-  kAll = kCheck | kTransfers
+  kAll = kCheck | kTransfers,
+  kOnlyRdma = 16  // has no meaning for TCP
 };
 
 unsigned BitOf(Command command) {
@@ -208,11 +211,11 @@ constexpr OptionInfo kOptions[] = {
     {"--duration", kBench, true,
      [](Options& o, Text v) { o.duration = ParseNumber(v, 1, 86400); }},
     {"--nics", kAll, true, [](Options& o, Text v) { o.nics = v; }},
-    {"--traffic-class", kAll, true,
+    {"--traffic-class", kAll | kOnlyRdma, true,
      [](Options& o, Text v) {
        o.rdma_settings.traffic_class = ParseNumber(v, 0, 255);
      }},
-    {"--dc-key", kAll, true,
+    {"--dc-key", kAll | kOnlyRdma, true,
      [](Options& o, Text v) { o.rdma_settings.dc_key = ParseKey(v); }},
     {"-v", kAll, false,
      [](Options& o, Text) { o.verbose = std::max(o.verbose, 1); }},
@@ -234,6 +237,10 @@ void CheckCombination(const Options& o, const CommandInfo& command,
     if (!(option->users & BitOf(o.command))) {
       throw Error(std::string(option->name) + " is not an option of " +
                   command.name);
+    }
+    if ((option->users & kOnlyRdma) && !o.UsesRdma()) {
+      throw Error(std::string(option->name) +
+                  " is only for RDMA, so --transport tcp contradicts it");
     }
   }
   if (o.args.size() != command.arguments) {
