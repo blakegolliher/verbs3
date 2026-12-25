@@ -233,13 +233,13 @@ TEST(PlansKeepEveryLimit) {
                             job.registrations;
     bool ok = plan.Bytes() <= limits.available / 10 * 9 &&
               locked <= limits.lockable && plan.threads >= 1 &&
-              plan.concurrency >= 1 && uint64_t(plan.threads) <= requests;
+              plan.concurrency >= 1 && static_cast<uint64_t>(plan.threads) <= requests;
     if (job.threads != 0) {
-      ok &= uint64_t(plan.threads) == std::min<uint64_t>(job.threads, requests);
+      ok &= static_cast<uint64_t>(plan.threads) == std::min<uint64_t>(job.threads, requests);
     }
     if (job.concurrency != 0) {
       const uint64_t useful = (requests - 1) / plan.threads + 1;
-      ok &= uint64_t(plan.concurrency) ==
+      ok &= static_cast<uint64_t>(plan.concurrency) ==
             std::min<uint64_t>(job.concurrency, useful);
     }
     if (!ok) {

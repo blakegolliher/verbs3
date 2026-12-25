@@ -95,7 +95,8 @@ static Operation Perform(S3Conn& c, const S3Request& req, const std::string& exp
         op.response = c.Run(req);
         op.attempts++;
         Judge(op, expected_root);
-        op.unclear |= op.answer == Answer::kUnclear;
+        if(op.answer == Answer::kUnclear)
+            op.unclear = true;
         const bool again = op.answer == Answer::kTransientError || op.answer == Answer::kUnclear;
         if(!again || op.attempts == kAttempts || c.Cancelled())
             break;
@@ -155,7 +156,7 @@ static std::string UrlDecode(const std::string& s)
         const char* const end = digits.data() + digits.size();
         if(digits.size() != 2 || std::from_chars(digits.data(), end, value, 16).ptr != end)
             throw Error("the name '" + s + "' is not encoded correctly");
-        out += char(value);
+        out += static_cast<char>(value);
         i += 2;
     }
     return out;

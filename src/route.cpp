@@ -97,7 +97,7 @@ std::vector<Nic> FollowRoutes(std::vector<Path>& servers, const std::vector<Nic>
     for(Path& path : paths) {
         path.source = local_address(path.ip);
         const auto known = std::find_if(nics.begin(), nics.end(), [&](const Nic& n) { return n.ipv4 == path.source; });
-        path.nic = size_t(known - nics.begin());
+        path.nic = static_cast<size_t>(known - nics.begin());
         if(known != nics.end())
             continue;
         const Nic* const nic = FindAddress(path.source, available);

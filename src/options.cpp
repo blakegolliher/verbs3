@@ -48,7 +48,7 @@ std::string Usage()
         "Output:\n"
         "  -v, -vv            explain the RDMA side; -vv adds full headers\n"
         "  -h, --help         this text\n",
-        kDefaultThreads, (unsigned long long)(Options().part_size / kMib), Options().duration, kDefaultDcKey);
+        kDefaultThreads, static_cast<unsigned long long>((Options().part_size / kMib)), Options().duration, kDefaultDcKey);
 }
 
 // ---- values -------------------------------------------------------------------------------------
@@ -77,7 +77,7 @@ uint64_t ParseSize(const std::string& text)
         if(whole && *whole <= std::numeric_limits<uint64_t>::max() >> found->bits)
             bytes = *whole << found->bits;
     } else if(const double value = std::ldexp(std::stod(number), found->bits); value < std::ldexp(1.0, 64)) {
-        bytes = uint64_t(value);
+        bytes = static_cast<uint64_t>(value);
     }
     if(!bytes)
         throw not_a_size("too large");
@@ -89,7 +89,7 @@ uint64_t ParseSize(const std::string& text)
 static int ParseNumber(const std::string& text, int min, int max)
 {
     const std::optional<uint64_t> number = ParseByteCount(text); // digits only
-    if(!number || *number < uint64_t(min) || *number > uint64_t(max))
+    if(!number || *number < static_cast<uint64_t>(min) || *number > static_cast<uint64_t>(max))
         throw Error(StrFormat("'%s' is not a whole number from %d to %d", text.c_str(), min, max));
     return int(*number);
 }
@@ -101,7 +101,7 @@ static uint32_t ParseKey(const std::string& text)
     const char* const allowed = hex ? "0123456789abcdefABCDEF" : "0123456789";
     if(!digits.empty() && digits.size() <= 10 && digits.find_first_not_of(allowed) == digits.npos)
         if(const unsigned long long key = std::stoull(digits, nullptr, hex ? 16 : 10); key <= UINT32_MAX)
-            return uint32_t(key);
+            return static_cast<uint32_t>(key);
     throw Error("'" + text + "' is not a 32-bit key such as 0xffeeddcc");
 }
 

@@ -44,9 +44,9 @@ struct BufferPlan {
     uint64_t request_size = 0;
     std::string limit; // Empty, or the reason why this is less than what would be fastest
 
-    size_t slots() const { return size_t(threads) * size_t(concurrency); } // requests in flight, each with a buffer
+    size_t slots() const { return static_cast<size_t>(threads) * static_cast<size_t>(concurrency); } // requests in flight, each with a buffer
     size_t BufferSize() const; // more than the request, because it is made of whole huge pages
-    uint64_t Bytes() const { return slots() * uint64_t(BufferSize()); }
+    uint64_t Bytes() const { return slots() * static_cast<uint64_t>(BufferSize()); }
 };
 
 // Keeps what the user chose, or throws Error if that doesn't fit into the limits. What is up to this function gets

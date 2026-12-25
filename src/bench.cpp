@@ -52,8 +52,8 @@ std::optional<CpuTime> ReadCpuTime() noexcept
         rusage u{};
         if(!f || name != "cpu" || getrusage(RUSAGE_SELF, &u) != 0)
             return std::nullopt;
-        const double hz = double(sysconf(_SC_CLK_TCK));
-        const auto sec = [](const timeval& t) { return double(t.tv_sec) + double(t.tv_usec) / 1e6; };
+        const double hz = static_cast<double>(sysconf(_SC_CLK_TCK));
+        const auto sec = [](const timeval& t) { return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_usec) / 1e6; };
         return CpuTime{Now(),
             {(v[0] + v[1]) / hz, v[2] / hz, (v[5] + v[6]) / hz, sec(u.ru_utime) + sec(u.ru_stime)}};
     }
@@ -74,8 +74,8 @@ std::optional<CpuCores> CoresBetween(const std::optional<CpuTime>& a, const std:
 // `time` is called again and again, because it can change when the phase is cancelled.
 template<typename Time> void SleepUntil(Time time)
 {
-    for(double left; (left = time() - Now()) > 0;)
-        usleep(useconds_t(std::clamp(left * 1e6, 1.0, 50000.0)));
+    for(double left = time() - Now(); left > 0; left = time() - Now())
+        usleep(static_cast<useconds_t>(std::clamp(left * 1e6, 1.0, 50000.0)));
 }
 
 // Deletes all objects, or exactly the known versions if there are any

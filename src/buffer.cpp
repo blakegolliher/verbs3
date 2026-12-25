@@ -23,9 +23,10 @@ static char* MapAligned(size_t size)
     void* const raw = MapAnonymous(size + kHugePage);
     if(raw == MAP_FAILED)
         throw Error("cannot allocate a " + HumanBytes(size) + " buffer: " + strerror(errno));
+    const uintptr_t address = reinterpret_cast<uintptr_t>(raw);
     char* const begin = static_cast<char*>(raw);
-    char* const aligned = begin + (RoundUp(uintptr_t(raw), kHugePage) - uintptr_t(raw));
-    const size_t before = size_t(aligned - begin), after = kHugePage - before;
+    char* const aligned = begin + (RoundUp(address, kHugePage) - address);
+    const size_t before = static_cast<size_t>(aligned - begin), after = kHugePage - before;
     if(before)
         munmap(begin, before);
     if(after)

@@ -9,7 +9,7 @@ namespace verbs3 {
 std::string FormatToken(uint64_t addr, uint32_t size, uint32_t rkey, uint16_t lid, uint32_t dctn,
                         const uint8_t gid[16])
 {
-    std::string token = StrFormat("%016llx:%08x:%08x:%04x:%06x:1:", (unsigned long long)addr, size, rkey, lid,
+    std::string token = StrFormat("%016llx:%08x:%08x:%04x:%06x:1:", static_cast<unsigned long long>(addr), size, rkey, lid,
                              dctn & 0xffffff);
     for(int i = 0; i < 16; i++)
         token += StrFormat("%02x", gid[i]);
@@ -33,7 +33,7 @@ bool DecodeToken(const std::string& token, TokenInfo& out)
         return false;
 
     const auto number = [&](int i) { return std::stoull(field[i], nullptr, 16); };
-    out = {number(0), uint32_t(number(1)), uint32_t(number(2)), uint16_t(number(3)), uint32_t(number(4)), field[6]};
+    out = {number(0), static_cast<uint32_t>(number(1)), static_cast<uint32_t>(number(2)), static_cast<uint16_t>(number(3)), static_cast<uint32_t>(number(4)), field[6]};
     return true;
 }
 

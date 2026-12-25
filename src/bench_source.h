@@ -44,7 +44,11 @@ public:
     // From any thread. After Cancel() all of that is over.
     double start_time() const { return start_; }
     double deadline() const { return deadline_; }
-    void Cancel() { start_ = deadline_ = 0; }
+    void Cancel()
+    {
+        start_ = 0;
+        deadline_ = 0;
+    }
 
     // Objects are used in order, again and again. All that may exist in the bucket are the first attempted() ones, no
     // matter in which phase. That includes uploads that failed or got no answer.

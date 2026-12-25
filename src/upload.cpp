@@ -111,7 +111,7 @@ public:
             if(control.Cancelled())
                 return;
             const size_t want = RoundUp(std::min<uint64_t>(kDiskChunk, t.len - got), kDiskBlock);
-            const ssize_t n = pread(f.fd, buf + got, want, off_t(t.offset + got));
+            const ssize_t n = pread(f.fd, buf + got, want, static_cast<off_t>(t.offset + got));
             if(n < 0 && errno == EINTR)
                 continue;
             if(n < 0)
@@ -261,7 +261,7 @@ size_t RemoveUnchanged(FileSet& set, S3Conn& control, const S3Url& to)
         if(!object.key.starts_with(to.key))
             return;
         if(const LocalFile* f = set.Find(object.key.substr(to.key.size())))
-            up_to_date[size_t(f - set.files.data())] =
+            up_to_date[static_cast<size_t>(f - set.files.data())] =
                 object.size == f->state.size && object.modified > f->state.modified.tv_sec;
     });
     // The listing can take minutes. So look at the files again: what changed since then has to be uploaded.
@@ -288,7 +288,7 @@ size_t CountWrongObjects(FileSet& set, S3Conn& control, const S3Url& to)
     ListObjects(control, to.bucket, to.key, [&](const ListedObject& object) {
         if(object.key.starts_with(to.key))
             if(const LocalFile* f = set.Find(object.key.substr(to.key.size())))
-                stored[size_t(f - set.files.data())] = object.size;
+                stored[static_cast<size_t>(f - set.files.data())] = object.size;
     });
     size_t wrong = 0;
     for(size_t i = 0; i < stored.size(); i++) {

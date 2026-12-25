@@ -50,7 +50,8 @@ size_t UnchangedStamps(const char* buf, size_t len, uint64_t seed)
     size_t unchanged = 0;
     EachStamp(len, [&](size_t at, size_t n) {
         const uint64_t v = StampAt(seed, at);
-        unchanged += memcmp(buf + at, &v, n) == 0;
+        if(memcmp(buf + at, &v, n) == 0)
+            unchanged++;
     });
     return unchanged;
 }

@@ -26,8 +26,8 @@ std::string LocalAddressFor(const std::string& server_ip)
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     sockaddr_in me{};
     socklen_t len = sizeof(me);
-    const bool ok = fd >= 0 && connect(fd, (sockaddr*)&to, sizeof(to)) == 0 &&
-        getsockname(fd, (sockaddr*)&me, &len) == 0;
+    const bool ok = fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0 &&
+        getsockname(fd, reinterpret_cast<sockaddr*>(&me), &len) == 0;
     if(fd >= 0)
         close(fd);
     if(!ok)
@@ -86,7 +86,8 @@ static std::string AddressInGid(const std::string& gid)
 std::array<uint8_t, 16> GidOf(const std::string& ipv4)
 {
     std::array<uint8_t, 16> gid{};
-    gid[10] = gid[11] = 0xff;
+    gid[10] = 0xff;
+    gid[11] = 0xff;
     if(inet_pton(AF_INET, ipv4.c_str(), &gid[12]) != 1)
         throw Error("not an IPv4 address: " + ipv4);
     return gid;

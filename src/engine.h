@@ -183,7 +183,7 @@ private:
         std::vector<Slot*> returned; // guarded by mutex; has room for all slots, so adding one can't fail
         SlotSeconds io_seconds;       // guarded by mutex
 
-        size_t count(SlotState state) const { return slots_in[size_t(state)]; }
+        size_t count(SlotState state) const { return slots_in[static_cast<size_t>(state)]; }
         size_t SlotsInIo() const { return count(SlotState::kFilling) + count(SlotState::kDraining); }
         size_t SlotsWithTask() const { return slots.size() - count(SlotState::kIdle); }
     };

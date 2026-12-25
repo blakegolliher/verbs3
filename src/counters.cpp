@@ -65,8 +65,8 @@ std::optional<uint64_t> Increase(const std::optional<uint64_t>& before, const st
     if(*after >= *before)
         return *after - *before;
     // It either passed its last number, or it was reset. If it wasn't even half way, it was reset.
-    if(bits == 32 && *before >= uint64_t(1) << 31)
-        return *after + (uint64_t(1) << 32) - *before;
+    if(bits == 32 && *before >= uint64_t{1} << 31)
+        return *after + (uint64_t{1} << 32) - *before;
     return std::nullopt;
 }
 
@@ -89,7 +89,7 @@ std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics, const std::
         return ports;
     // The driver answers from a cache for `lifespan` milliseconds after each read, which is longer than a small transfer
     // takes. Wait it out to get current values.
-    usleep(useconds_t(2000 * (std::min<uint64_t>(lifespan, 1000) + 5)));
+    usleep(static_cast<useconds_t>(2000 * (std::min<uint64_t>(lifespan, 1000) + 5)));
     for(size_t i = 0; i < ports.size(); i++)
         for(const CounterFile& f : kFiles)
             if(const auto number = ReadNumber(directories[i] + f.directory + "/" + f.name))

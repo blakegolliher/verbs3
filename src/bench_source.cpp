@@ -17,7 +17,7 @@ BenchSource::BenchSource(const S3Url& url, const Setup& setup) :
 
 std::string BenchSource::prefix() const
 {
-    return url_.key + StrFormat("verbs3-bench-%016llx/", (unsigned long long)seed_);
+    return url_.key + StrFormat("verbs3-bench-%016llx/", static_cast<unsigned long long>(seed_));
 }
 
 std::string BenchSource::KeyOf(size_t object) const
@@ -46,7 +46,8 @@ void BenchSource::StartPhase(bool put, double warmup, double seconds)
     in_use_ = put ? capacity_ : written_;
     issued_ = 0;
     for(SlotCounts& s : slots_) {
-        s.ended = s.measured = 0;
+        s.ended = 0;
+        s.measured = 0;
         s.latencies.Clear();
     }
     start_ = clock_() + warmup;

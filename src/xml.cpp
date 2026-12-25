@@ -20,13 +20,15 @@ constexpr std::pair<std::string_view, char> kEntities[] = {
 
 std::string Utf8(uint32_t c)
 {
+    // The six bits from `shift` on, as a byte that continues a character
+    const auto more = [c](int shift) { return static_cast<char>(0x80 | (c >> shift & 63)); };
     if(c < 0x80)
-        return {char(c)};
+        return {static_cast<char>(c)};
     if(c < 0x800)
-        return {char(0xc0 | c >> 6), char(0x80 | (c & 63))};
+        return {static_cast<char>(0xc0 | c >> 6), more(0)};
     if(c < 0x10000)
-        return {char(0xe0 | c >> 12), char(0x80 | (c >> 6 & 63)), char(0x80 | (c & 63))};
-    return {char(0xf0 | c >> 18), char(0x80 | (c >> 12 & 63)), char(0x80 | (c >> 6 & 63)), char(0x80 | (c & 63))};
+        return {static_cast<char>(0xe0 | c >> 12), more(6), more(0)};
+    return {static_cast<char>(0xf0 | c >> 18), more(12), more(6), more(0)};
 }
 
 // Reads from the front of `rest_`. Every function returns false if the document is broken.
@@ -122,7 +124,10 @@ private:
         element.name = name.substr(name.find(':') + 1);
         if(Skip("/>"))
             return true;
-        return Skip(">") && ParseContent(element, depth) && Skip(name) && (SkipSpace(), Skip(">"));
+        if(!Skip(">") || !ParseContent(element, depth) || !Skip(name))
+            return false;
+        SkipSpace();
+        return Skip(">");
     }
 
     // Up to the "</" of the element's own end tag

@@ -34,11 +34,11 @@ std::string StrFormat(const char* fmt, ...)
 std::string HumanBytes(uint64_t n)
 {
     static const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
-    double v = double(n);
+    double v = static_cast<double>(n);
     int u = 0;
     while(v >= 1024 && u < 5)
         v /= 1024, u++;
-    return u ? StrFormat("%.1f %s", v, units[u]) : StrFormat("%llu B", (unsigned long long)n);
+    return u ? StrFormat("%.1f %s", v, units[u]) : StrFormat("%llu B", static_cast<unsigned long long>(n));
 }
 
 std::optional<uint64_t> ParseByteCount(std::string_view s)
@@ -54,7 +54,7 @@ std::optional<uint64_t> ParseByteCount(std::string_view s)
 std::string ToLower(std::string s)
 {
     for(char& c : s)
-        c = char(tolower((unsigned char)c));
+        c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
     return s;
 }
 
@@ -92,7 +92,7 @@ uint64_t LockableMemory()
 void FillRandom(void* buf, size_t len)
 {
     std::random_device rd;
-    std::mt19937_64 rng((uint64_t(rd()) << 32) | rd());
+    std::mt19937_64 rng((static_cast<uint64_t>(rd()) << 32) | rd());
     auto* p = static_cast<unsigned char*>(buf);
     for(size_t i = 0; i < len; i += 8) {
         const uint64_t v = rng();

@@ -46,9 +46,10 @@ static StringMap ReadSection(const std::string& file, const std::string& wanted)
         const std::string line = Trim(raw);
         if(line.empty() || line[0] == '#' || line[0] == ';')
             continue;
-        if(line[0] == '[')
-            inside = Trim(line.substr(1, line.find(']') - 1)) == wanted, group = false;
-        else if(!group || !isspace((unsigned char)raw[0])) {
+        if(line[0] == '[') {
+            inside = Trim(line.substr(1, line.find(']') - 1)) == wanted;
+            group = false;
+        } else if(!group || !isspace(static_cast<unsigned char>(raw[0]))) {
             // A name without a value, like "s3 =", starts a group of indented settings. Those aren't the profile's own.
             const size_t eq = line.find('=');
             const std::string value = eq == line.npos ? "" : Trim(line.substr(eq + 1));
@@ -81,7 +82,7 @@ static Endpoint FindEndpoint(const std::string& url)
     std::set<std::string> ips; // sorted, because DNS servers rotate their answers
     char text[INET_ADDRSTRLEN];
     for(const addrinfo* a = found; a; a = a->ai_next)
-        ips.insert(inet_ntop(AF_INET, &((const sockaddr_in*)a->ai_addr)->sin_addr, text, sizeof text));
+        ips.insert(inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(a->ai_addr)->sin_addr, text, sizeof(text)));
     freeaddrinfo(found);
     e.ips.assign(ips.begin(), ips.end());
     return e;
@@ -110,10 +111,12 @@ S3Config LoadS3Config(const std::string& endpoint, const std::string& profile_fl
         throw Error("no S3 endpoint. Give one on the command line, in AWS_ENDPOINT_URL or as endpoint_url of profile " +
                     profile + " in " + config_file);
     std::istringstream list(urls + ","); // the comma makes getline() see an empty last item too
-    size_t most = 0;
-    for(std::string url; std::getline(list, url, ','); most = std::max(most, cfg.endpoints.back().ips.size()))
+    for(std::string url; std::getline(list, url, ',');)
         cfg.endpoints.push_back(FindEndpoint(Trim(url)));
-    for(size_t i = 0; i < most; i++)
+    size_t most = 0; // addresses of one endpoint
+    for(const Endpoint& endpoint_of_user : cfg.endpoints)
+        most = std::max(most, endpoint_of_user.ips.size());
+    for(size_t i = 0; i < most; i++) // the first address of each, then the second of each, and so on
         for(size_t e = 0; e < cfg.endpoints.size(); e++)
             if(i < cfg.endpoints[e].ips.size())
                 cfg.paths.push_back({e, cfg.endpoints[e].ips[i]});
@@ -152,7 +155,8 @@ static std::string Sha256(const void* data, size_t len)
 static std::string HmacSha256(const std::string& key, const std::string& text)
 {
     unsigned char mac[32];
-    if(!HMAC(EVP_sha256(), key.data(), int(key.size()), (const unsigned char*)text.data(), text.size(), mac, nullptr))
+    const auto* const data = reinterpret_cast<const unsigned char*>(text.data());
+    if(!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data, text.size(), mac, nullptr))
         throw Error("OpenSSL can't calculate HMAC-SHA-256");
     return {mac, mac + 32};
 }
@@ -162,8 +166,8 @@ std::string UriEncode(const std::string& s, bool keep_slash)
     static const std::string kPlain = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     std::string out;
     for(const unsigned char c : s)
-        if(kPlain.find(char(c)) != kPlain.npos || (keep_slash && c == '/'))
-            out += char(c);
+        if(kPlain.find(static_cast<char>(c)) != kPlain.npos || (keep_slash && c == '/'))
+            out += static_cast<char>(c);
         else
             out += {'%', "0123456789ABCDEF"[c >> 4], "0123456789ABCDEF"[c & 15]};
     return out;
@@ -303,7 +307,7 @@ void S3Conn::Append(HeaderList& list, const std::string& line)
 template<typename T> void S3Conn::Set(CURLoption option, T value)
 {
     if(const CURLcode error = curl_easy_setopt(curl_.get(), option, value); error != CURLE_OK)
-        throw Error(StrFormat("libcurl doesn't accept option %d: %s", int(option), curl_easy_strerror(error)));
+        throw Error(StrFormat("libcurl doesn't accept option %d: %s", static_cast<int>(option), curl_easy_strerror(error)));
 }
 
 S3Conn::S3Conn(const S3Config& cfg, size_t index)
@@ -436,7 +440,7 @@ void S3Conn::Configure(const S3Request& req, const Target& target)
     const size_t body_size = upload ? upload->size : 0;
     Set(CURLOPT_HTTPGET, 1L); // also undoes the settings for a body or HEAD
     if(HasBody(req)) {
-        Set(CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(body_size));
+        Set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body_size));
         // libcurl doesn't copy it. Null would make it ask a callback for the data.
         Set(CURLOPT_POSTFIELDS, body_size ? upload->data : "");
     } else if(req.method == "HEAD") {
@@ -446,10 +450,10 @@ void S3Conn::Configure(const S3Request& req, const Target& target)
 
     // Large buffers make TCP fast, but they are a waste for the many requests that have no body
     const auto* const download = std::get_if<HttpDownload>(&req.payload);
-    const long receive_size = download ? long(download->size) : 0;
-    Set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(long(body_size), 64L << 10, 2L << 20));
-    Set(CURLOPT_BUFFERSIZE, std::clamp(receive_size, 16L << 10, long(CURL_MAX_READ_SIZE)));
-    Set(CURLOPT_TIMEOUT_MS, long(60000 + PayloadSize(req.payload) / 10000)); // 10 MB/s
+    const long receive_size = download ? static_cast<long>(download->size) : 0;
+    Set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(static_cast<long>(body_size), 64L << 10, 2L << 20));
+    Set(CURLOPT_BUFFERSIZE, std::clamp(receive_size, 16L << 10, static_cast<long>(CURL_MAX_READ_SIZE)));
+    Set(CURLOPT_TIMEOUT_MS, static_cast<long>(60000 + PayloadSize(req.payload) / 10000)); // 10 MB/s
 }
 
 CURL* S3Conn::Start(const S3Request& req)
@@ -458,7 +462,8 @@ CURL* S3Conn::Start(const S3Request& req)
     request_ = &req;
     response_ = {};
     response_.server_ip = route_.ip;
-    cancel_seen_ = error_buffer_[0] = 0;
+    cancel_seen_ = 0;
+    error_buffer_[0] = '\0';
     callback_failed_ = false;
 
     const std::string key = req.key.empty() ? "" : "/" + UriEncode(req.key, true);
@@ -476,8 +481,10 @@ S3Response S3Conn::Finish(CURLcode result)
         response_.curl_error = "there was not enough memory for the server's answer";
     if(result != CURLE_OK)
         response_.curl_error = FirstSet({response_.curl_error, error_buffer_, curl_easy_strerror(result)});
-    if(response_.status < 200) // the connection broke after a 100 Continue
-        response_.status = 0, response_.headers.clear();
+    if(response_.status < 200) { // the connection broke after a 100 Continue
+        response_.status = 0;
+        response_.headers.clear();
+    }
     if(result == CURLE_INTERFACE_FAILED)
         response_.curl_error = "can't connect from the local address " + route_.source + ": " + response_.curl_error;
     CheckLocalAddress();
@@ -578,7 +585,7 @@ void S3Conn::Pause(double seconds)
 {
     const double start = Now(), end = start + seconds;
     for(double left = seconds; left > 0 && !Cancelled(); left = end - Now())
-        usleep(useconds_t(std::min(left, 0.02) * 1e6) + 1);
+        usleep(static_cast<useconds_t>(std::min(left, 0.02) * 1e6) + 1);
     busy_ += Now() - start;
 }
 

@@ -47,9 +47,9 @@ Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma) :
             throw Error("can't initialize libcurl");
         for(int c = 0; c < plan.concurrency; c++) {
             w->slots.push_back(std::make_unique<Slot>());
-            w->slots.back()->index = size_t(t) * plan.concurrency + c;
+            w->slots.back()->index = static_cast<size_t>(t) * plan.concurrency + c;
         }
-        w->slots_in[size_t(SlotState::kIdle)] = w->slots.size();
+        w->slots_in[static_cast<size_t>(SlotState::kIdle)] = w->slots.size();
         w->returned.reserve(w->slots.size());
         workers_.push_back(std::move(w));
     }
@@ -273,7 +273,7 @@ void Engine::Wait(Worker& w)
         for(auto& s : w.slots)
             if(s->state == SlotState::kBackoff)
                 seconds = std::clamp(s->retry_at - Now(), 0.0, seconds);
-    CheckMulti(curl_multi_poll(w.multi.get(), nullptr, 0, int(seconds * 1000), nullptr), "wait for data");
+    CheckMulti(curl_multi_poll(w.multi.get(), nullptr, 0, static_cast<int>(seconds * 1000), nullptr), "wait for data");
 }
 
 // The end of every run. Normally all slots are idle by now. After a failure or Ctrl-C, this takes them all back:
@@ -306,8 +306,8 @@ void Engine::ShutDown(Worker& w) noexcept
 
 void Engine::Enter(Worker& w, Slot& s, SlotState state)
 {
-    w.slots_in[size_t(s.state)]--;
-    w.slots_in[size_t(state)]++;
+    w.slots_in[static_cast<size_t>(s.state)]--;
+    w.slots_in[static_cast<size_t>(state)]++;
     s.state = state;
 }
 
@@ -379,7 +379,7 @@ void Engine::RequestDone(Worker& w, Slot& s, CURLcode result)
     if(!problem.empty()) {
         const S3Request& q = s.task.req;
         const std::string range = s.task.len ?
-            StrFormat(" (offset %llu, %zu bytes)", (unsigned long long)s.task.offset, s.task.len) : "";
+            StrFormat(" (offset %llu, %zu bytes)", static_cast<unsigned long long>(s.task.offset), s.task.len) : "";
         problem = q.method + " s3://" + q.bucket + "/" + q.key + range + ": " + problem;
         s.failures++;
         if(s.failures < s.task.attempts && Retryable(r, rdma))
@@ -404,7 +404,8 @@ void Engine::Retry(Worker& w, Slot& s, const std::string& problem)
         ReplaceBuffer(s);
     {
         const std::lock_guard lock(mutex_);
-        retries_.requests += s.failures == 1;
+        if(s.failures == 1)
+            retries_.requests++;
         retries_.retries++;
         if(retries_.reasons.size() < 20)
             retries_.reasons.push_back(problem);
@@ -451,7 +452,7 @@ void Engine::LogRequest(const Slot& s, const S3Response& r)
         TokenInfo t;
         if(DecodeToken(rdma->token, t))
             out += StrFormat("\n    token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT 0x%x, GID %s; "
-                        "server verb (inferred): RDMA %s", (unsigned long long)t.addr, (unsigned long long)t.size,
+                        "server verb (inferred): RDMA %s", static_cast<unsigned long long>(t.addr), static_cast<unsigned long long>(t.size),
                 t.rkey, t.lid, t.dctn, t.gid.c_str(), q.method == "PUT" ? "READ" : "WRITE");
         else
             out += "\n    token (not in the documented format): " + rdma->token;
@@ -485,7 +486,7 @@ struct ConnectionSource : Source {
 void PrintProgress(const Progress& p, size_t files, uint64_t bytes, double current, double average, bool tty, bool last)
 {
     std::string line = StrFormat("%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average", p.verb.c_str(),
-        p.total_bytes ? 100.0 * double(bytes) / double(p.total_bytes) : 100.0, HumanBytes(bytes).c_str(),
+        p.total_bytes ? 100.0 * static_cast<double>(bytes) / static_cast<double>(p.total_bytes) : 100.0, HumanBytes(bytes).c_str(),
         HumanBytes(p.total_bytes).c_str(), current / 1e9, average / 1e9);
     line += StrFormat(", %zu/%zu files", files, p.total_files);
     printf(tty ? "\r\033[K%s%s" : "%s%s", line.c_str(), tty && !last ? "" : "\n");
@@ -503,15 +504,15 @@ public:
         const double t = Now();
         if(!progress_ || t - shown_ < (tty_ ? 0.25 : 5))
             return;
-        PrintProgress(*progress_, source_.files_done(), bytes, double(bytes - shown_bytes_) / (t - shown_),
-            double(bytes) / (t - start_), tty_, false);
+        PrintProgress(*progress_, source_.files_done(), bytes, static_cast<double>(bytes - shown_bytes_) / (t - shown_),
+            static_cast<double>(bytes) / (t - start_), tty_, false);
         shown_ = t;
         shown_bytes_ = bytes;
     }
 
     void Finish(uint64_t bytes, double seconds) const
     {
-        const double average = double(bytes) / seconds;
+        const double average = static_cast<double>(bytes) / seconds;
         if(progress_ && tty_)
             PrintProgress(*progress_, source_.files_done(), bytes, average, average, tty_, true);
     }
@@ -531,9 +532,9 @@ void PrintRetries(const RetryStats& stats)
 {
     if(!stats.retries)
         return;
-    printf("%llu request%s had to be retried", (unsigned long long)stats.requests, stats.requests == 1 ? "" : "s");
+    printf("%llu request%s had to be retried", static_cast<unsigned long long>(stats.requests), stats.requests == 1 ? "" : "s");
     if(stats.retries > stats.requests)
-        printf(", %llu times in all", (unsigned long long)stats.retries);
+        printf(", %llu times in all", static_cast<unsigned long long>(stats.retries));
     printf(":\n");
     for(const std::string& reason : stats.reasons)
         printf("  %s\n", reason.c_str());
@@ -547,7 +548,7 @@ std::string SlotTimeText(const RunStats& stats)
         return "";
     const SlotSeconds& s = stats.slot_seconds;
     const double busy = s.queue + s.files + s.control + s.data + s.backoff;
-    const double all = double(stats.slots) * stats.seconds;
+    const double all = static_cast<double>(stats.slots) * stats.seconds;
     const std::pair<double, const char*> parts[] = {
         {s.data, "moved data"},
         {s.files, "read or wrote files"},
@@ -590,7 +591,8 @@ RunStats Engine::Execute(Source& source, const Progress* progress, const CancelF
     retries_ = {};
     for(auto& w : workers_) {
         w->bytes = 0;
-        w->data_seconds = w->backoff_seconds = 0;
+        w->data_seconds = 0;
+        w->backoff_seconds = 0;
         w->io_seconds = {};
     }
     RunStats stats;

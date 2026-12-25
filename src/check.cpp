@@ -43,7 +43,8 @@ std::string Compare(const unsigned char* got, const unsigned char* want)
         return "";
     size_t untouched = 0;
     for(size_t i = 0; i < kSize; i++)
-        untouched += got[i] == kPattern;
+        if(got[i] == kPattern)
+            untouched++;
     if(untouched == kSize)
         return "NO DATA ARRIVED: the server reported success but never wrote to our buffer. "
                "Check that client and server use the same RoCE MTU.";
@@ -57,7 +58,7 @@ public:
         conn_.CancelOn(&interrupted);
         uint64_t id;
         FillRandom(&id, sizeof id);
-        key_ = target_.parent.key + StrFormat("verbs3-check-%016llx", (unsigned long long)id);
+        key_ = target_.parent.key + StrFormat("verbs3-check-%016llx", static_cast<unsigned long long>(id));
         FillRandom(data_.data(), kSize);
     }
 
@@ -217,7 +218,7 @@ private:
             return;
         if(DecodeToken(token, t))
             printf("        token: address 0x%llx, length %llu, rkey 0x%x, LID %u, DCT number 0x%x, GID %s\n",
-                (unsigned long long)t.addr, (unsigned long long)t.size, t.rkey, t.lid, t.dctn, t.gid.c_str());
+                static_cast<unsigned long long>(t.addr), static_cast<unsigned long long>(t.size), t.rkey, t.lid, t.dctn, t.gid.c_str());
         else
             printf("        token (not in the documented format): %s\n", token.c_str());
         printf("        the server is expected to issue RDMA %s (inferred from the protocol)\n",
@@ -243,7 +244,7 @@ private:
             return;
         }
         Result(*bytes >= kSize && *count > 0, what,
-            StrFormat("%s +%s, %s +%llu%s", moved, HumanBytes(*bytes).c_str(), operations, (unsigned long long)*count,
+            StrFormat("%s +%s, %s +%llu%s", moved, HumanBytes(*bytes).c_str(), operations, static_cast<unsigned long long>(*count),
                 *bytes > 2 * kSize ? "  (includes other traffic on this port)" : ""));
     }
 
@@ -282,8 +283,10 @@ int RunCheck(const Options& opt)
         printf("\nPath %zu of %zu: %s://%s at %s, through %s\n", i + 1, n, e.tls ? "https" : "http",
             e.Authority().c_str(), p.ip.c_str(), session.nics[p.nic].ibdev.c_str());
         const CheckResult steps = CheckPath(target, i);
-        bad += steps.failed > 0;
-        unconfirmed += steps.unknown > 0;
+        if(steps.failed > 0)
+            bad++;
+        if(steps.unknown > 0)
+            unconfirmed++;
     }
     if(bad)
         printf("\nRDMA is NOT working%s.\n", bad == n ? "" : StrFormat(" on %zu of %zu paths", bad, n).c_str());

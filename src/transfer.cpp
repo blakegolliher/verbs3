@@ -83,7 +83,7 @@ void PrintSetup(const Options& opt, const Session& s, const Engine& e, double se
 
 void PrintResult(const char* verb, const RunStats& st, Transport transport, size_t files)
 {
-    const double rate = double(st.bytes) / st.seconds;
+    const double rate = static_cast<double>(st.bytes) / st.seconds;
     printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n", verb, HumanBytes(st.bytes).c_str(), files,
         files == 1 ? "" : "s", st.seconds, rate / 1e9, rate * 8 / 1e9, NameOf(transport));
     PrintRetries(st.retries);

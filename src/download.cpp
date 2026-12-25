@@ -30,7 +30,7 @@ public:
     {
         fd_ = OpenDirect(tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
         // Doesn't set errno, but returns the error
-        if(const int error = object_.size ? posix_fallocate(fd_, 0, off_t(object_.size)) : 0) {
+        if(const int error = object_.size ? posix_fallocate(fd_, 0, static_cast<off_t>(object_.size)) : 0) {
             close(fd_);
             unlink(tmp_.c_str());
             ThrowSystemError(error, "cannot reserve " + HumanBytes(object_.size) + " for " + path_.string());
@@ -48,7 +48,7 @@ public:
         const uint64_t part = next_++;
         if(part >= parts_)
             return false;
-        t.part = uint32_t(part);
+        t.part = static_cast<uint32_t>(part);
         t.offset = part * part_size_;
         t.len = std::min(part_size_, object_.size - t.offset);
         t.transfer = Transfer::kDownload;
@@ -80,7 +80,7 @@ public:
         for(size_t put = 0; put < padded;) {
             if(control.Cancelled()) // the object may be entirely in memory by now, with much left to write
                 return;
-            const ssize_t n = pwrite(fd_, buf + put, std::min<uint64_t>(kDiskChunk, padded - put), off_t(t.offset + put));
+            const ssize_t n = pwrite(fd_, buf + put, std::min<uint64_t>(kDiskChunk, padded - put), static_cast<off_t>(t.offset + put));
             if(n < 0 && errno == EINTR)
                 continue;
             if(n <= 0)
@@ -89,7 +89,7 @@ public:
         }
         if(--to_write_)
             return;
-        if(ftruncate(fd_, off_t(object_.size)) || fsync(fd_) || rename(tmp_.c_str(), path_.c_str()))
+        if(ftruncate(fd_, static_cast<off_t>(object_.size)) || fsync(fd_) || rename(tmp_.c_str(), path_.c_str()))
             ThrowSystemError(errno, "cannot finish " + path_.string());
         published_ = true;
     }

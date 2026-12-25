@@ -31,7 +31,7 @@ bool FileState::operator==(const FileState& other) const
 
 static FileState StateOf(const struct stat& st)
 {
-    return {uint64_t(st.st_size), st.st_mtim, st.st_ctim, st.st_dev, st.st_ino};
+    return {static_cast<uint64_t>(st.st_size), st.st_mtim, st.st_ctim, st.st_dev, st.st_ino};
 }
 
 FileState StateOf(const std::string& path)

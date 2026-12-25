@@ -14,12 +14,12 @@ using Value = std::optional<double>;
 
 Value BytesPerSecond(const PhaseResult& r)
 {
-    return r.counts.requests ? Value(double(r.counts.bytes) / r.seconds) : std::nullopt;
+    return r.counts.requests ? Value(static_cast<double>(r.counts.bytes) / r.seconds) : std::nullopt;
 }
 
 Value RequestsPerSecond(const PhaseResult& r)
 {
-    return r.counts.requests ? Value(double(r.counts.requests) / r.seconds) : std::nullopt;
+    return r.counts.requests ? Value(static_cast<double>(r.counts.requests) / r.seconds) : std::nullopt;
 }
 
 Value Milliseconds(const Value& seconds)
@@ -72,8 +72,8 @@ std::string ResultTable(const std::vector<PhaseResult>& results)
     row("  interrupts", 2, Cores([](const CpuCores& c) { return c.interrupts; }));
     row("CPU cores per 10 GB/s", 2, CoresPer10Gb);
     row("CPU cores, verbs3 only", 2, Cores([](const CpuCores& c) { return c.process; }));
-    row("Different objects", 0, [](const PhaseResult& r) { return Value(double(r.counts.objects)); });
-    row("Retries", 0, [](const PhaseResult& r) { return Value(double(r.retries)); });
+    row("Different objects", 0, [](const PhaseResult& r) { return Value(static_cast<double>(r.counts.objects)); });
+    row("Retries", 0, [](const PhaseResult& r) { return Value(static_cast<double>(r.retries)); });
 
     if(std::any_of(results.begin(), results.end(), [](const PhaseResult& r) { return r.retries > 0; }))
         table += "\nThe latency is that of the last attempt of a request. Earlier attempts and the pauses after them are "

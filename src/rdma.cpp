@@ -76,7 +76,7 @@ Device::Device(const Nic& n, const RdmaSettings& settings)
     : nic(n), traffic_class(n.traffic_class >= 0 ? n.traffic_class : std::max(settings.traffic_class, 0)),
       context(OpenDevice(n))
 {
-    const uint8_t port_number = uint8_t(nic.port);
+    const uint8_t port_number = static_cast<uint8_t>(nic.port);
     ibv_port_attr port{};
     if(const int err = ibv_query_port(context.get(), port_number, &port))
         throw NicError(nic, StrFormat("could not query port %d", nic.port), err);
@@ -121,9 +121,9 @@ Device::Device(const Nic& n, const RdmaSettings& settings)
     attr.path_mtu = std::min(port.active_mtu, IBV_MTU_4096);
     attr.ah_attr.is_global = 1;
     attr.ah_attr.port_num = port_number;
-    attr.ah_attr.grh.sgid_index = uint8_t(nic.gid_index);
+    attr.ah_attr.grh.sgid_index = static_cast<uint8_t>(nic.gid_index);
     attr.ah_attr.grh.hop_limit = 64;
-    attr.ah_attr.grh.traffic_class = uint8_t(traffic_class);
+    attr.ah_attr.grh.traffic_class = static_cast<uint8_t>(traffic_class);
     const std::pair<ibv_qp_state, int> steps[] = {
         {IBV_QPS_INIT, IBV_QP_PKEY_INDEX | IBV_QP_PORT | IBV_QP_ACCESS_FLAGS},
         {IBV_QPS_RTR, IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_MIN_RNR_TIMER}, // the NIC assigns the number here
@@ -138,7 +138,7 @@ Device::Device(const Nic& n, const RdmaSettings& settings)
 class Buffer : public RdmaBuffer {
 public:
     Buffer(const std::vector<Device>& devices, void* buf, uint64_t size)
-        : devices_(devices), addr_(uintptr_t(buf)), size_(size)
+        : devices_(devices), addr_(reinterpret_cast<uintptr_t>(buf)), size_(size)
     {
         // Without IBV_ACCESS_RELAXED_ORDERING: the HTTP reply must not overtake the end of the data
         const int access = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE;
@@ -157,9 +157,9 @@ public:
     {
         if(nic >= regions_.size() || length == 0 || length > kMaxTokenBytes || offset > size_ || length > size_ - offset)
             throw Error(StrFormat("no RDMA token for %llu bytes at %llu of a %llu byte buffer through NIC %zu",
-                             (unsigned long long)length, (unsigned long long)offset, (unsigned long long)size_, nic));
+                             static_cast<unsigned long long>(length), static_cast<unsigned long long>(offset), static_cast<unsigned long long>(size_), nic));
         const Device& d = devices_[nic];
-        return FormatToken(addr_ + offset, uint32_t(length), regions_[nic]->rkey, d.lid, d.target->qp_num, d.gid.raw);
+        return FormatToken(addr_ + offset, static_cast<uint32_t>(length), regions_[nic]->rkey, d.lid, d.target->qp_num, d.gid.raw);
     }
 
     void Revoke() override
