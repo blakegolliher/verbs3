@@ -29,6 +29,9 @@ Answer Classify(const S3Response& r) {
     // no connection from this address, and that won't change
     return Answer::kPermanentError;
   }
+  if (!r.sent) {
+    return Answer::kTransientError;
+  }
   // 502 and 504 come from a gateway that got no answer from the server behind
   // it
   if (r.curl != CURLE_OK || r.status == 0 || r.status == 502 ||

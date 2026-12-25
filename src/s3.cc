@@ -9,6 +9,7 @@
 #include <cstring>
 #include <ctime>
 #include <sstream>
+#include <string_view>
 
 #include "protocol.h"
 #include "xml.h"
@@ -185,17 +186,31 @@ void S3Conn::ConfigureConnection() {
   }
 }
 
+// Older versions of libcurl tell only the debug callback about a request, and
+// only once it is sent. So OnSend() can't stop the second one there, but
+// Finish() still discards the answer.
+#if LIBCURL_VERSION_NUM >= 0x075000  // 7.80
+static constexpr bool kDebugCountsSends = false;
+#else
+static constexpr bool kDebugCountsSends = true;
+#endif
+
 void S3Conn::ConfigureCallbacks() {
   for (const CURLoption option : {CURLOPT_HEADERDATA, CURLOPT_WRITEDATA,
                                   CURLOPT_XFERINFODATA, CURLOPT_DEBUGDATA}) {
     Set(option, this);
   }
+#if LIBCURL_VERSION_NUM >= 0x075000
+  Set(CURLOPT_PREREQDATA, this);
+  Set(CURLOPT_PREREQFUNCTION, OnSend);
+#endif
   Set(CURLOPT_HEADERFUNCTION, OnHeader);
   Set(CURLOPT_WRITEFUNCTION, OnBody);
   Set(CURLOPT_XFERINFOFUNCTION, OnProgress);
   Set(CURLOPT_NOPROGRESS, 0L);  // else it isn't called
   Set(CURLOPT_DEBUGFUNCTION, OnDebug);
-  Set(CURLOPT_VERBOSE, cfg_.verbose ? 1L : 0L);  // else it isn't called
+  // else it isn't called
+  Set(CURLOPT_VERBOSE, cfg_.verbose || kDebugCountsSends ? 1L : 0L);
   Set(CURLOPT_ERRORBUFFER, error_buffer_);
 }
 
@@ -340,6 +355,7 @@ CURL* S3Conn::Start(const S3Request& req) {
   response_.server_ip = route_.ip;
   cancel_seen_ = 0;
   error_buffer_[0] = '\0';
+  sends_ = 0;
   callback_failed_ = false;
 
   const std::string key = req.key.empty() ? "" : "/" + UriEncode(req.key, true);
@@ -352,6 +368,13 @@ CURL* S3Conn::Start(const S3Request& req) {
 }
 
 S3Response S3Conn::Finish(CURLcode result) {
+  if (sends_ > 1) {  // an answer to the second one says nothing about the first
+    result = CURLE_GOT_NOTHING;
+    response_ = {};
+    response_.server_ip = route_.ip;
+    response_.curl_error = "the server closed the connection without an answer";
+  }
+  response_.sent = sends_ > 0;
   response_.curl = callback_failed_ ? CURLE_OUT_OF_MEMORY : result;
   if (response_.curl != result) {
     response_.curl_error =
@@ -401,6 +424,15 @@ size_t S3Conn::Contain(Function function) noexcept {
     callback_failed_ = true;
     return 0;  // ends the transfer
   }
+}
+
+// libcurl calls this before it sends a request, and does so again if a
+// connection that worked before closes without an answer. But by then the
+// server can have done what the request asks for, or it is still at it and uses
+// the RDMA buffer.
+int S3Conn::OnSend(void* self, char*, char*, int, int) {
+  S3Conn& c = *static_cast<S3Conn*>(self);
+  return ++c.sends_ > 1;  // true ends the request
 }
 
 size_t S3Conn::OnHeader(char* data, size_t size, size_t count, void* self) {
@@ -485,9 +517,17 @@ void S3Conn::Pause(double seconds) {
 int S3Conn::OnDebug(CURL*, curl_infotype type, char* data, size_t size,
                     void* self) {
   S3Conn& c = *static_cast<S3Conn*>(self);
-  if (type == CURLINFO_HEADER_OUT) {
+  if (type != CURLINFO_HEADER_OUT) {
+    return 0;
+  }
+  const std::string_view text(data, size);
+  // The head can come in several pieces
+  if (kDebugCountsSends && text.starts_with(c.request_->method)) {
+    c.sends_++;
+  }
+  if (c.cfg_.verbose) {
     c.Contain([&] {
-      c.response_.request_head.append(data, size);
+      c.response_.request_head += text;
       return size;
     });
   }

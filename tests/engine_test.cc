@@ -5,6 +5,9 @@
 #include "engine.h"
 
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 #include "support/fake_nic.h"
@@ -108,6 +111,46 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
   EXPECT_ERROR(engine.Run(download), "it ignored the RDMA token");
   EXPECT_EQ(store.Count("GET"), 1u);
   EXPECT_EQ(upload.finished() + download.finished(), 0u);
+}
+
+// W08.02: a server can still be at work on a request whose connection has
+// closed. That must not reach the buffer of another object.
+TEST(LateRdmaReachesNoOtherObject) {
+  FakeNic nic;
+  FakeStore store(&nic);
+  std::map<std::string, std::string> objects = {
+      {"1", "the first"}, {"2", "the second"}, {"3", "the third"}};
+  const S3Config config = store.Config();
+  EngineConfig one_slot = SmallEngine();
+  one_slot.buffers.concurrency = 1;
+  one_slot.retry_delay = [](int) { return 0.001; };
+  for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
+    std::mutex mutex;
+    std::optional<TokenInfo> lost;
+    std::optional<size_t> late_bytes;
+    store.set_faults([&](const StoreRequest& request) {
+      const std::lock_guard lock(mutex);
+      TokenInfo token;
+      EXPECT(DecodeToken(request.headers.at("x-amz-rdma-token"), token));
+      Fault fault;
+      if (request.key == "2" && !lost) {
+        lost = token;
+        fault.apply = false;
+        fault.answer = false;
+      } else if (request.key == "3" && lost) {
+        late_bytes = transfer == Transfer::kUpload ? nic.Read(*lost).size()
+                                                   : nic.Write(*lost, "late");
+      }
+      return fault;
+    });
+    Engine engine(config, one_slot, &nic);
+    ListSource source(transfer, objects);
+    EXPECT_EQ(engine.Run(source).retries.requests, 1u);
+    EXPECT_EQ(source.finished(), 3u);
+    EXPECT(late_bytes.has_value());
+    EXPECT_EQ(late_bytes.value_or(1), 0u);
+  }
+  EXPECT(store.objects() == objects);
 }
 
 // W02

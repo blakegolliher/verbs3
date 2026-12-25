@@ -4,8 +4,10 @@
 // One connection: which requests it sends, and how to read an answer.
 #include "s3.h"
 
+#include <atomic>
 #include <string>
 
+#include "ops.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
@@ -69,6 +71,72 @@ TEST(RequestsCarryOnlyWhatTheirMethodCan) {
   for (const char* method : {"HEAD", "GET", "DELETE"}) {
     EXPECT(connection.Run(Request(method, NoPayload{})).HttpSucceeded());
   }
+}
+
+// W04.03, W05.02, W08.02: libcurl would send a request again by itself, over a
+// new connection. The server can have done the work of the first one already,
+// or still be at it, so only the caller can decide what happens next. Old
+// versions of libcurl can't be stopped. Then the second answer must not count.
+TEST(LostRequestIsNotRepeatedInSecret) {
+  const size_t sent = LIBCURL_VERSION_NUM >= 0x075000 ? 1 : 2;
+  for (const char* method : {"GET", "HEAD", "PUT", "POST", "DELETE"}) {
+    FakeStore store;
+    const S3Config config = store.Config();
+    S3Conn connection(config, 0);
+    // libcurl does it only on a connection that has worked before.
+    EXPECT_EQ(connection.Run(Request("GET", NoPayload{})).status, 404);
+
+    std::atomic<bool> closed = false;
+    store.set_faults([&](const StoreRequest&) {
+      Fault fault;
+      fault.answer = closed.exchange(true);
+      return fault;
+    });
+    const S3Response lost = connection.Run(Request(method, NoPayload{}));
+    EXPECT_EQ(store.log().size(), 1 + sent);
+    EXPECT_EQ(lost.status, 0);
+    EXPECT(!lost.HttpSucceeded());
+    EXPECT(Classify(lost) == Answer::kUnclear);
+    EXPECT(lost.ErrorText().find("closed") != std::string::npos);
+
+    // The next request is not affected.
+    store.set_faults(nullptr);
+    EXPECT(connection.Run(Request("DELETE", NoPayload{})).HttpSucceeded());
+  }
+}
+
+// W05.02
+TEST(CompletionWithoutAnAnswerIsUnknown) {
+  FakeStore store;
+  const S3Config config = store.Config();
+  S3Conn connection(config, 0);
+  const std::string id = CreateUpload(connection, "bucket", "object");
+  S3Request part = Request("PUT", HttpUpload{"data", 4});
+  part.query = {{"partNumber", "1"}, {"uploadId", id}};
+  const std::string etag = connection.Run(part).Header("etag");
+
+  std::atomic<bool> closed = false;
+  store.set_faults([&](const StoreRequest&) {
+    Fault fault;
+    fault.answer = closed.exchange(true);
+    return fault;
+  });
+  EXPECT_ERROR(CompleteUpload(connection, "bucket", "object", id, {etag}),
+               "it is unknown whether");
+  EXPECT(store.objects().at("object") == "data");  // it was completed
+}
+
+// W05.02: what never left can't have had an effect.
+TEST(RequestWithoutAConnectionIsNotUnclear) {
+  S3Config config;
+  {
+    const FakeStore store;
+    config = store.Config();
+  }  // nobody listens on that port any more
+  S3Conn connection(config, 0);
+  const S3Response response = connection.Run(Request("PUT", NoPayload{}));
+  EXPECT_EQ(response.status, 0);
+  EXPECT(Classify(response) == Answer::kTransientError);
 }
 
 // W19.01

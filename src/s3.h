@@ -63,6 +63,8 @@ struct ServerError {
 std::optional<ServerError> ParseServerError(const std::string& body);
 
 struct S3Response {
+  // false: there was no connection, so the server knows nothing of the request
+  bool sent = true;
   CURLcode curl = CURLE_OK;
   std::string curl_error;
   long status = 0;        // 0: no response
@@ -81,7 +83,10 @@ struct S3Response {
   std::string ErrorText() const;
 };
 
-// One connection, which carries one request at a time and stays open in between
+// One connection, which carries one request at a time and stays open in
+// between. If it closes, the next request opens another one. A request that got
+// no answer isn't repeated here: whether that is safe is for the caller to
+// decide.
 class S3Conn {
  public:
   // index modulo the number of paths picks the path. Throws Error.
@@ -139,6 +144,7 @@ class S3Conn {
   // here, and Finish() reports them.
   template <typename Function>
   size_t Contain(Function function) noexcept;
+  static int OnSend(void* self, char*, char*, int, int);
   static size_t OnHeader(char* data, size_t size, size_t count, void* self);
   static size_t OnBody(char* data, size_t size, size_t count, void* self);
   static int OnProgress(void* self, curl_off_t, curl_off_t, curl_off_t,
@@ -164,6 +170,7 @@ class S3Conn {
   S3Response response_;
   double started_ = 0, cancel_seen_ = 0;
   double busy_ = 0;
+  int sends_ = 0;  // how often libcurl wanted to send it
   bool callback_failed_ = false;
 };
 
