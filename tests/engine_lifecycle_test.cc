@@ -447,7 +447,12 @@ TEST(AnswersThatCameTogetherAllCount) {
   FakeStore store(&nic);
   store.set_faults([&](const StoreRequest& request) {
     Fault fault;
-    while (request.key != "0" && !engine_is_busy) {
+    // The first answer comes after all requests, and the others after that.
+    const auto may_answer = [&] {
+      return request.key == "0" ? store.Count("PUT") == kUploads
+                                : engine_is_busy.load();
+    };
+    while (!may_answer()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (request.key == "1" || request.key == "2" || request.key == "3") {
