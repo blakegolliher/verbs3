@@ -4,6 +4,7 @@
 // What the samples in a download buffer notice, and what they don't.
 #include "arrival.h"
 
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -59,8 +60,8 @@ class Download {
 
 // A lost packet of 1 KiB or more is noticed wherever it starts.
 TEST(EveryGapOfAPacketIsNoticed) {
-  for (const size_t gap : {1024u, 2048u, 4096u}) {
-    EXPECT_EQ(Download(4096).CountUnnoticedGaps(gap), 0u);
+  for (const size_t gap : {1024U, 2048U, 4096U}) {
+    EXPECT_EQ(Download(4096).CountUnnoticedGaps(gap), 0U);
   }
 }
 
@@ -68,22 +69,22 @@ TEST(EveryGapOfAPacketIsNoticed) {
 TEST(EveryGapIsNoticedInDownloadsOfAnySize) {
   size_t unnoticed = 0;
   for (size_t size = 1024; size <= 3 * 1024 + 64;
-       size += size % 1024 < 64 ? 1u : 7u) {
+       size += size % 1024 < 64 ? 1U : 7U) {
     unnoticed += Download(size).CountUnnoticedGaps(1024);
   }
-  for (const size_t misalignment : {1u, 7u, 8u, 63u}) {
-    for (const size_t size : {1025u, 4095u, 4096u, 4097u, 8191u}) {
+  for (const size_t misalignment : {1U, 7U, 8U, 63U}) {
+    for (const size_t size : {1025U, 4095U, 4096U, 4097U, 8191U}) {
       unnoticed += Download(size, misalignment).CountUnnoticedGaps(1024);
     }
   }
-  EXPECT_EQ(unnoticed, 0u);
+  EXPECT_EQ(unnoticed, 0U);
 }
 
 TEST(CompleteAndEmptyDownloadsAreToldApart) {
   for (const size_t size :
-       {1u,    2u,    7u,    8u,    9u,    15u,   16u,
-        17u,   23u,   24u,   1007u, 1008u, 1015u, 1016u,
-        1023u, 1024u, 1025u, 4095u, 4096u, 4097u, 100001u}) {
+       {1U,    2U,    7U,    8U,    9U,    15U,   16U,
+        17U,   23U,   24U,   1007U, 1008U, 1015U, 1016U,
+        1023U, 1024U, 1025U, 4095U, 4096U, 4097U, 100001U}) {
     EXPECT(!Download(size).Notices(0, 0));
     EXPECT(Download(size).Notices(0, size));
   }
@@ -92,7 +93,7 @@ TEST(CompleteAndEmptyDownloadsAreToldApart) {
 // The limit of this check. RDMA loses whole packets, but the last packet can be
 // this short. Only a comparison of the content finds that, see the README.
 TEST(MissingTailsOfLessThan8BytesAreNotNoticed) {
-  for (const size_t size : {4096u, 4099u, 5000u}) {
+  for (const size_t size : {4096U, 4099U, 5000U}) {
     for (size_t tail = 1; tail <= 16; ++tail) {
       EXPECT_EQ(Download(size + tail).Notices(size, tail), tail >= 8);
     }
@@ -118,9 +119,9 @@ TEST(RandomDataIsNotMistakenForMissingData) {
       ++false_alarms;
     }
   }
-  for (const size_t packet : {1024u, 2048u, 4096u}) {
+  for (const size_t packet : {1024U, 2048U, 4096U}) {
     for (size_t start = 0; start + packet <= data.size();
-         start += start % 3 == 0 ? 4096u : 7912u) {
+         start += start % 3 == 0 ? 4096U : 7912U) {
       const size_t end = start + packet;
       const uint64_t seed = StampBuffer(buffer.data(), buffer.size());
       std::memcpy(buffer.data(), data.data(), start);
@@ -130,8 +131,8 @@ TEST(RandomDataIsNotMistakenForMissingData) {
       }
     }
   }
-  EXPECT_EQ(missed, 0u);
-  EXPECT_EQ(false_alarms, 0u);
+  EXPECT_EQ(missed, 0U);
+  EXPECT_EQ(false_alarms, 0U);
 }
 
 // A late write of an earlier request must not look like the stamps of this one.
@@ -141,7 +142,7 @@ TEST(EveryRequestHasOtherStamps) {
   StampBuffer(first.data(), first.size());
   const uint64_t seed = StampBuffer(second.data(), second.size());
   EXPECT(UnchangedStamps(second.data(), second.size(), seed) > 0);
-  EXPECT_EQ(UnchangedStamps(first.data(), first.size(), seed), 0u);
+  EXPECT_EQ(UnchangedStamps(first.data(), first.size(), seed), 0U);
 }
 
 }  // namespace

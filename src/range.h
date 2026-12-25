@@ -52,8 +52,10 @@ struct ContentRange {
   uint64_t first = 0;
   uint64_t last = 0;
   uint64_t total = 0;
+
+  friend bool operator==(const ContentRange&, const ContentRange&) = default;
 };
-bool operator==(const ContentRange& a, const ContentRange& b);
+
 // Reads the value of a Content-Range header, "bytes 0-99/1000". Returns nothing
 // if any of it is missing, unknown or impossible.
 std::optional<ContentRange> ParseContentRange(std::string_view text);

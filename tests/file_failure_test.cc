@@ -90,7 +90,7 @@ TEST(UploadsNameTheErrorAndStoreNothing) {
     StopFileFailures();
     EXPECT(FailedFileCalls() > 0);
     EXPECT_EQ(fixture.ReadObject(), "older version");
-    EXPECT_EQ(fixture.store().open_uploads(), 0u);
+    EXPECT_EQ(fixture.store().open_uploads(), 0U);
   }
 }
 

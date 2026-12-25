@@ -7,8 +7,14 @@
 #include <sys/socket.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "file.h"
 #include "util.h"
@@ -58,6 +64,24 @@ std::optional<Nic> NicAt(const std::string& sysfs, const std::string& ibdev,
   return nic;
 }
 
+bool Contains(const std::vector<Nic>& nics, const Nic& wanted) {
+  return std::any_of(nics.begin(), nics.end(), [&wanted](const Nic& nic) {
+    return nic.ibdev == wanted.ibdev && nic.port == wanted.port &&
+           nic.ipv4 == wanted.ipv4 && nic.netdev == wanted.netdev;
+  });
+}
+
+// Adds the NICs of one port, except for those that are already there.
+void AddNicsOfPort(const std::string& sysfs, const std::string& ibdev, int port,
+                   std::vector<Nic>& nics) {
+  for (int i = 0; i < kGidTableSize; ++i) {
+    const std::optional<Nic> nic = NicAt(sysfs, ibdev, port, i);
+    if (nic && !Contains(nics, *nic)) {
+      nics.push_back(*nic);
+    }
+  }
+}
+
 // Reads a file such as "Global tclass=106", which is empty if the system sets
 // no traffic class. The driver uses it for all RDMA traffic of the port.
 void ReadTrafficClass(const std::string& path, Nic& nic) {
@@ -101,20 +125,8 @@ std::vector<Nic> RoceNics(const std::string& sysfs) {
   for (const std::string& ibdev : NamesIn(DirectoryOf(sysfs, ""))) {
     for (const std::string& name :
          NamesIn(DirectoryOf(sysfs, ibdev) + "/ports")) {
-      const std::optional<int> port = ParseInt(name, 1, kLastPort);
-      if (!port) {
-        continue;
-      }
-      for (int i = 0; i < kGidTableSize; ++i) {
-        const std::optional<Nic> nic = NicAt(sysfs, ibdev, *port, i);
-        const bool is_new =
-            nic && std::none_of(nics.begin(), nics.end(), [&](const Nic& n) {
-              return n.ibdev == nic->ibdev && n.port == nic->port &&
-                     n.ipv4 == nic->ipv4 && n.netdev == nic->netdev;
-            });
-        if (is_new) {
-          nics.push_back(*nic);
-        }
+      if (const std::optional<int> port = ParseInt(name, 1, kLastPort)) {
+        AddNicsOfPort(sysfs, ibdev, *port, nics);
       }
     }
   }

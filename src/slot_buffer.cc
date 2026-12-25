@@ -8,6 +8,10 @@
 #include <utility>
 
 #include "arrival.h"
+#include "buffer.h"
+#include "protocol.h"
+#include "s3_message.h"
+#include "source.h"
 #include "util.h"
 
 namespace verbs3 {

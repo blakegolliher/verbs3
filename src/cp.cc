@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "cp.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
 #include "download.h"
 #include "file.h"
 #include "local_files.h"
+#include "options.h"
 #include "run_stats.h"
 #include "s3_operations.h"
 #include "s3_url.h"
@@ -17,7 +19,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Throws Error unless the object is there with the size of the file.

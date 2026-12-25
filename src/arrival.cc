@@ -3,12 +3,12 @@
 #include "arrival.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 uint64_t RandomNumber() {

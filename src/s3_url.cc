@@ -9,7 +9,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr std::string_view kScheme = "s3://";

@@ -8,6 +8,8 @@
 #include <variant>
 
 #include "protocol.h"
+#include "s3_message.h"
+#include "source.h"
 #include "util.h"
 
 namespace verbs3 {

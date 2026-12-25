@@ -24,6 +24,9 @@ static_assert(CancelFlag::is_always_lock_free, "The signal handler sets one.");
 // Set by Ctrl-C and SIGTERM, and never cleared. What has to happen even then,
 // like deleting temporary objects, doesn't look at it, but has a deadline. A
 // second signal ends the program at once, also with exit code 130.
+//
+// It is global, because a signal handler has no other way to reach it.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 extern CancelFlag interrupted;
 void InstallSignalHandlers();
 

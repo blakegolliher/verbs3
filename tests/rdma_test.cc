@@ -7,8 +7,10 @@
 // old.
 #include "rdma.h"
 
-#include <algorithm>
+#include <infiniband/verbs.h>
+
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
@@ -175,13 +177,13 @@ TEST(TheTokenDescribesTheBuffer) {
   EXPECT_EQ(TheFakeVerbs().access, IBV_ACCESS_LOCAL_WRITE |
                                        IBV_ACCESS_REMOTE_READ |
                                        IBV_ACCESS_REMOTE_WRITE);
-  for (const uint32_t nic : {0u, 1u}) {
+  for (const uint32_t nic : {0U, 1U}) {
     const std::optional<TokenInfo> token =
         ParseToken(buffer->Token(4096, 100, nic));
     EXPECT(token.has_value());
     EXPECT_EQ(token->address,
               reinterpret_cast<uintptr_t>(memory.data()) + 4096);
-    EXPECT_EQ(token->size, 100u);
+    EXPECT_EQ(token->size, 100U);
     EXPECT_EQ(token->rkey, kFirstFakeKey + nic);
     EXPECT_EQ(token->lid, kFakeLid);
     EXPECT_EQ(token->dct_number, kFakeTarget);

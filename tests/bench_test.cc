@@ -33,19 +33,22 @@ double fake_time = 0;
 double FakeNow() { return fake_time; }
 
 // A benchmark without an engine: the test decides when requests begin and end.
+// All benchmarks share one clock.
 class Bench {
  public:
   explicit Bench(size_t capacity)
-      : source({"bucket", "x/"}, MakeSetup(capacity)) {
+      : source_({.bucket = "bucket", .key = "x/"}, MakeSetup(capacity)) {
     fake_time = 100;
   }
 
+  BenchSource& source() { return source_; }
+
   void Start(Transfer direction) {
-    source.StartPhase(direction, kWarmup, kDuration);
+    source_.StartPhase(direction, kWarmup, kDuration);
   }
   // Sets the time in the phase: 0 is its start, 3 the start of the measurement.
-  void SetTime(double seconds) {
-    fake_time = source.start_time() - kWarmup + seconds;
+  void SetTime(double seconds) const {
+    fake_time = source_.start_time() - kWarmup + seconds;
   }
 
   // Begins a request. Returns the number of its object, or -1 if there is no
@@ -53,7 +56,7 @@ class Bench {
   int Begin(size_t slot = 0) {
     tasks_[slot] = {};
     tasks_[slot].slot = slot;
-    if (!source.Next(tasks_[slot], buffers_[slot].data())) {
+    if (!source_.Next(tasks_[slot], buffers_[slot].data())) {
       return -1;
     }
     return static_cast<int>(tasks_[slot].item);
@@ -66,23 +69,23 @@ class Bench {
     if (!version.empty()) {
       response.headers["x-amz-version-id"] = version;
     }
-    source.AttemptEnded(tasks_[slot], response);
+    source_.AttemptEnded(tasks_[slot], response);
   }
   // Ends the request with a success. A download gets what was uploaded.
   void End(size_t slot = 0, double latency = 0.001) {
     if (tasks_[slot].transfer == kDownload) {
       BenchSource::PutMark(buffers_[slot].data(), kSize,
-                           source.MarkOf(tasks_[slot].item));
+                           source_.MarkOf(tasks_[slot].item));
     }
     S3Response response;
     response.status = 200;
     response.seconds = latency;
-    source.AttemptEnded(tasks_[slot], response);
+    source_.AttemptEnded(tasks_[slot], response);
     Finish(slot, response);
   }
   // Ends the request with whatever is in the buffer. Throws Error.
   void Finish(size_t slot, const S3Response& response) {
-    source.Finish(tasks_[slot], response, buffers_[slot].data());
+    source_.Finish(tasks_[slot], response, buffers_[slot].data());
   }
   // Does that with so many requests, and returns their objects.
   std::vector<int> BeginAndEnd(int count) {
@@ -95,9 +98,8 @@ class Bench {
     }
     return objects;
   }
-  char* buffer(size_t slot) { return buffers_[slot].data(); }
-
-  BenchSource source;
+  // Returns the kSize bytes that the last request of the slot has in memory.
+  char* Buffer(size_t slot) { return buffers_[slot].data(); }
 
  private:
   static BenchSource::Setup MakeSetup(size_t capacity) {
@@ -110,6 +112,7 @@ class Bench {
     return setup;
   }
 
+  BenchSource source_;
   std::array<std::array<char, kSize>, kSlots> buffers_{};
   std::array<Task, kSlots> tasks_;
 };
@@ -138,7 +141,7 @@ TEST(DownloadsReadWhatTheUploadsBeforeThemWrote) {
   bench.Start(kDownload);
   EXPECT(bench.BeginAndEnd(4) == (std::vector<int>{0, 1, 2, 0}));
   // But all that was ever written has to be deleted.
-  EXPECT_EQ(bench.source.attempted(), 5u);
+  EXPECT_EQ(bench.source().attempted(), 5U);
 }
 
 TEST(NothingToReadIsAnErrorAndNoDivisionByZero) {
@@ -157,8 +160,8 @@ TEST(UnansweredUploadsAreNotReadButDeleted) {
   bench.End(0);
   bench.Begin(1);  // Never ends.
   bench.EndAttempt(1);
-  EXPECT_EQ(bench.source.attempted(), 2u);
-  EXPECT(bench.source.in_doubt() == std::vector<size_t>{1});
+  EXPECT_EQ(bench.source().attempted(), 2U);
+  EXPECT(bench.source().in_doubt() == std::vector<size_t>{1});
   EXPECT_ERROR(bench.Start(kDownload), "not all uploads ended");
 }
 
@@ -178,11 +181,11 @@ TEST(EveryUploadAttemptCounts) {
   bench.EndAttempt(2);
   bench.Begin(3);
   bench.End(3);  // Successful, but without an ID.
-  EXPECT(bench.source.in_doubt() == (std::vector<size_t>{0, 0, 2}));
-  EXPECT_EQ(bench.source.unknown_versions(), 4u);
-  EXPECT_EQ(bench.source.versions().size(), 1u);
-  EXPECT_EQ(bench.source.versions()[0].key, bench.source.KeyOf(0));
-  EXPECT_EQ(bench.source.versions()[0].id, "v1");
+  EXPECT(bench.source().in_doubt() == (std::vector<size_t>{0, 0, 2}));
+  EXPECT_EQ(bench.source().unknown_versions(), 4U);
+  EXPECT_EQ(bench.source().versions().size(), 1U);
+  EXPECT_EQ(bench.source().versions()[0].key, bench.source().KeyOf(0));
+  EXPECT_EQ(bench.source().versions()[0].id, "v1");
 }
 
 TEST(DownloadsCreateNothing) {
@@ -193,8 +196,8 @@ TEST(DownloadsCreateNothing) {
   bench.Begin(0);
   bench.EndAttempt(0);
   bench.EndAttempt(0, 200, "v1");  // The version that it read.
-  EXPECT(bench.source.in_doubt().empty());
-  EXPECT(bench.source.versions().empty());
+  EXPECT(bench.source().in_doubt().empty());
+  EXPECT(bench.source().versions().empty());
 }
 
 TEST(ReusedObjectsKeepTheirContents) {
@@ -202,17 +205,17 @@ TEST(ReusedObjectsKeepTheirContents) {
   bench.Start(kUpload);
   EXPECT_EQ(bench.Begin(0), 0);
   EXPECT_EQ(bench.Begin(1), 0);
-  EXPECT(std::equal(bench.buffer(0), bench.buffer(0) + kSize, bench.buffer(1)));
+  EXPECT(std::equal(bench.Buffer(0), bench.Buffer(0) + kSize, bench.Buffer(1)));
   bench.End(0);
   bench.End(1);
-  EXPECT_EQ(bench.source.attempted(), 1u);
+  EXPECT_EQ(bench.source().attempted(), 1U);
 }
 
 TEST(WrongDataIsReportedForWhatItIs) {
   Bench bench(2);
   bench.Start(kUpload);
   bench.Begin();
-  bench.buffer(0)[0] ^= 1;
+  bench.Buffer(0)[0] ^= 1;
   S3Response response;
   response.status = 200;
   EXPECT_ERROR(bench.Finish(0, response), "changed during the upload");
@@ -230,7 +233,7 @@ TEST(OnlyWhatEndsInTheWindowCounts) {
   const struct {
     double begin;
     double end;
-    bool counts;
+    bool is_counted;
   } cases[] = {{0, 1, false},  {0, 2.999, false}, {0, 3, true},
                {2.9, 5, true}, {3, 12.999, true}, {12.9, 13, false},
                {4, 13, false}, {12.99, 60, false}};
@@ -246,10 +249,10 @@ TEST(OnlyWhatEndsInTheWindowCounts) {
       EXPECT(bench.Begin() >= 0);
       bench.SetTime(test_case.end);
       bench.End();
-      const PhaseCounts counts = bench.source.Counts();
-      EXPECT_EQ(counts.requests, test_case.counts ? 1u : 0u);
-      EXPECT_EQ(counts.bytes, test_case.counts ? kSize : 0u);
-      EXPECT_EQ(counts.latencies.count(), test_case.counts ? 1u : 0u);
+      const PhaseCounts counts = bench.source().Counts();
+      EXPECT_EQ(counts.requests, test_case.is_counted ? 1U : 0U);
+      EXPECT_EQ(counts.bytes, test_case.is_counted ? kSize : 0U);
+      EXPECT_EQ(counts.latencies.count(), test_case.is_counted ? 1U : 0U);
     }
   }
 }
@@ -269,7 +272,7 @@ TEST(PhasesDoNotAddUp) {
     bench.Start(kUpload);
     bench.SetTime(5);
     bench.BeginAndEnd(phase + 1);
-    const PhaseCounts counts = bench.source.Counts();
+    const PhaseCounts counts = bench.source().Counts();
     EXPECT_EQ(counts.requests, static_cast<uint64_t>(phase + 1));
     EXPECT_EQ(counts.latencies.count(), static_cast<uint64_t>(phase + 1));
     EXPECT_EQ(counts.objects, static_cast<size_t>(phase + 1));
@@ -280,14 +283,14 @@ TEST(SlotsAddUp) {
   Bench bench(4);
   bench.Start(kUpload);
   bench.SetTime(5);
-  for (const size_t slot : {0u, 1u, 2u, 3u}) {
+  for (const size_t slot : {0U, 1U, 2U, 3U}) {
     bench.Begin(slot);
   }
-  for (const size_t slot : {2u, 0u, 3u, 1u}) {
+  for (const size_t slot : {2U, 0U, 3U, 1U}) {
     bench.End(slot, 0.001 * static_cast<double>(slot + 1));
   }
-  const PhaseCounts counts = bench.source.Counts();
-  EXPECT_EQ(counts.requests, 4u);
+  const PhaseCounts counts = bench.source().Counts();
+  EXPECT_EQ(counts.requests, 4U);
   EXPECT_EQ(counts.bytes, 4 * kSize);
   EXPECT(counts.latencies.Percentile(1).value() > 0.0039);
 }
@@ -297,11 +300,11 @@ TEST(CancelledPhaseEndsAtOnce) {
   bench.Start(kUpload);
   bench.SetTime(5);
   bench.Begin();
-  bench.source.Cancel();
+  bench.source().Cancel();
   bench.End();
   EXPECT_EQ(bench.Begin(), -1);
-  EXPECT(bench.source.start_time() <= fake_time);  // Nobody waits for these.
-  EXPECT(bench.source.deadline() <= fake_time);
+  EXPECT(bench.source().start_time() <= fake_time);  // Nobody waits for these.
+  EXPECT(bench.source().deadline() <= fake_time);
 }
 
 // ---- Percentiles ----
@@ -335,16 +338,16 @@ TEST(PercentilesUseTheNearestRank) {
 }
 
 TEST(EveryLatencyIsKeptWithinHalfAPercent) {
-  for (double seconds = 1e-6; seconds < 3000; seconds *= 1.07) {
+  for (double seconds = 1.0e-6; seconds < 3000; seconds *= 1.07) {
     LatencyHistogram histogram;
     histogram.Add(seconds);
     EXPECT(IsNear(*histogram.Percentile(0.5), seconds));
   }
   LatencyHistogram extremes;
-  for (const double seconds : {-1.0, 0.0, 1e9}) {
+  for (const double seconds : {-1.0, 0.0, 1.0e9}) {
     extremes.Add(seconds);
   }
-  EXPECT_EQ(extremes.count(), 3u);
+  EXPECT_EQ(extremes.count(), 3U);
   EXPECT(*extremes.Percentile(0) >= 0);
   EXPECT(*extremes.Percentile(1) > 3600);
 }
@@ -356,7 +359,7 @@ TEST(HistogramsCanBeAdded) {
   other.Add(0.1);
   other.Add(0.2);
   sum.Add(other);
-  EXPECT_EQ(sum.count(), 3u);
+  EXPECT_EQ(sum.count(), 3U);
   EXPECT(IsNear(*sum.Percentile(0.5), 0.1));
 }
 
@@ -413,7 +416,7 @@ TEST(TableShowsWhatWasMeasured) {
 }
 
 TEST(WhatIsUnknownIsNotShownAsANumber) {
-  PhaseResult empty = Measured("TCP PUT", 0);
+  const PhaseResult empty = Measured("TCP PUT", 0);
   PhaseResult no_cpu = Measured("TCP GET", 10);
   no_cpu.cores.reset();
   const std::string table = ResultTable({empty, no_cpu});

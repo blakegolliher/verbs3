@@ -15,7 +15,7 @@
 
 namespace verbs3 {
 
-inline constexpr size_t kHugePage = 2 * 1024 * 1024;
+inline constexpr size_t kHugePage = 2 << 20;
 
 // Zeroed memory of its own, of huge pages if there are any. The size must be a
 // multiple of kHugePage.

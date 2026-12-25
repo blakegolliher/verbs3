@@ -15,7 +15,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Returns "There are: mlx5_0 (10.0.0.7), mlx5_1 (10.0.1.7)."

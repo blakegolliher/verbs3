@@ -20,6 +20,39 @@ constexpr uint64_t kGib = 1024 * kMib;
 
 // ---- Sizes ----
 
+constexpr const char* kNoSizes[] = {"",
+                                    " ",
+                                    "M",
+                                    "MiB",
+                                    ".",
+                                    ".M",
+                                    "-1",
+                                    "-1M",
+                                    "+5M",
+                                    "0",
+                                    "0M",
+                                    "0.0G",
+                                    "0.0001K",
+                                    "nan",
+                                    "inf",
+                                    "infinity",
+                                    "NaN",
+                                    "1e3",
+                                    "1e3M",
+                                    "0x10",
+                                    "0x10M",
+                                    "1..5M",
+                                    "1.5.0M",
+                                    "1,5M",
+                                    " 5M",
+                                    "5M ",
+                                    "5 M",
+                                    "5M5",
+                                    "18446744073709551616",
+                                    "16777216T",
+                                    "99999999999999999999T",
+                                    "1e999"};
+
 TEST(SizesHaveBinaryUnits) {
   const struct {
     const char* text;
@@ -62,38 +95,7 @@ TEST(OtherSizesAreRefused) {
   EXPECT_ERROR(ParseSize(digits + ".5M"), "too large");
   EXPECT_ERROR(ParseSize("0." + std::string(400, '0') + "1M"),
                "less than one byte");
-  for (const char* text : {"",
-                           " ",
-                           "M",
-                           "MiB",
-                           ".",
-                           ".M",
-                           "-1",
-                           "-1M",
-                           "+5M",
-                           "0",
-                           "0M",
-                           "0.0G",
-                           "0.0001K",
-                           "nan",
-                           "inf",
-                           "infinity",
-                           "NaN",
-                           "1e3",
-                           "1e3M",
-                           "0x10",
-                           "0x10M",
-                           "1..5M",
-                           "1.5.0M",
-                           "1,5M",
-                           " 5M",
-                           "5M ",
-                           "5 M",
-                           "5M5",
-                           "18446744073709551616",
-                           "16777216T",
-                           "99999999999999999999T",
-                           "1e999"}) {
+  for (const char* text : kNoSizes) {
     EXPECT_ERROR(ParseSize(text), "not a size");
   }
   for (const char* text : {"16x", "5242880q", "16MM", "16iB", "16Mi", "16P"}) {
@@ -147,7 +149,7 @@ TEST(ValuesFollowOrAreAttached) {
     EXPECT_EQ(options.threads, 3);
     EXPECT_EQ(options.part_size, 6 * kMib);
     EXPECT_EQ(options.endpoints, "http://a");
-    EXPECT_EQ(options.rdma_settings.dc_key, 16u);
+    EXPECT_EQ(options.rdma_settings.dc_key, 16U);
     EXPECT_EQ(options.rdma_settings.traffic_class.value_or(-1), 106);
   }
   EXPECT_EQ(ParseCp({"--endpoint=http://a/?b=c"}).endpoints, "http://a/?b=c");
@@ -158,7 +160,7 @@ TEST(OptionsCanBeAnywhere) {
       ParseArguments({"--insecure", "cp", "-v", "file", "--threads", "2",
                       "s3://bucket/key", "--region=x"});
   EXPECT(options.command == Command::kCp);
-  EXPECT_EQ(options.arguments.size(), 2u);
+  EXPECT_EQ(options.arguments.size(), 2U);
   EXPECT(options.insecure);
   EXPECT_EQ(options.verbose, 1);
   EXPECT_EQ(options.region, "x");
@@ -293,7 +295,7 @@ TEST(CommandsAndTheirArguments) {
   for (const char* unknown : {"--thread=5", "-x", "--", "-vvv", "-v=1"}) {
     EXPECT_ERROR(ParseCp({unknown}), "unknown option");
   }
-  EXPECT_EQ(ParseCp({}).arguments.size(), 2u);
+  EXPECT_EQ(ParseCp({}).arguments.size(), 2U);
   EXPECT(ParseArguments({"cp", "-", "s3://b/c"}).arguments.front() == "-");
 }
 

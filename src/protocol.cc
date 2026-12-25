@@ -4,6 +4,8 @@
 
 #include <charconv>
 #include <cinttypes>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,7 +14,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // The only version of the format, which stands in front of the GID.

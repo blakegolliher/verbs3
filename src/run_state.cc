@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "run_state.h"
 
+#include <cstddef>
 #include <exception>
 #include <mutex>
 #include <new>
@@ -12,7 +13,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // How many retries are explained to the user.

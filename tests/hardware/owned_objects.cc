@@ -9,9 +9,11 @@
 #include <mutex>
 #include <string>
 
+#include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
 #include "s3_operations.h"
+#include "s3_url.h"
 #include "scratch.h"
 #include "util.h"
 

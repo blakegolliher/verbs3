@@ -54,7 +54,7 @@ class CancelSoon {
 };
 
 TEST(PausesEndWhenTheyAreCancelled) {
-  FakeStore store;
+  const FakeStore store;
   const S3Config config = store.Config();
   S3Connection connection(&config, 0);
   EXPECT(SecondsFor([&] { connection.Pause(0.1); }) >= 0.1);
@@ -82,7 +82,7 @@ TEST(DeadlinesEndEverything) {
       [&] { is_aborted = AbortUpload(connection, "bucket", "key", "id"); });
   EXPECT(!is_aborted);
   EXPECT(seconds < 1);
-  EXPECT_EQ(store.Count("DELETE"), 2u);
+  EXPECT_EQ(store.Count("DELETE"), 2U);
 
   const size_t before = store.log().size();
   EXPECT(!AbortUpload(connection, "bucket", "key", "id"));
@@ -166,9 +166,9 @@ TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   Engine engine(&config, engine_config, nullptr);
   SingleObject source;
   const RunStats stats = engine.Run(source);
-  EXPECT_EQ(stats.retries.requests, 1u);
-  EXPECT_EQ(stats.retries.retries, 3u);
-  EXPECT_EQ(stats.retries.reasons.size(), 3u);
+  EXPECT_EQ(stats.retries.requests, 1U);
+  EXPECT_EQ(stats.retries.retries, 3U);
+  EXPECT_EQ(stats.retries.reasons.size(), 3U);
 }
 
 }  // namespace

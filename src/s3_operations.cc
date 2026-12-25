@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "s3_operations.h"
 
+#include <curl/curl.h>
+
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <iterator>
@@ -14,19 +17,21 @@
 #include <vector>
 
 #include "cancel.h"
+#include "listing.h"
 #include "protocol.h"
+#include "s3_connection.h"
+#include "s3_message.h"
 #include "util.h"
 #include "xml.h"
 
 namespace verbs3 {
-
 namespace {
 
 // How often a control request is sent at most.
 constexpr int kMaxAttempts = 4;
 
 // Much more than a page with 1,000 keys can take.
-constexpr size_t kMaxListingPage = 64 * 1024 * 1024;
+constexpr size_t kMaxListingPage = 64 << 20;
 
 // A control request after its last attempt.
 struct Operation {

@@ -3,6 +3,7 @@
 #include "transfer.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -11,6 +12,15 @@
 
 #include "cancel.h"
 #include "counters.h"
+#include "engine.h"
+#include "options.h"
+#include "plan.h"
+#include "progress.h"
+#include "protocol.h"
+#include "run_stats.h"
+#include "s3_connection.h"
+#include "session.h"
+#include "source.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -77,7 +87,7 @@ void PrintSetup(const Options& options, const Session& session,
   printf(
       "Setup took %.2f s: %zu request slots, with %sbuffers for up to %s each "
       "(%s%s)\n",
-      seconds, plan.slots(), session.rdma() ? "registered " : "",
+      seconds, plan.slots(), session.rdma() != nullptr ? "registered " : "",
       HumanBytes(plan.request_size).c_str(), HumanBytes(plan.Bytes()).c_str(),
       engine.HasHugePages() ? ", huge pages" : "");
   PrintLimit(plan);
@@ -101,8 +111,8 @@ void PrintResult(const std::string& verb, const RunStats& stats,
     const double rate = static_cast<double>(stats.bytes) / stats.seconds;
     printf("%s %s in %zu file%s in %.2f s: %.2f GB/s (%.1f Gb/s) over %s\n",
            verb.c_str(), HumanBytes(stats.bytes).c_str(), file_count,
-           file_count == 1 ? "" : "s", stats.seconds, rate / 1e9,
-           rate * 8 / 1e9, NameOf(transport));
+           file_count == 1 ? "" : "s", stats.seconds, rate / 1.0e9,
+           rate * 8 / 1.0e9, NameOf(transport));
   }
   PrintRetries(stats.retries);
 }

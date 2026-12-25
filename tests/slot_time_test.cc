@@ -38,13 +38,13 @@ class Uploads : public Source {
       : on_fill_(std::move(on_fill)), tasks_(tasks) {}
 
   bool Next(Task& task, char* /*buffer*/) override {
-    const size_t i = next_++;
+    const size_t index = next_++;
     task.request.method = "PUT";
     task.request.bucket = "bucket";
-    task.request.key = "data" + std::to_string(i);
+    task.request.key = "data" + std::to_string(index);
     task.transfer = Transfer::kUpload;
     task.size = 100;
-    return i < tasks_;
+    return index < tasks_;
   }
   bool NeedsFill(const Task& /*task*/) override { return true; }
   void Fill(Task& /*task*/, char* /*buffer*/, S3Connection& control) override {
@@ -151,8 +151,8 @@ TEST(PausesBeforeAnotherAttempt) {
   };
   const RunStats stats = Run(setting);
   ExpectOnly(stats, &SlotSeconds::backoff, 3 * kDelay);
-  EXPECT_EQ(stats.retries.requests, 1u);
-  EXPECT_EQ(stats.retries.retries, 3u);
+  EXPECT_EQ(stats.retries.requests, 1U);
+  EXPECT_EQ(stats.retries.retries, 3U);
 }
 
 TEST(WaitingForAnIoThread) {
@@ -160,6 +160,7 @@ TEST(WaitingForAnIoThread) {
   // while the others read their files. That takes much longer than 32 requests
   // on a busy machine.
   constexpr int kSlots = 32;
+  constexpr int kWaitingSlots = kSlots / 2;
   static constexpr double kRead = 0.4;
   Setting setting;
   setting.slots = kSlots;
@@ -168,14 +169,14 @@ TEST(WaitingForAnIoThread) {
     std::this_thread::sleep_for(std::chrono::duration<double>(kRead));
   };
   const RunStats stats = Run(setting);
-  EXPECT_EQ(stats.slots, 32u);
-  EXPECT(stats.slot_seconds.queue >= kSlots / 2 * kRead * 0.9);
+  EXPECT_EQ(stats.slots, 32U);
+  EXPECT(stats.slot_seconds.queue >= kWaitingSlots * kRead * 0.9);
   EXPECT(stats.slot_seconds.files >= kSlots * kRead);
-  EXPECT(stats.slot_seconds.data < kSlots / 2 * kRead);
+  EXPECT(stats.slot_seconds.data < kWaitingSlots * kRead);
 }
 
 TEST(RunsDoNotAddUp) {
-  FakeStore store;
+  const FakeStore store;
   EngineConfig config;
   config.buffers.request_size = 100;
   const S3Config s3 = store.Config();

@@ -7,7 +7,6 @@
 #include <csignal>
 
 namespace verbs3 {
-
 namespace {
 
 // 128 plus the number of SIGINT, as shells do it.
@@ -21,6 +20,7 @@ void OnSignal(int /*signal*/) {
 
 }  // namespace
 
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 CancelFlag interrupted{false};
 
 void InstallSignalHandlers() {

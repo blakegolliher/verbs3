@@ -27,10 +27,10 @@ S3Request MakeRequest(const std::string& method, const Payload& payload) {
   return request;
 }
 
-// Libcurl would leave such a body out, or put the answer where nobody
-// looks for it. So these requests must not get as far as the server.
+// libcurl would leave such a body out, or put the answer where nobody looks for
+// it. So these requests must not get as far as the server.
 TEST(RequestsCarryOnlyWhatTheirMethodCan) {
-  FakeStore store;
+  const FakeStore store;
   const S3Config config = store.Config();
   S3Connection connection(&config, 0);
   std::string data = "data";
@@ -59,12 +59,21 @@ TEST(RequestsCarryOnlyWhatTheirMethodCan) {
   EXPECT_ERROR(connection.Run(MakeRequest("GET", HttpDownload{nullptr, 4})),
                "can't carry");
   EXPECT(store.log().empty());
+}
 
-  // The same connection still does everything that makes sense.
+TEST(OneConnectionCarriesAllKindsOfRequests) {
+  const FakeStore store;
+  const S3Config config = store.Config();
+  S3Connection connection(&config, 0);
+  std::string data = "data";
+  const HttpUpload upload{data.data(), data.size()};
+  const HttpDownload download{data.data(), data.size()};
+  // One that is refused does no harm to those after it.
+  EXPECT_ERROR(connection.Run(MakeRequest("GET", upload)), "can't carry");
   EXPECT(connection.Run(MakeRequest("PUT", upload)).HttpSucceeded());
   EXPECT(store.objects().at("object") == "data");
   data[0] = 'x';
-  EXPECT_EQ(connection.Run(MakeRequest("GET", download)).downloaded, 4u);
+  EXPECT_EQ(connection.Run(MakeRequest("GET", download)).downloaded, 4U);
   EXPECT_EQ(data, "data");
   EXPECT(connection.Run(MakeRequest("PUT", HttpUpload{nullptr, 0}))
              .HttpSucceeded());
@@ -76,10 +85,10 @@ TEST(RequestsCarryOnlyWhatTheirMethodCan) {
   }
 }
 
-// Libcurl would send a request again by itself, over a
-// new connection. The server can have done the work of the first one already,
-// or still be at it, so only the caller can decide what happens next. Old
-// versions of libcurl can't be stopped. Then the second answer must not count.
+// libcurl would send a request again by itself, over a new connection. The
+// server can have done the work of the first one already, or still be at it, so
+// only the caller can decide what happens next. Old versions of libcurl can't
+// be stopped. Then the second answer must not count.
 TEST(LostRequestIsNotRepeatedInSecret) {
   constexpr size_t kSent = LIBCURL_VERSION_NUM >= 0x075000 ? 1 : 2;
   for (const char* method : {"GET", "HEAD", "PUT", "POST", "DELETE"}) {

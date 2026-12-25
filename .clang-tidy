@@ -1,0 +1,92 @@
+# Checks the rules of the Google C++ Style Guide that a program can check, and
+# looks for common bugs. CONTRIBUTING.md says how to run it. There must be no
+# warnings. The names of checks that are left out for a reason:
+# - bugprone-easily-swappable-parameters, misc-non-private-member-variables-in-
+#   classes, performance-enum-size: the style guide allows this.
+# - bugprone-exception-escape: it can't tell which functions of the standard
+#   library throw in practice.
+# - misc-no-recursion: the only recursion has a limit, see xml.cc.
+# - performance-inefficient-string-concatenation: these are short texts, and
+#   operator+ is easier to read.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  cert-err58-cpp,
+  cppcoreguidelines-avoid-non-const-global-variables,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-macro-usage,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-virtual-class-destructor,
+  google-*,
+  misc-*,
+  -misc-no-recursion,
+  -misc-non-private-member-variables-in-classes,
+  modernize-deprecated-headers,
+  modernize-loop-convert,
+  modernize-make-unique,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  performance-*,
+  -performance-enum-size,
+  -performance-inefficient-string-concatenation,
+  readability-braces-around-statements,
+  readability-const-return-type,
+  readability-container-size-empty,
+  readability-duplicate-include,
+  readability-else-after-return,
+  readability-function-size,
+  readability-identifier-length,
+  readability-identifier-naming,
+  readability-implicit-bool-conversion,
+  readability-inconsistent-declaration-parameter-name,
+  readability-isolate-declaration,
+  readability-make-member-function-const,
+  readability-misleading-indentation,
+  readability-non-const-parameter,
+  readability-redundant-*,
+  readability-simplify-*,
+  readability-static-*,
+  readability-string-compare,
+  readability-uppercase-literal-suffix,
+  readability-use-anyofallof
+WarningsAsErrors: '*'
+HeaderFilterRegex: '/(src|tests)/[^/]*(/[^/]*)?\.h$'
+CheckOptions:
+  bugprone-unused-return-value.AllowCastToVoid: true
+  # Symbols of <curl/curl.h> and <infiniband/verbs.h> come from headers that
+  # these include. What POSIX adds to the C library is also in the C++ headers.
+  misc-include-cleaner.IgnoreHeaders: 'curl/.*;infiniband/.*;bits/.*;signal\.h;stdio\.h;stdlib\.h'
+  readability-function-size.LineThreshold: 40
+  readability-identifier-length.IgnoredParameterNames: '^[en]$'
+  readability-identifier-length.IgnoredVariableNames: '^[en]$'
+  readability-identifier-length.IgnoredLoopCounterNames: '^[in]$'
+  readability-identifier-length.MinimumParameterNameLength: 2
+  readability-identifier-length.MinimumVariableNameLength: 2
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.EnumConstantPrefix: k
+  readability-identifier-naming.FunctionCase: CamelCase
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
+  # Header guards end with an underscore.
+  readability-identifier-naming.MacroDefinitionIgnoredRegexp: '^VERBS3_[A-Z0-9_]*_H_$'
+  readability-identifier-naming.MethodCase: CamelCase
+  # Accessors are named like the variables that they stand for.
+  readability-identifier-naming.MethodIgnoredRegexp: '^[a-z][a-z0-9_]*$'
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ProtectedMemberSuffix: _
+  readability-identifier-naming.StaticConstantCase: CamelCase
+  readability-identifier-naming.StaticConstantPrefix: k
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  readability-identifier-naming.VariableCase: lower_case
+  readability-simplify-boolean-expr.SimplifyDeMorgan: false

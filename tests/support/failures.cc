@@ -80,6 +80,8 @@ using verbs3::Call;
 using verbs3::MustFail;
 
 // The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
+//
+// NOLINTBEGIN(bugprone-reserved-identifier,readability-identifier-naming)
 extern "C" {
 
 void* __real_mmap(void*, size_t, int, int, int, off_t);
@@ -213,6 +215,7 @@ void wrap_start_thread(std::thread* self, void* state, void (*depend)()) {
 }
 
 }  // extern "C"
+// NOLINTEND(bugprone-reserved-identifier,readability-identifier-naming)
 
 // All other forms of new and delete end up in these two.
 void* operator new(size_t size) {

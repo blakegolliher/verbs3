@@ -3,6 +3,7 @@
 #include "download.h"
 
 #include <fcntl.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -17,18 +18,22 @@
 
 #include "engine.h"
 #include "file.h"
+#include "options.h"
 #include "plan.h"
 #include "progress.h"
 #include "protocol.h"
 #include "range.h"
+#include "run_stats.h"
 #include "s3_connection.h"
+#include "s3_message.h"
 #include "s3_operations.h"
+#include "s3_url.h"
+#include "session.h"
 #include "source.h"
 #include "transfer.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Has the content of the later file, under another name in the same directory.

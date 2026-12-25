@@ -16,6 +16,7 @@
 #include "file.h"
 #include "listing.h"
 #include "local_files.h"
+#include "options.h"
 #include "run_stats.h"
 #include "s3_connection.h"
 #include "s3_operations.h"
@@ -26,7 +27,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Calls `visit` for every object below `to` that belongs to a file of the set,

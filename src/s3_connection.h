@@ -58,7 +58,7 @@ class S3Connection {
   void CancelOn(const CancelFlag* flag) { cancel_flag_ = flag; }
   void CancelAt(double time) { deadline_ = time; }
   bool Cancelled() const {
-    return (cancel_flag_ && *cancel_flag_) || Now() >= deadline_;
+    return (cancel_flag_ != nullptr && *cancel_flag_) || Now() >= deadline_;
   }
 
   // Waits. Returns early if cancelled.

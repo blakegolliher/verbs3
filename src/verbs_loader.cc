@@ -3,6 +3,8 @@
 #include "verbs_loader.h"
 
 #include <dlfcn.h>
+#include <infiniband/mlx5dv.h>
+#include <infiniband/verbs.h>
 
 #include <string>
 
@@ -75,8 +77,8 @@ VerbsFunctions Load() {
 }  // namespace
 
 const VerbsFunctions& Verbs() {
-  static const VerbsFunctions functions = Load();
-  return functions;
+  static const VerbsFunctions kFunctions = Load();
+  return kFunctions;
 }
 
 }  // namespace verbs3

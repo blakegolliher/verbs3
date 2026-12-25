@@ -28,7 +28,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr size_t kPage = 4096;

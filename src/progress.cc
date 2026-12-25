@@ -4,6 +4,7 @@
 
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -11,7 +12,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Seconds between two lines.
@@ -24,7 +24,8 @@ constexpr char kStartOver[] = "\r\033[K";
 }  // namespace
 
 ProgressLine::ProgressLine(const std::optional<Progress>& job, double start)
-    : job_(job),
+    : has_job_(job.has_value()),
+      job_(job.value_or(Progress{})),
       start_(start),
       on_terminal_(isatty(STDOUT_FILENO) == 1),
       shown_at_(start) {}
@@ -32,7 +33,7 @@ ProgressLine::ProgressLine(const std::optional<Progress>& job, double start)
 void ProgressLine::Update(uint64_t bytes, size_t files) {
   const double now = Now();
   const double interval = on_terminal_ ? kTerminalInterval : kFileInterval;
-  if (!job_ || now - shown_at_ < interval) {
+  if (!has_job_ || now - shown_at_ < interval) {
     return;
   }
   const double current_rate =
@@ -50,7 +51,7 @@ void ProgressLine::Update(uint64_t bytes, size_t files) {
 }
 
 void ProgressLine::Finish(uint64_t bytes, size_t files, double seconds) const {
-  if (!job_ || !on_terminal_) {
+  if (!has_job_ || !on_terminal_) {
     return;
   }
   const double rate = static_cast<double>(bytes) / seconds;
@@ -60,15 +61,15 @@ void ProgressLine::Finish(uint64_t bytes, size_t files, double seconds) const {
 
 std::string ProgressLine::Text(uint64_t bytes, size_t files,
                                double current_rate, double average_rate) const {
-  const double percent = job_->total_bytes == 0
+  const double percent = job_.total_bytes == 0
                              ? 100
                              : 100 * static_cast<double>(bytes) /
-                                   static_cast<double>(job_->total_bytes);
+                                   static_cast<double>(job_.total_bytes);
   return StrFormat(
       "%s %3.0f%%  %s / %s  %.2f GB/s now, %.2f GB/s average, %zu/%zu files",
-      job_->verb.c_str(), percent, HumanBytes(bytes).c_str(),
-      HumanBytes(job_->total_bytes).c_str(), current_rate / 1e9,
-      average_rate / 1e9, files, job_->total_files);
+      job_.verb.c_str(), percent, HumanBytes(bytes).c_str(),
+      HumanBytes(job_.total_bytes).c_str(), current_rate / 1.0e9,
+      average_rate / 1.0e9, files, job_.total_files);
 }
 
 }  // namespace verbs3

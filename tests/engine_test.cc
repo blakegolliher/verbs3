@@ -4,9 +4,9 @@
 // The engine against a fake store and a fake NIC.
 #include "engine.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
-#include <cstring>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -50,7 +50,7 @@ class ListSource : public Source {
     task.transfer = transfer_;
     task.size = data.size();
     if (transfer_ == Transfer::kUpload) {
-      std::memcpy(buffer, data.data(), data.size());
+      std::copy(data.begin(), data.end(), buffer);
     }
     return true;
   }
@@ -86,20 +86,20 @@ EngineConfig SmallEngine() {
 // be meaningless.
 TEST(EmptyObjectsNeedNoToken) {
   FakeNic nic;
-  FakeStore store(&nic);
+  const FakeStore store(&nic);
   const Objects objects = {{"empty", ""}, {"full", "some data here"}};
   const S3Config config = store.Config();
   Engine engine(&config, SmallEngine(), &nic);
   for (const Transfer transfer : {Transfer::kUpload, Transfer::kDownload}) {
     ListSource source(transfer, &objects);
     engine.Run(source);
-    EXPECT_EQ(source.finished(), 2u);
+    EXPECT_EQ(source.finished(), 2U);
   }
   EXPECT(store.objects() == objects);
-  EXPECT_EQ(store.log().size(), 4u);
+  EXPECT_EQ(store.log().size(), 4U);
   for (const StoreRequest& request : store.log()) {
     EXPECT_EQ(request.headers.count("x-amz-rdma-token"),
-              request.key == "full" ? 1u : 0u);
+              request.key == "full" ? 1U : 0U);
   }
 }
 
@@ -113,15 +113,15 @@ TEST(ServerThatIgnoresTheTokenIsNoticed) {
 
   ListSource upload(Transfer::kUpload, &objects);
   EXPECT_ERROR(engine.Run(upload), "it ignored the RDMA token");
-  EXPECT_EQ(store.Count("PUT"), 1u);
-  EXPECT_EQ(store.log().front().headers.count("x-amz-rdma-token"), 1u);
+  EXPECT_EQ(store.Count("PUT"), 1U);
+  EXPECT_EQ(store.log().front().headers.count("x-amz-rdma-token"), 1U);
   EXPECT_EQ(store.objects().at("object"), "");
 
   store.Put("object", "some data");
   ListSource download(Transfer::kDownload, &objects);
   EXPECT_ERROR(engine.Run(download), "it ignored the RDMA token");
-  EXPECT_EQ(store.Count("GET"), 1u);
-  EXPECT_EQ(upload.finished() + download.finished(), 0u);
+  EXPECT_EQ(store.Count("GET"), 1U);
+  EXPECT_EQ(upload.finished() + download.finished(), 0U);
 }
 
 // A server can still be at work on a request whose connection has
@@ -157,10 +157,10 @@ TEST(LateRdmaReachesNoOtherObject) {
     });
     Engine engine(&config, one_slot, &nic);
     ListSource source(transfer, &objects);
-    EXPECT_EQ(engine.Run(source).retries.requests, 1u);
-    EXPECT_EQ(source.finished(), 3u);
+    EXPECT_EQ(engine.Run(source).retries.requests, 1U);
+    EXPECT_EQ(source.finished(), 3U);
     EXPECT(late_bytes.has_value());
-    EXPECT_EQ(late_bytes.value_or(1), 0u);
+    EXPECT_EQ(late_bytes.value_or(1), 0U);
   }
   EXPECT(store.objects() == objects);
 }
@@ -173,13 +173,13 @@ TEST(DownloadOfAnEmptyObjectRefusesData) {
   Engine engine(&config, SmallEngine(), nullptr);
   ListSource source(Transfer::kDownload, &expected);
   EXPECT_ERROR(engine.Run(source), "more than the expected 0 bytes");
-  EXPECT_EQ(source.finished(), 0u);
+  EXPECT_EQ(source.finished(), 0U);
 }
 
 // An engine without registered buffers can't start to use RDMA. It must
 // say so, because going on over TCP would look like a success of RDMA.
 TEST(RdmaNeedsRegisteredBuffers) {
-  FakeStore store;
+  const FakeStore store;
   const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
   Engine engine(&config, SmallEngine(), nullptr);
@@ -189,13 +189,13 @@ TEST(RdmaNeedsRegisteredBuffers) {
   engine.SetTransport(Transport::kTcp);
   ListSource source(Transfer::kUpload, &objects);
   engine.Run(source);
-  EXPECT_EQ(source.finished(), 1u);
+  EXPECT_EQ(source.finished(), 1U);
   EXPECT(store.objects() == objects);
 }
 
 TEST(TransportCanChangeBetweenRuns) {
   FakeNic nic;
-  FakeStore store(&nic);
+  const FakeStore store(&nic);
   const Objects objects = {{"object", "some data"}};
   const S3Config config = store.Config();
   Engine engine(&config, SmallEngine(), &nic);  // Starts with RDMA.
@@ -209,10 +209,10 @@ TEST(TransportCanChangeBetweenRuns) {
   engine.Run(third);
 
   const std::vector<StoreRequest> log = store.log();
-  EXPECT_EQ(log.size(), 3u);
-  EXPECT_EQ(log.at(0).headers.count("x-amz-rdma-token"), 1u);
-  EXPECT_EQ(log.at(1).headers.count("x-amz-rdma-token"), 0u);
-  EXPECT_EQ(log.at(2).headers.count("x-amz-rdma-token"), 1u);
+  EXPECT_EQ(log.size(), 3U);
+  EXPECT_EQ(log.at(0).headers.count("x-amz-rdma-token"), 1U);
+  EXPECT_EQ(log.at(1).headers.count("x-amz-rdma-token"), 0U);
+  EXPECT_EQ(log.at(2).headers.count("x-amz-rdma-token"), 1U);
 }
 
 // Hands out one task that no slot can do.
@@ -250,7 +250,7 @@ TEST(TasksHaveToFitIntoTheBuffer) {
   const Objects objects = store.objects();
   ListSource largest(Transfer::kDownload, &objects);
   engine.Run(largest);
-  EXPECT_EQ(largest.finished(), 1u);
+  EXPECT_EQ(largest.finished(), 1U);
 }
 
 }  // namespace

@@ -97,8 +97,11 @@ class Engine {
   // Does the same, but waits for all of them. Throws the first failure.
   void ForEachWorker(const std::function<void(Worker&)>& function);
 
+  // Runs until the source has no more work or a limit is reached.
   RunStats Execute(Source& source, const std::optional<Progress>& progress,
                    const Limits& limits);
+  // Returns what the workers and the run have counted.
+  RunStats CollectStats(double seconds) const;
   // Stops the run if it reached a limit.
   void CheckLimits(const Limits& limits);
   uint64_t BytesDone() const;

@@ -6,13 +6,13 @@
 #include <openssl/hmac.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr size_t kHashSize = 32;
@@ -28,8 +28,8 @@ std::string Sha256(const void* data, size_t size) {
 std::string HmacSha256(const std::string& key, const std::string& text) {
   unsigned char code[kHashSize];
   const auto* const data = reinterpret_cast<const unsigned char*>(text.data());
-  if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data,
-            text.size(), code, nullptr)) {
+  if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data,
+           text.size(), code, nullptr) == nullptr) {
     throw Error("OpenSSL can't calculate HMAC-SHA-256");
   }
   return {code, code + kHashSize};

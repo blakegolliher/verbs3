@@ -15,12 +15,10 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <system_error>
-#include <utility>
 #include <vector>
 
 #include "nic.h"
@@ -29,7 +27,6 @@
 #include "verbs_loader.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Releases an object of the library with the function that this member of

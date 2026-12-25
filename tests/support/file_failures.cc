@@ -3,7 +3,6 @@
 #include "support/file_failures.h"
 
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -73,6 +72,8 @@ using verbs3::FileCall;
 using verbs3::MustFail;
 
 // The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
+//
+// NOLINTBEGIN(bugprone-reserved-identifier,readability-identifier-naming)
 extern "C" {
 
 int __real_openat(int, const char*, int, mode_t);
@@ -137,3 +138,4 @@ int __wrap_rename(const char* from, const char* to) {
 }
 
 }  // extern "C"
+// NOLINTEND(bugprone-reserved-identifier,readability-identifier-naming)

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "worker.h"
 
+#include <curl/curl.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <memory>
@@ -10,12 +12,18 @@
 #include <string>
 #include <utility>
 
+#include "cancel.h"
+#include "io_pool.h"
+#include "protocol.h"
 #include "request_log.h"
+#include "s3_connection.h"
+#include "s3_message.h"
 #include "s3_operations.h"
+#include "slot_buffer.h"
+#include "source.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // A worker looks around at least this often: to see that the run is stopped,

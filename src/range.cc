@@ -49,10 +49,6 @@ bool IdentifiesVersion(std::string_view etag) {
   return std::all_of(opaque.begin(), opaque.end(), IsEtagCharacter);
 }
 
-bool operator==(const ContentRange& a, const ContentRange& b) {
-  return a.first == b.first && a.last == b.last && a.total == b.total;
-}
-
 std::optional<ContentRange> ParseContentRange(std::string_view text) {
   constexpr std::string_view kUnit = "bytes ";
   const size_t dash = text.find('-');

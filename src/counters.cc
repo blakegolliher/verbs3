@@ -4,16 +4,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "nic.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 struct CounterFile {
@@ -68,7 +69,7 @@ void OutwaitCaches(const std::vector<std::string>& directories) {
 
 std::optional<uint64_t> ValueOf(const PortCounters* port,
                                 const std::string& name) {
-  if (!port) {
+  if (port == nullptr) {
     return std::nullopt;
   }
   const auto found = port->values.find(name);

@@ -14,7 +14,6 @@
 #include "xml.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Decodes a key from the form that "encoding-type=url" asks for.
@@ -93,7 +92,7 @@ std::optional<time_t> ParseTime(std::string_view text) {
 // Returns the text of a child, with all of its spaces, or "" without a child.
 std::string RawValue(const XmlElement& element, std::string_view child_name) {
   const XmlElement* const child = element.Child(child_name);
-  return child ? child->text : "";
+  return child != nullptr ? child->text : "";
 }
 
 ListedObject ParseListedObject(const XmlElement& item, bool is_encoded) {

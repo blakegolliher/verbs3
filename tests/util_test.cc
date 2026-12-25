@@ -2,14 +2,16 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "util.h"
 
+#include <cstdint>
+
 #include "support/testing.h"
 
 namespace verbs3 {
 namespace {
 
 TEST(ByteCountsAreDecimalDigitsAndNothingElse) {
-  EXPECT(ParseByteCount("0") == 0u);
-  EXPECT(ParseByteCount("0042") == 42u);
+  EXPECT(ParseByteCount("0") == 0U);
+  EXPECT(ParseByteCount("0042") == 42U);
   EXPECT(ParseByteCount("18446744073709551615") == UINT64_MAX);
   for (const char* text :
        {"", " ", "-1", "-0", "+1", " 1", "1 ", "1\n", "4x", "x4", "0x10", "1e3",

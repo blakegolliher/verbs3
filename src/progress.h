@@ -38,7 +38,9 @@ class ProgressLine {
   std::string Text(uint64_t bytes, size_t files, double current_rate,
                    double average_rate) const;
 
-  const std::optional<Progress> job_;
+  const bool has_job_;
+  // Empty without a job.
+  const Progress job_;
   const double start_;
   const bool on_terminal_;
   // When the last line was printed, and the bytes that it shows.

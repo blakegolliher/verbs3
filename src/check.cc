@@ -7,6 +7,7 @@
 #include <string>
 
 #include "cancel.h"
+#include "options.h"
 #include "path_check.h"
 #include "s3_config.h"
 #include "s3_url.h"
@@ -16,7 +17,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // How many paths had which problem.

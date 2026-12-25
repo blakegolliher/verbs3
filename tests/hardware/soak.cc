@@ -25,7 +25,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr size_t kObjectsPerSlot = 3;

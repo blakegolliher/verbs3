@@ -11,7 +11,10 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <fstream>
+#include <istream>
+#include <optional>
 #include <sstream>
 #include <string>
 

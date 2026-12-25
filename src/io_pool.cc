@@ -2,11 +2,15 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "io_pool.h"
 
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <stop_token>
 #include <utility>
 
+#include "cancel.h"
+#include "s3_config.h"
+#include "s3_connection.h"
 #include "thread.h"
 
 namespace verbs3 {

@@ -66,7 +66,7 @@ TEST(PartsGrowWhereS3AllowsNoMoreOfThem) {
   for (const uint64_t file : {limit + 1, limit + kPart, 7 * limit}) {
     const uint64_t part = PartSizeFor(kPart, file);
     EXPECT(part > kPart);
-    EXPECT_EQ(part % kMib, 0u);
+    EXPECT_EQ(part % kMib, 0U);
     EXPECT(PartCount(file, part) <= 10000);
     EXPECT(PartCount(file, part - kMib) > 10000);  // Not larger than needed.
   }
@@ -76,7 +76,7 @@ TEST(PartsGrowWhereS3AllowsNoMoreOfThem) {
 TEST(PartsNeverExceedWhatATokenCanDescribe) {
   const uint64_t largest = 10000 * kMaxTokenBytes;
   EXPECT_EQ(PartSizeFor(kPart, largest), kMaxTokenBytes);
-  EXPECT_EQ(PartCount(largest, kMaxTokenBytes), 10000u);
+  EXPECT_EQ(PartCount(largest, kMaxTokenBytes), 10000U);
   for (const uint64_t file : {largest + 1, UINT64_MAX - 1, UINT64_MAX}) {
     EXPECT_ERROR(PartSizeFor(kPart, file), "too large");
   }
@@ -250,7 +250,7 @@ std::vector<Job> ManyJobs() {
          {uint64_t{0}, uint64_t{1}, uint64_t{9}, UINT64_MAX}) {
       for (const int threads : {0, 1, 2, 7, 1024}) {
         for (const int concurrency : {0, 1, 5, 1024}) {
-          for (const size_t registrations : {0u, 1u, 2u, 9u}) {
+          for (const size_t registrations : {0U, 1U, 2U, 9U}) {
             jobs.push_back({.request_size = request_size,
                             .requests = requests,
                             .threads = threads,

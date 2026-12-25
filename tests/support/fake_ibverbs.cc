@@ -3,9 +3,13 @@
 //
 // The stand-in for libibverbs. See fake_verbs.h.
 #include <arpa/inet.h>
+#include <infiniband/verbs.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <string>
 
@@ -72,10 +76,11 @@ using verbs3::TheFakeVerbs;
 #undef ibv_query_port
 #undef ibv_reg_mr
 
+// The names of the parameters are those of the library.
 extern "C" {
 
-ibv_device** ibv_get_device_list(int* count) {
-  *count = 1;
+ibv_device** ibv_get_device_list(int* num_devices) {
+  *num_devices = 1;
   auto* const list =
       Create<ibv_device*>("ibv_get_device_list", "ibv_free_device_list");
   if (list != nullptr) {
@@ -98,11 +103,11 @@ int ibv_close_device(ibv_context* context) {
   return Release(context, "ibv_close_device");
 }
 
-int ibv_query_port(ibv_context*, uint8_t, _compat_ibv_port_attr* attributes) {
+int ibv_query_port(ibv_context*, uint8_t, _compat_ibv_port_attr* port_attr) {
   if (HasToFail("ibv_query_port")) {
     return errno;
   }
-  auto* const port = reinterpret_cast<ibv_port_attr*>(attributes);
+  auto* const port = reinterpret_cast<ibv_port_attr*>(port_attr);
   port->lid = verbs3::kFakeLid;
   port->active_mtu = IBV_MTU_1024;
   return 0;
@@ -125,44 +130,42 @@ ibv_pd* ibv_alloc_pd(ibv_context*) {
   return Create<ibv_pd>("ibv_alloc_pd", "ibv_dealloc_pd");
 }
 
-int ibv_dealloc_pd(ibv_pd* domain) { return Release(domain, "ibv_dealloc_pd"); }
+int ibv_dealloc_pd(ibv_pd* pd) { return Release(pd, "ibv_dealloc_pd"); }
 
 ibv_cq* ibv_create_cq(ibv_context*, int, void*, ibv_comp_channel*, int) {
   return Create<ibv_cq>("ibv_create_cq", "ibv_destroy_cq");
 }
 
-int ibv_destroy_cq(ibv_cq* queue) { return Release(queue, "ibv_destroy_cq"); }
+int ibv_destroy_cq(ibv_cq* cq) { return Release(cq, "ibv_destroy_cq"); }
 
 ibv_srq* ibv_create_srq(ibv_pd*, ibv_srq_init_attr*) {
   return Create<ibv_srq>("ibv_create_srq", "ibv_destroy_srq");
 }
 
-int ibv_destroy_srq(ibv_srq* queue) {
-  return Release(queue, "ibv_destroy_srq");
-}
+int ibv_destroy_srq(ibv_srq* srq) { return Release(srq, "ibv_destroy_srq"); }
 
-int ibv_modify_qp(ibv_qp*, ibv_qp_attr* attributes, int) {
+int ibv_modify_qp(ibv_qp*, ibv_qp_attr* attr, int) {
   if (HasToFail("ibv_modify_qp")) {
     return errno;
   }
-  TheFakeVerbs().target = *attributes;
+  TheFakeVerbs().target = *attr;
   return 0;
 }
 
-int ibv_destroy_qp(ibv_qp* target) { return Release(target, "ibv_destroy_qp"); }
+int ibv_destroy_qp(ibv_qp* qp) { return Release(qp, "ibv_destroy_qp"); }
 
-ibv_mr* ibv_reg_mr(ibv_pd*, void* address, size_t size, int access) {
+ibv_mr* ibv_reg_mr(ibv_pd*, void* addr, size_t length, int access) {
   static uint32_t next_key = verbs3::kFirstFakeKey;
   ibv_mr* const region = Create<ibv_mr>("ibv_reg_mr", "ibv_dereg_mr");
   if (region != nullptr) {
-    region->addr = address;
-    region->length = size;
+    region->addr = addr;
+    region->length = length;
     region->rkey = next_key++;
     TheFakeVerbs().access = access;
   }
   return region;
 }
 
-int ibv_dereg_mr(ibv_mr* region) { return Release(region, "ibv_dereg_mr"); }
+int ibv_dereg_mr(ibv_mr* mr) { return Release(mr, "ibv_dereg_mr"); }
 
 }  // extern "C"

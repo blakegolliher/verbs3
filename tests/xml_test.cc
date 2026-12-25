@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "xml.h"
 
+#include <cstddef>
+#include <string>
+
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -41,39 +44,41 @@ TEST(TextIsDecoded) {
   EXPECT_EQ(Value("<A><B>1<![CDATA[<&]]>2<!-- 3 -->4</B></A>", "B"), "1<&24");
 }
 
+constexpr const char* kBrokenDocuments[] = {"",
+                                            " ",
+                                            "text",
+                                            "<",
+                                            "<A",
+                                            "<A>",
+                                            "<A><B></A>",
+                                            "<A></B>",
+                                            "<A></A",
+                                            "<A/",
+                                            "<A></A><B/>",
+                                            "<A/>text",
+                                            "x<A/>",
+                                            "< A/>",
+                                            "<A></ A>",
+                                            "<A b/>",
+                                            "<A b=c/>",
+                                            "<A b='c/>",
+                                            "<A b='c'd='e'/>",
+                                            "<A><!-- </A>",
+                                            "<?xml <A/>",
+                                            "<A><![CDATA[</A>",
+                                            "<A>&unknown;</A>",
+                                            "<A>&lt</A>",
+                                            "<A>&#;</A>",
+                                            "<A>&#0;</A>",
+                                            "<A>&#xD800;</A>",
+                                            "<A>&#x110000;</A>",
+                                            "<A>&#99999999999;</A>",
+                                            "<A>&#12x;</A>",
+                                            "<!DOCTYPE A><A/>",
+                                            "<a:A></b:A>"};
+
 TEST(BrokenDocumentsHaveNoRoot) {
-  for (const char* text : {"",
-                           " ",
-                           "text",
-                           "<",
-                           "<A",
-                           "<A>",
-                           "<A><B></A>",
-                           "<A></B>",
-                           "<A></A",
-                           "<A/",
-                           "<A></A><B/>",
-                           "<A/>text",
-                           "x<A/>",
-                           "< A/>",
-                           "<A></ A>",
-                           "<A b/>",
-                           "<A b=c/>",
-                           "<A b='c/>",
-                           "<A b='c'd='e'/>",
-                           "<A><!-- </A>",
-                           "<?xml <A/>",
-                           "<A><![CDATA[</A>",
-                           "<A>&unknown;</A>",
-                           "<A>&lt</A>",
-                           "<A>&#;</A>",
-                           "<A>&#0;</A>",
-                           "<A>&#xD800;</A>",
-                           "<A>&#x110000;</A>",
-                           "<A>&#99999999999;</A>",
-                           "<A>&#12x;</A>",
-                           "<!DOCTYPE A><A/>",
-                           "<a:A></b:A>"}) {
+  for (const char* text : kBrokenDocuments) {
     if (ParseXml(text)) {
       EXPECT_EQ(std::string(text), "refused");
     } else {

@@ -102,7 +102,7 @@ TEST(HardwareTestsPassAndDeleteOnlyTheirOwnObjects) {
   EXPECT(lab.OnlyForeignObjectsLeft());
   EXPECT(RunRevokedTest(lab.Target()));
   EXPECT(lab.OnlyForeignObjectsLeft());
-  EXPECT_EQ(lab.nic().live_registrations(), 0u);
+  EXPECT_EQ(lab.nic().live_registrations(), 0U);
 }
 
 TEST(TwoRunsAtOnceLeaveEachOtherAlone) {
@@ -153,7 +153,7 @@ TEST(OnlyClaimedKeysAreDeleted) {
   lab.store().Put(owned.Claim("mine"), "data");
   lab.store().Put(owned.prefix() + "not-claimed", "data");
   EXPECT(owned.DeleteAll());
-  EXPECT_EQ(lab.store().Count("DELETE"), 1u);
+  EXPECT_EQ(lab.store().Count("DELETE"), 1U);
   for (const StoreRequest& request : lab.store().log()) {
     EXPECT(!request.Has("list-type"));  // It never lists a prefix.
   }
@@ -191,10 +191,10 @@ TEST(FailedCleanupFailsTheTest) {
 TEST(SoakWithoutVerifiedDownloadsFails) {
   Lab lab;
   SoakSettings settings = kSmallSoak;
-  settings.seconds = 1e-9;
+  settings.seconds = 1.0e-9;
   EXPECT(!RunSoakTest(lab.Target(), settings));
-  EXPECT_EQ(lab.store().Count("PUT"), 0u);
-  EXPECT_EQ(lab.store().Count("DELETE"), 0u);
+  EXPECT_EQ(lab.store().Count("PUT"), 0U);
+  EXPECT_EQ(lab.store().Count("DELETE"), 0U);
 }
 
 TEST(FailedSetupChangesNothing) {
@@ -227,7 +227,7 @@ TEST(FaultsAreExpectedOnEveryNic) {
     EXPECT(RunFaultsTest(lab.Target(), kSmallFaults));
     EXPECT(lab.OnlyForeignObjectsLeft());
   }
-  for (const size_t unprotected_nic : {0u, 1u}) {
+  for (const size_t unprotected_nic : {0U, 1U}) {
     Lab lab;
     lab.UseTwoNics(/*nic_of_second_path=*/1);
     lab.nic().set_unprotected_nic(unprotected_nic);

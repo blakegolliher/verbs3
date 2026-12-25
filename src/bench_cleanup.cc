@@ -11,13 +11,16 @@
 #include <string>
 #include <thread>
 
+#include "bench_source.h"
+#include "engine.h"
+#include "s3_message.h"
 #include "s3_operations.h"
+#include "s3_url.h"
 #include "scratch.h"
 #include "source.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 using Version = BenchSource::Version;
@@ -149,7 +152,7 @@ std::string DeleteBenchObjects(Engine& engine, const BenchSource& bench,
   targets.target = [&](size_t number) {
     return Version{bench.KeyOf(number), ""};
   };
-  const std::string problem = DeleteAll(engine, targets);
+  std::string problem = DeleteAll(engine, targets);
   if (bench.in_doubt().empty()) {
     return problem;
   }

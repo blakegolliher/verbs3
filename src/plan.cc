@@ -13,7 +13,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // The queues of a NIC are locked memory, too: a few pages. This is an estimate

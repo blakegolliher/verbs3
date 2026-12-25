@@ -3,7 +3,6 @@
 #include "cpu_usage.h"
 
 #include <sys/resource.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <exception>
@@ -14,12 +13,11 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 double Seconds(const timeval& time) {
   return static_cast<double>(time.tv_sec) +
-         static_cast<double>(time.tv_usec) / 1e6;
+         static_cast<double>(time.tv_usec) / 1.0e6;
 }
 
 }  // namespace

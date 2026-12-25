@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <exception>
 #include <functional>
 #include <optional>
 #include <string>
@@ -20,19 +19,19 @@
 #include "cancel.h"
 #include "cpu_usage.h"
 #include "engine.h"
+#include "options.h"
 #include "plan.h"
 #include "protocol.h"
 #include "run_stats.h"
+#include "s3_message.h"
 #include "s3_url.h"
 #include "scratch.h"
 #include "session.h"
-#include "source.h"
 #include "thread.h"
 #include "transfer.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // The objects are at least this much, so that they aren't one hot spot.
@@ -136,7 +135,7 @@ void PrintBenchSetup(const Options& options, const Session& session,
   printf(
       "Setup took %.2f s: %zu request slots, each with a connection and a "
       "%sbuffer (%s%s)\n",
-      seconds, plan.slots(), session.rdma() ? "registered " : "",
+      seconds, plan.slots(), session.rdma() != nullptr ? "registered " : "",
       HumanBytes(plan.Bytes()).c_str(),
       engine.HasHugePages() ? ", huge pages" : "");
   PrintLimit(plan);

@@ -12,10 +12,10 @@
 #include <mutex>
 #include <utility>
 
+#include "rdma.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Returns MAP_FAILED if there is no such memory, and sets errno.

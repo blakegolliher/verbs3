@@ -18,6 +18,7 @@
 #include "buffer.h"
 #include "cancel.h"
 #include "counters.h"
+#include "nic.h"
 #include "protocol.h"
 #include "s3_connection.h"
 #include "s3_message.h"
@@ -26,11 +27,10 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Of the test object.
-constexpr size_t kSize = 1024 * 1024;
+constexpr size_t kSize = 1 << 20;
 
 // What a buffer has in it before a download.
 constexpr char kPattern = '\xa5';

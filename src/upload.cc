@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "upload.h"
 
+#include <sys/types.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -21,16 +22,22 @@
 #include "cancel.h"
 #include "engine.h"
 #include "file.h"
+#include "local_files.h"
+#include "options.h"
 #include "plan.h"
 #include "progress.h"
+#include "run_stats.h"
+#include "s3_config.h"
 #include "s3_connection.h"
+#include "s3_message.h"
 #include "s3_operations.h"
+#include "s3_url.h"
+#include "session.h"
 #include "source.h"
 #include "transfer.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // For cleaning up after a failed upload, all together.

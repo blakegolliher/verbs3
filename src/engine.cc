@@ -5,20 +5,32 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
+#include "cancel.h"
+#include "io_pool.h"
+#include "plan.h"
+#include "progress.h"
+#include "protocol.h"
+#include "rdma.h"
+#include "run_stats.h"
+#include "s3_config.h"
+#include "s3_message.h"
+#include "source.h"
 #include "thread.h"
 #include "util.h"
+#include "worker.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr double kNoDeadline = std::numeric_limits<double>::infinity();
@@ -56,7 +68,8 @@ class ConnectionSource : public Source {
 
  private:
   const std::string bucket_;
-  std::vector<std::atomic<bool>> started_;  // By slot.
+  // By slot.
+  std::vector<std::atomic<bool>> started_;
 };
 
 void JoinAll(std::vector<std::jthread>& threads) {
@@ -73,7 +86,7 @@ Engine::Engine(const S3Config* s3, const EngineConfig& config, Rdma* rdma)
     : s3_(s3),
       config_(config),
       rdma_(rdma),
-      transport_(rdma ? Transport::kRdma : Transport::kTcp) {
+      transport_(rdma != nullptr ? Transport::kRdma : Transport::kTcp) {
   const BufferPlan& plan = config_.buffers;
   WorkerConfig worker_config;
   worker_config.s3 = s3_;
@@ -126,7 +139,7 @@ void Engine::FillBuffersWithRandomData() {
 }
 
 void Engine::SetTransport(Transport transport) {
-  if (transport == Transport::kRdma && !rdma_) {
+  if (transport == Transport::kRdma && rdma_ == nullptr) {
     throw Error("the engine has no RDMA: its buffers are not registered");
   }
   transport_ = transport;
@@ -150,7 +163,7 @@ void Engine::CleanUp(Source& source, double seconds) {
 RunStats Engine::Execute(Source& source,
                          const std::optional<Progress>& progress,
                          const Limits& limits) {
-  if (limits.interrupt && *limits.interrupt) {
+  if (limits.interrupt != nullptr && *limits.interrupt) {
     throw Interrupted();
   }
   run_.Reset();
@@ -158,9 +171,8 @@ RunStats Engine::Execute(Source& source,
     worker->ResetStats();
   }
 
-  RunStats stats;
-  stats.slots = slots();
   const double start = Now();
+  double seconds = 0;
   std::atomic<size_t> finished = 0;
   std::vector<std::jthread> threads = StartThreads([&](Worker& worker) {
     worker.Work(source, transport_, *io_pool_);
@@ -173,17 +185,11 @@ RunStats Engine::Execute(Source& source,
       line.Update(BytesDone(), source.files_done());
       std::this_thread::sleep_for(kPollInterval);
     }
-    stats.seconds = Now() - start;
-    line.Finish(BytesDone(), source.files_done(), stats.seconds);
+    seconds = Now() - start;
+    line.Finish(BytesDone(), source.files_done(), seconds);
   });
   // From here on, nothing uses the source any more.
   JoinAll(threads);
-
-  stats.bytes = BytesDone();
-  for (const auto& worker : workers_) {
-    stats.slot_seconds += worker->slot_seconds();
-  }
-  stats.retries = run_.retries();
   try {
     run_.ThrowFailure();
   } catch (const Interrupted&) {
@@ -191,6 +197,18 @@ RunStats Engine::Execute(Source& source,
       throw;
     }
   }
+  return CollectStats(seconds);
+}
+
+RunStats Engine::CollectStats(double seconds) const {
+  RunStats stats;
+  stats.bytes = BytesDone();
+  stats.seconds = seconds;
+  stats.slots = slots();
+  for (const auto& worker : workers_) {
+    stats.slot_seconds += worker->slot_seconds();
+  }
+  stats.retries = run_.retries();
   return stats;
 }
 
@@ -198,7 +216,7 @@ void Engine::CheckLimits(const Limits& limits) {
   if (run_.stopped()) {
     return;
   }
-  if (limits.interrupt && *limits.interrupt) {
+  if (limits.interrupt != nullptr && *limits.interrupt) {
     run_.Fail(std::make_exception_ptr(Interrupted()));
   } else if (Now() > limits.deadline) {
     run_.Fail(std::make_exception_ptr(Error("there was not enough time")));

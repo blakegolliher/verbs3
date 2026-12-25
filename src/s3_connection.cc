@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "s3_connection.h"
 
+#include <curl/curl.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -13,18 +15,23 @@
 #include <utility>
 #include <variant>
 
+#include "s3_config.h"
+#include "s3_message.h"
+#include "signing.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
+
+// The type of most of libcurl's numbers.
+using CurlLong = long;  // NOLINT
 
 // How long a request that may change something can go on after it was
 // cancelled.
 constexpr double kCancelGraceSeconds = 3;
 
 // A request may take this long, plus its payload at 10 MB/s.
-constexpr long kBaseTimeoutMs = 60'000;
+constexpr CurlLong kBaseTimeoutMs = 60'000;
 constexpr size_t kPayloadBytesPerMs = 10'000;
 
 // The most of a body that is hashed for the signature.
@@ -50,10 +57,12 @@ void CheckPayload(const S3Request& request) {
   const std::string& method = request.method;
   bool is_possible = true;
   if (const auto* upload = std::get_if<HttpUpload>(&request.payload)) {
-    is_possible = HasBody(request) && (upload->data || upload->size == 0);
+    is_possible =
+        HasBody(request) && (upload->data != nullptr || upload->size == 0);
   } else if (const auto* download =
                  std::get_if<HttpDownload>(&request.payload)) {
-    is_possible = method == "GET" && (download->data || download->size == 0);
+    is_possible =
+        method == "GET" && (download->data != nullptr || download->size == 0);
   } else if (const auto* rdma = std::get_if<RdmaTransfer>(&request.payload)) {
     is_possible = (method == "GET" || method == "PUT") && rdma->size > 0 &&
                   !rdma->token.empty();
@@ -91,7 +100,7 @@ std::string CurrentTime() {
 // data that isn't in the body.
 std::string ContentHash(const Payload& payload) {
   const auto* const upload = std::get_if<HttpUpload>(&payload);
-  const size_t size = upload ? upload->size : 0;
+  const size_t size = upload != nullptr ? upload->size : 0;
   if (std::holds_alternative<RdmaTransfer>(payload) || size > kMaxHashedBytes) {
     return "UNSIGNED-PAYLOAD";
   }
@@ -149,10 +158,10 @@ S3Connection::S3Connection(const S3Config* config, size_t index)
 
 void S3Connection::Append(HeaderList& list, const std::string& line) {
   curl_slist* const longer = curl_slist_append(list.get(), line.c_str());
-  if (!longer) {  // The list is as it was.
+  if (longer == nullptr) {  // The list is as it was.
     throw Error("libcurl can't store a header: not enough memory");
   }
-  (void)list.release();  // It is a part of the longer one.
+  static_cast<void>(list.release());  // It is a part of the longer one.
   list.reset(longer);
 }
 
@@ -166,7 +175,7 @@ void S3Connection::Set(CURLoption option, Value value) {
 }
 
 void S3Connection::ConfigureConnection() {
-  Set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
+  Set(CURLOPT_HTTP_VERSION, CurlLong{CURL_HTTP_VERSION_1_1});
   Set(CURLOPT_PATH_AS_IS, 1L);  // "/../" is a part of the key.
   Set(CURLOPT_NOSIGNAL, 1L);
   Set(CURLOPT_TCP_NODELAY, 1L);
@@ -294,7 +303,7 @@ void S3Connection::Configure(const S3Request& request, const Target& target) {
   Set(CURLOPT_HTTPGET, 1L);  // Also undoes the settings for a body or HEAD.
   if (HasBody(request)) {
     const auto* const upload = std::get_if<HttpUpload>(&request.payload);
-    const size_t size = upload ? upload->size : 0;
+    const size_t size = upload != nullptr ? upload->size : 0;
     Set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
     // libcurl doesn't copy the data. Null would make it ask a callback for it.
     const void* const data = size == 0 ? "" : upload->data;
@@ -311,15 +320,16 @@ void S3Connection::Configure(const S3Request& request, const Target& target) {
 void S3Connection::ConfigureSizes(const Payload& payload) {
   const auto* const upload = std::get_if<HttpUpload>(&payload);
   const auto* const download = std::get_if<HttpDownload>(&payload);
-  const long sent = upload ? static_cast<long>(upload->size) : 0;
-  const long received = download ? static_cast<long>(download->size) : 0;
-  constexpr long kKib = 1024;
+  const auto sent = static_cast<CurlLong>(upload != nullptr ? upload->size : 0);
+  const auto received =
+      static_cast<CurlLong>(download != nullptr ? download->size : 0);
+  constexpr CurlLong kKib = 1024;
   Set(CURLOPT_UPLOAD_BUFFERSIZE, std::clamp(sent, 64 * kKib, 2048 * kKib));
   Set(CURLOPT_BUFFERSIZE,
-      std::clamp(received, 16 * kKib, static_cast<long>(CURL_MAX_READ_SIZE)));
+      std::clamp(received, 16 * kKib, CurlLong{CURL_MAX_READ_SIZE}));
   Set(CURLOPT_TIMEOUT_MS,
       kBaseTimeoutMs +
-          static_cast<long>(PayloadSize(payload) / kPayloadBytesPerMs));
+          static_cast<CurlLong>(PayloadSize(payload) / kPayloadBytesPerMs));
 }
 
 // ---- Finishing a request ----------------------------------------------------
@@ -370,7 +380,8 @@ void S3Connection::CheckLocalAddress() {
   const char* used = nullptr;
   const CURLcode error =
       curl_easy_getinfo(easy_.get(), CURLINFO_LOCAL_IP, &used);
-  const bool was_connected = error == CURLE_OK && used && *used != '\0';
+  const bool was_connected =
+      error == CURLE_OK && used != nullptr && *used != '\0';
   if (!was_connected || path_.source.empty() || path_.source == used) {
     return;
   }
@@ -462,7 +473,7 @@ bool S3Connection::AddBody(const char* data, size_t size) {
     return false;
   }
   const auto* const download = std::get_if<HttpDownload>(&request_->payload);
-  if (!is_success || !download) {  // Then the body is a message.
+  if (!is_success || download == nullptr) {  // Then the body is a message.
     body.append(data, std::min(size, space));
     return true;
   }

@@ -31,7 +31,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr size_t kSize = size_t{4} << 20;

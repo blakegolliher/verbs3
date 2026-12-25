@@ -37,7 +37,7 @@ namespace {
 
 constexpr size_t kSize = 5000;
 // In seconds.
-constexpr double kForever = 1e9;
+constexpr double kForever = 1.0e9;
 
 void WaitUntil(const std::function<bool()>& condition) {
   while (!condition()) {
@@ -276,48 +276,48 @@ std::vector<Cancellation> Cancellations() {
   };
 }
 
-// Cancels one run, and checks that the engine still works after that.
+// Cancels one run, and checks that it ends soon and says why.
+void ExpectInterruption(const Cancellation& cancellation, Engine& engine,
+                        FakeStore& store) {
+  store.set_faults([fault = cancellation.fault](
+                       const StoreRequest& /*request*/) { return fault; });
+  StrictSource source(cancellation.transfer, /*tasks=*/1000, engine.slots(),
+                      cancellation.endless_step);
+  const InterruptWhen interrupt(
+      [&] { return cancellation.is_reached(source, store); });
+  const double start = Now();
+  const std::string error = testing::ErrorOf([&] { engine.Run(source); });
+  EXPECT(Now() - start < 2);
+  EXPECT(!source.EachCompletedOnce());
+  const std::string state = cancellation.state;
+  EXPECT_EQ(state + ": " + error, state + ": interrupted");
+  if (cancellation.endless_step == Step::kFilling) {
+    // Their buffers are only half full.
+    EXPECT_EQ(store.Count("PUT"), 0U);
+  }
+}
+
 void ExpectCancellation(const Cancellation& cancellation, Transport transport) {
-  constexpr size_t kTasks = 1000;
   FakeNic nic;
   FakeStore store(&nic);
-  for (size_t i = 0; i < kTasks; ++i) {
+  for (int i = 0; i < 1000; ++i) {
     store.Put(std::to_string(i), std::string(kSize, 'x'));
   }
   const S3Config config = store.Config();
   const bool uses_rdma = transport == Transport::kRdma;
   Engine engine(&config, MakeConfig(NeverRetry), uses_rdma ? &nic : nullptr);
   engine.OpenConnections("bucket");
-  store.set_faults([fault = cancellation.fault](
-                       const StoreRequest& /*request*/) { return fault; });
-  std::string error;
-  double seconds = 0;
-  {
-    StrictSource source(cancellation.transfer, kTasks, engine.slots(),
-                        cancellation.endless_step);
-    const InterruptWhen interrupt(
-        [&] { return cancellation.is_reached(source, store); });
-    const double start = Now();
-    error = testing::ErrorOf([&] { engine.Run(source); });
-    seconds = Now() - start;
-    EXPECT(!source.EachCompletedOnce());
-  }
-  const std::string state = cancellation.state;
-  EXPECT_EQ(state + ": " + error, state + ": interrupted");
-  EXPECT(seconds < 2);
-  if (cancellation.endless_step == Step::kFilling) {
-    // Their buffers are only half full.
-    EXPECT_EQ(store.Count("PUT"), 0u);
-  }
+  ExpectInterruption(cancellation, engine, store);
   if (cancellation.fault.delay.count() > 0) {
     // The server had tokens for all of the buffers.
-    EXPECT_EQ(nic.live_registrations(), 0u);
+    EXPECT_EQ(nic.live_registrations(), 0U);
   }
 
+  // The engine is as good as new.
   store.set_faults(nullptr);
   ExpectCompleteRun(engine, Transfer::kUpload, 100);
   ExpectCompleteRun(engine, Transfer::kDownload, 100);
-  EXPECT_EQ(nic.live_registrations(), uses_rdma ? engine.slots() : 0u);
+  EXPECT_EQ(nic.live_registrations(), uses_rdma ? engine.slots() : 0U);
 }
 
 TEST(CtrlCEndsARunInEveryState) {

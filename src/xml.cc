@@ -15,7 +15,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // S3 needs 5. The limit protects the stack.
@@ -92,7 +91,8 @@ class XmlParser {
   bool SkipAttributes();
 
   bool IsAtSpace() const {
-    return !rest_.empty() && kSpace.find(rest_.front()) != kSpace.npos;
+    return !rest_.empty() &&
+           kSpace.find(rest_.front()) != std::string_view::npos;
   }
   bool IsAtNonElement() const {
     return rest_.starts_with(kCommentStart) ||

@@ -18,17 +18,16 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Counts down to a failure, and returns whether it is time for it. Negative
 // numbers mean that there is none.
 bool IsTimeToFail(std::atomic<int>& remaining) {
-  if (remaining < 0 || remaining-- > 0) {
+  if (remaining < 0) {
     return false;
   }
-  remaining = -1;
-  return true;
+  // This also is -1 after the failure.
+  return --remaining < 0;
 }
 
 std::string AddressOfNic(size_t nic) {
@@ -142,6 +141,8 @@ uint64_t FakeNic::Write(const TokenInfo& token, std::string_view data) {
   const std::lock_guard lock(mutex_);
   const uint64_t size = std::min<uint64_t>(Accessible(token), data.size());
   if (size > 0) {
+    // A real token has the address as a number, too.
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
     std::memcpy(reinterpret_cast<void*>(token.address), data.data(), size);
   }
   return size;
@@ -149,6 +150,7 @@ uint64_t FakeNic::Write(const TokenInfo& token, std::string_view data) {
 
 std::string FakeNic::Read(const TokenInfo& token) {
   const std::lock_guard lock(mutex_);
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
   return {reinterpret_cast<const char*>(token.address), Accessible(token)};
 }
 

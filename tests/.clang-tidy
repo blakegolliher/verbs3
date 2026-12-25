@@ -1,0 +1,9 @@
+# The rules for the tests: those of the program, except for what the test
+# framework and the replaced functions of the system can't do without.
+InheritParentConfig: true
+Checks: >
+  -bugprone-unchecked-optional-access,
+  -cert-err58-cpp,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-macro-usage,
+  -cppcoreguidelines-pro-type-member-init

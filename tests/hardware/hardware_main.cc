@@ -20,7 +20,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // What shells report for a program that Ctrl-C ended.

@@ -54,7 +54,7 @@ struct S3Request {
   StringPairs headers;
   Payload payload;
   // How much is kept of a body that isn't the payload.
-  size_t max_body = 64 * 1024;
+  size_t max_body = 64 << 10;
 };
 
 // Returns true if the payload moves by RDMA.

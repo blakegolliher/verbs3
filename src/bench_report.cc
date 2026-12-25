@@ -3,15 +3,16 @@
 #include "bench_report.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "cpu_usage.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Nothing if it wasn't measured.
@@ -43,7 +44,7 @@ double WholeMachine(const CpuUsage& cores) {
 }
 
 Value CoresPer10GigabytesPerSecond(const PhaseResult& result) {
-  const Value rate = Divide(BytesPerSecond(result), 10e9);
+  const Value rate = Divide(BytesPerSecond(result), 10.0e9);
   if (!result.cores || !rate) {
     return std::nullopt;
   }
@@ -53,7 +54,7 @@ Value CoresPer10GigabytesPerSecond(const PhaseResult& result) {
 // Returns a row with the share of the latencies in milliseconds.
 Row LatencyRow(const std::string& label, double share) {
   return {label, 2, [share](const PhaseResult& result) {
-            return Divide(result.counts.latencies.Percentile(share), 1e-3);
+            return Divide(result.counts.latencies.Percentile(share), 1.0e-3);
           }};
 }
 
@@ -68,11 +69,11 @@ std::vector<Row> Rows() {
   return {
       {"Throughput (GB/s)", 2,
        [](const PhaseResult& result) {
-         return Divide(BytesPerSecond(result), 1e9);
+         return Divide(BytesPerSecond(result), 1.0e9);
        }},
       {"Throughput (Gb/s)", 1,
        [](const PhaseResult& result) {
-         return Divide(BytesPerSecond(result), 1e9 / 8);
+         return Divide(BytesPerSecond(result), 1.0e9 / 8);
        }},
       {"Requests per second", 0,
        [](const PhaseResult& result) {

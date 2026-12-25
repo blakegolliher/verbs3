@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 
 namespace verbs3 {
@@ -31,7 +33,7 @@ double LatencyHistogram::MiddleOf(size_t bucket) {
 void LatencyHistogram::Add(double seconds) {
   constexpr double kLargest =
       static_cast<double>((uint64_t{1} << kValueBits) - 1);
-  const double nanoseconds = std::clamp(seconds * 1e9, 0.0, kLargest);
+  const double nanoseconds = std::clamp(seconds * 1.0e9, 0.0, kLargest);
   ++buckets_[BucketOf(static_cast<uint64_t>(nanoseconds))];
   ++count_;
 }
@@ -61,7 +63,7 @@ std::optional<double> LatencyHistogram::Percentile(double share) const {
     ++bucket;
     passed += buckets_[bucket];
   }
-  return MiddleOf(bucket) / 1e9;
+  return MiddleOf(bucket) / 1.0e9;
 }
 
 }  // namespace verbs3

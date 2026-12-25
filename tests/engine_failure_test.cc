@@ -340,7 +340,7 @@ TEST(FailedRevocationEndsTheRun) {
   fixture.Run(Transfer::kUpload);  // With other buffers.
   fixture.DestroyEngine();
   // That registration is still alive, so its memory must be too.
-  EXPECT_EQ(fixture.nic().live_registrations(), 1u);
+  EXPECT_EQ(fixture.nic().live_registrations(), 1U);
   EXPECT(LiveResources().mapped_bytes > 0);
 }
 
@@ -353,7 +353,7 @@ TEST(FailedReservationEndsTheRun) {
   EXPECT_ERROR(fixture.Run(Transfer::kUpload), "reserve");
   StopFailing();
   fixture.DestroyEngine();
-  EXPECT_EQ(fixture.nic().live_registrations(), 0u);
+  EXPECT_EQ(fixture.nic().live_registrations(), 0U);
   // Its addresses are still in use, so nothing else can get them.
   EXPECT(LiveResources().mapped_bytes > before);
 }

@@ -3,17 +3,21 @@
 #include "bench_source.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
 
+#include "s3_message.h"
 #include "s3_operations.h"
+#include "s3_url.h"
 #include "scratch.h"
+#include "source.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Raises the number to `minimum` if it is less.

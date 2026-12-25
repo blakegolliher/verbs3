@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "s3_message.h"
 
+#include <curl/curl.h>
+
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <variant>
@@ -12,7 +15,6 @@
 #include "xml.h"
 
 namespace verbs3 {
-
 namespace {
 
 bool IsControlCharacter(char character) {
@@ -118,7 +120,7 @@ std::string PayloadProblem(const S3Request& request,
     return response.ErrorText();
   }
   const auto* http = std::get_if<HttpDownload>(&request.payload);
-  if (http && response.downloaded != http->size) {
+  if (http != nullptr && response.downloaded != http->size) {
     return StrFormat("got %zu bytes instead of %zu", response.downloaded,
                      http->size);
   }

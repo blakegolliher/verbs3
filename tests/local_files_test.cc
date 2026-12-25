@@ -7,8 +7,11 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
+#include <cstddef>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
@@ -63,7 +66,7 @@ TEST(FindsRegularFilesInOrder) {
                 "linked directory (symlink)", "pipe (not a regular file)"}));
     EXPECT_EQ(set.PathOf(set.files()[1]), directory.PathOf("tree/a/deep/er"));
     EXPECT_EQ(ContentOf(set.Open(set.files()[1])), "2");
-    EXPECT_EQ(set.IndexOf("b").value_or(9), 2u);
+    EXPECT_EQ(set.IndexOf("b").value_or(9), 2U);
     EXPECT(set.IndexOf("a") == std::nullopt);
     EXPECT(set.IndexOf("") == std::nullopt);
     EXPECT(set.IndexOf("z") == std::nullopt);
@@ -79,7 +82,7 @@ TEST(ReadsDeepTrees) {
   }
   directory.Write(name + "/file", "deep");
   const FileSet set = FileSet::OfDirectory(directory.PathOf("tree"));
-  EXPECT_EQ(set.files().size(), 1u);
+  EXPECT_EQ(set.files().size(), 1U);
   EXPECT_EQ(ContentOf(set.Open(set.files()[0])), "deep");
 }
 
@@ -97,79 +100,98 @@ TEST(FollowsTheLinkThatTheUserNamed) {
   EXPECT_EQ(ContentOf(file.Open(file.files()[0])), "data");
 }
 
+// Something that happens to "tree/deep/file" after the set was made.
+struct Replacement {
+  void (*replace)(const TemporaryDirectory&) = nullptr;
+  // What is wrong with the file then.
+  const char* reason = "";
+};
+
+constexpr char kNotRegular[] = "is not a regular file any more";
+constexpr char kReplacedAbove[] = "one of its directories was replaced";
+
+// The file is gone before each of these.
+constexpr Replacement kInsteadOfTheFile[] = {
+    {[](const TemporaryDirectory& directory) {
+       directory.Link("tree/deep/file", directory.PathOf("outside/file"));
+     },
+     kNotRegular},
+    {[](const TemporaryDirectory& directory) {
+       directory.Link("tree/deep/file", "missing");
+     },
+     kNotRegular},
+    {[](const TemporaryDirectory& directory) {
+       directory.Create("tree/deep/file");
+     },
+     kNotRegular},
+    {[](const TemporaryDirectory& directory) {
+       directory.MakePipe("tree/deep/file");
+     },
+     kNotRegular},
+    {[](const TemporaryDirectory& /*directory*/) {},
+     "No such file or directory"},
+};
+
+constexpr Replacement kInsteadOfItsDirectory[] = {
+    {[](const TemporaryDirectory& directory) {
+       directory.Rename("tree/deep", "moved");
+       directory.Link("tree/deep", directory.PathOf("outside"));
+     },
+     kReplacedAbove},
+    // Even if the link leads to the same directory.
+    {[](const TemporaryDirectory& directory) {
+       directory.Rename("tree/deep", "moved");
+       directory.Link("tree/deep", directory.PathOf("moved"));
+     },
+     kReplacedAbove},
+    {[](const TemporaryDirectory& directory) {
+       directory.Remove("tree/deep");
+       directory.Write("tree/deep", "data");
+     },
+     kReplacedAbove},
+};
+
+void ExpectRefusal(const std::function<void(const TemporaryDirectory&)>& change,
+                   const std::string& reason) {
+  const TemporaryDirectory directory;
+  directory.Write("outside/file", "else");
+  const std::string path = directory.Write("tree/deep/file", "data");
+  FileSet set = FileSet::OfDirectory(directory.PathOf("tree"));
+  change(directory);
+  EXPECT_ERROR(set.Open(set.files()[0]), path);
+  EXPECT_ERROR(set.Open(set.files()[0]), reason);
+  EXPECT_ERROR(set.RemoveUnchanged({true}), path);
+  EXPECT_ERROR(set.RemoveUnchanged({false}), reason);
+}
+
 // Whatever took the place of a file is found when it is looked at again, and
 // also if that happens only right before it is opened.
 TEST(RefusesWhatTookThePlaceOfAFile) {
-  constexpr char kNotRegular[] = "is not a regular file any more";
-  constexpr char kReplacedAbove[] = "one of its directories was replaced";
-  struct Case {
-    std::function<void(const TemporaryDirectory&)> replace;
-    std::string reason;
-  };
-  const auto after_removing_the_file =
-      [](std::function<void(const TemporaryDirectory&)> replace) {
-        return [replace](const TemporaryDirectory& directory) {
+  for (const Replacement& replacement : kInsteadOfTheFile) {
+    ExpectRefusal(
+        [&replacement](const TemporaryDirectory& directory) {
           directory.Remove("tree/deep/file");
-          replace(directory);
-        };
-      };
-  const std::vector<Case> cases = {
-      {after_removing_the_file([](const TemporaryDirectory& directory) {
-         directory.Link("tree/deep/file", directory.PathOf("outside/file"));
-       }),
-       kNotRegular},
-      {after_removing_the_file([](const TemporaryDirectory& directory) {
-         directory.Link("tree/deep/file", "missing");
-       }),
-       kNotRegular},
-      {after_removing_the_file([](const TemporaryDirectory& directory) {
-         directory.Create("tree/deep/file");
-       }),
-       kNotRegular},
-      {after_removing_the_file([](const TemporaryDirectory& directory) {
-         directory.MakePipe("tree/deep/file");
-       }),
-       kNotRegular},
-      {after_removing_the_file([](const TemporaryDirectory&) {}),
-       "No such file or directory"},
-      {[](const TemporaryDirectory& directory) {
-         directory.Rename("tree/deep", "moved");
-         directory.Link("tree/deep", directory.PathOf("outside"));
-       },
-       kReplacedAbove},
-      // Even if the link leads to the same directory.
-      {[](const TemporaryDirectory& directory) {
-         directory.Rename("tree/deep", "moved");
-         directory.Link("tree/deep", directory.PathOf("moved"));
-       },
-       kReplacedAbove},
-      {[](const TemporaryDirectory& directory) {
-         directory.Remove("tree/deep");
-         directory.Write("tree/deep", "data");
-       },
-       kReplacedAbove},
-  };
-  for (const Case& test_case : cases) {
-    const TemporaryDirectory directory;
-    directory.Write("outside/file", "else");
-    const std::string path = directory.Write("tree/deep/file", "data");
-    FileSet set = FileSet::OfDirectory(directory.PathOf("tree"));
-    test_case.replace(directory);
-    EXPECT_ERROR(set.Open(set.files()[0]), path);
-    EXPECT_ERROR(set.Open(set.files()[0]), test_case.reason);
-    EXPECT_ERROR(set.RemoveUnchanged({true}), path);
-    EXPECT_ERROR(set.RemoveUnchanged({false}), test_case.reason);
+          replacement.replace(directory);
+        },
+        replacement.reason);
+  }
+}
+
+TEST(RefusesWhatTookThePlaceOfADirectory) {
+  for (const Replacement& replacement : kInsteadOfItsDirectory) {
+    ExpectRefusal(replacement.replace, replacement.reason);
   }
 }
 
 TEST(RefusesAnotherFileInThePlaceOfAFile) {
-  for (const bool named : {false, true}) {
+  for (const bool is_named_by_user : {false, true}) {
     const TemporaryDirectory directory;
     const std::string path = directory.Write("tree/file", "data");
     const std::string other = directory.Write("other", "DATA");
     CopyTimes(path, other);
-    const FileSet set = named ? FileSet::OfFile(path)
-                              : FileSet::OfDirectory(directory.PathOf("tree"));
+    const FileSet set = is_named_by_user
+                            ? FileSet::OfFile(path)
+                            : FileSet::OfDirectory(directory.PathOf("tree"));
     directory.Rename("other", "tree/file");
     EXPECT_ERROR(set.Open(set.files()[0]),
                  path + " changed before it was uploaded");
@@ -197,12 +219,12 @@ TEST(RemovesOnlyWhatIsUnchanged) {
   usleep(20000);  // Longer than the clock of the filesystem needs for a tick.
   directory.Write("tree/changed", "new data");
   CopyTimes(touched, touched);
-  EXPECT_EQ(set.RemoveUnchanged({true, false, true, true}), 1u);
+  EXPECT_EQ(set.RemoveUnchanged({true, false, true, true}), 1U);
   EXPECT_EQ(NamesOf(set), "changed needed touched");
-  EXPECT_EQ(set.files()[0].state.size, 8u);
+  EXPECT_EQ(set.files()[0].state.size, 8U);
   // The set knows the new state now.
   EXPECT_EQ(ContentOf(set.Open(set.files()[0])), "new data");
-  EXPECT_EQ(set.RemoveUnchanged({true, true, true}), 3u);
+  EXPECT_EQ(set.RemoveUnchanged({true, true, true}), 3U);
   EXPECT(set.files().empty());
 }
 

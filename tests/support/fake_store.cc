@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cinttypes>
@@ -25,12 +26,13 @@
 
 #include "file.h"
 #include "protocol.h"
+#include "s3_config.h"
 #include "signing.h"
+#include "support/fake_nic.h"
 #include "util.h"
 #include "xml.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr char kHost[] = "127.0.0.1";

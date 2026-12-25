@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
+#include <ctime>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,8 +23,8 @@
 namespace verbs3 {
 namespace {
 
-bool SameTime(const timespec& a, const timespec& b) {
-  return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+bool SameTime(const timespec& left, const timespec& right) {
+  return left.tv_sec == right.tv_sec && left.tv_nsec == right.tv_nsec;
 }
 
 FileState StateFrom(const struct stat& status) {
@@ -35,13 +37,13 @@ FileState StateFrom(const struct stat& status) {
 
 }  // namespace
 
-bool SameContent(const FileState& a, const FileState& b) {
-  return a.device == b.device && a.inode == b.inode && a.size == b.size &&
-         SameTime(a.modified, b.modified);
+bool SameContent(const FileState& left, const FileState& right) {
+  return left.device == right.device && left.inode == right.inode &&
+         left.size == right.size && SameTime(left.modified, right.modified);
 }
 
-bool operator==(const FileState& a, const FileState& b) {
-  return SameContent(a, b) && SameTime(a.changed, b.changed);
+bool operator==(const FileState& left, const FileState& right) {
+  return SameContent(left, right) && SameTime(left.changed, right.changed);
 }
 
 FileState StateOf(const FileDescriptor& file, const std::string& path) {
@@ -81,9 +83,10 @@ FileSet FileSet::OfDirectory(const std::string& path) {
       unread.push_back(std::move(below));
     }
   }
-  std::sort(
-      set.files_.begin(), set.files_.end(),
-      [](const LocalFile& a, const LocalFile& b) { return a.name < b.name; });
+  std::sort(set.files_.begin(), set.files_.end(),
+            [](const LocalFile& left, const LocalFile& right) {
+              return left.name < right.name;
+            });
   std::sort(set.skipped_.begin(), set.skipped_.end());
   return set;
 }

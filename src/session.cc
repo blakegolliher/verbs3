@@ -5,17 +5,23 @@
 #include <sched.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "memory_limits.h"
+#include "nic.h"
+#include "options.h"
+#include "plan.h"
+#include "rdma.h"
 #include "route.h"
+#include "s3_config.h"
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // Keeps this process, and with it the memory that it touches first, on a NUMA

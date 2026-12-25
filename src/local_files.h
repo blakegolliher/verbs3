@@ -27,11 +27,12 @@ struct FileState {
   uint64_t device = 0;
   uint64_t inode = 0;
 };
-// True if nothing at all happened to the file in between.
-bool operator==(const FileState& a, const FileState& b);
-// Returns whether both are the same file with the same content, as far as size
+
+// Returns true if nothing at all happened to the file in between.
+bool operator==(const FileState& left, const FileState& right);
+// Returns true if both are the same file with the same content, as far as size
 // and modification time can tell.
-bool SameContent(const FileState& a, const FileState& b);
+bool SameContent(const FileState& left, const FileState& right);
 
 // A directory can have millions of them, and most of them may be skipped. So
 // this is small, and has no descriptor.

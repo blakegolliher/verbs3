@@ -3,11 +3,15 @@
 #include "support/fake_system.h"
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
+#include "nic.h"
 #include "util.h"
 
 namespace verbs3 {

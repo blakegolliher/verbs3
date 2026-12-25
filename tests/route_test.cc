@@ -39,11 +39,11 @@ std::atomic<bool> bind_does_nothing{false};
 }  // namespace
 
 // Replaces the function of the C library, also for libcurl.
-extern "C" int bind(int fd, const sockaddr* address, socklen_t size) noexcept {
+extern "C" int bind(int fd, const sockaddr* addr, socklen_t len) noexcept {
   static const auto kReal =
       reinterpret_cast<int (*)(int, const sockaddr*, socklen_t)>(
           dlsym(RTLD_NEXT, "bind"));
-  return bind_does_nothing ? 0 : kReal(fd, address, size);
+  return bind_does_nothing ? 0 : kReal(fd, addr, len);
 }
 
 namespace verbs3 {
@@ -76,7 +76,7 @@ TEST(OnlyRoceV2AddressesCount) {
   FakeSystem system;
   AddTwoNics(system);
   const std::vector<Nic> nics = system.Nics();
-  EXPECT_EQ(nics.size(), 2u);
+  EXPECT_EQ(nics.size(), 2U);
   EXPECT_EQ(Identity(nics.at(0)), "mlx5_0/1/4 ens0 10.0.0.7");
   EXPECT_EQ(Identity(nics.at(1)), "mlx5_1/1/4 ens1 10.0.1.7");
   EXPECT(RoceNics(system.root() + "/nothing-here").empty());
@@ -88,7 +88,7 @@ TEST(OnePortCanHaveSeveralAddresses) {
   system.AddGid("mlx5_0", 1, 3, "10.0.9.7", "ens0.9");  // A VLAN.
   system.AddGid("mlx5_0", 1, 5, "10.0.0.7", "ens0");    // The first once more.
   const std::vector<Nic> nics = system.Nics();
-  EXPECT_EQ(nics.size(), 2u);
+  EXPECT_EQ(nics.size(), 2U);
   EXPECT_EQ(Identity(nics.at(0)), "mlx5_0/1/1 ens0 10.0.0.7");
   EXPECT_EQ(Identity(nics.at(1)), "mlx5_0/1/3 ens0.9 10.0.9.7");
 }
@@ -172,7 +172,7 @@ TEST(PortsHaveNumbers) {
   system.Set("class/infiniband/mlx5_0/ports/other/gids/0", "");
   system.Set("class/infiniband/mlx5_0/ports/0/gids/0", "");
   system.Set("class/infiniband/mlx5_0/ports/256/gids/0", "");
-  EXPECT_EQ(system.Nics().size(), 2u);
+  EXPECT_EQ(system.Nics().size(), 2U);
 }
 
 TEST(OnlyIpv4AddressesInGidsCount) {
@@ -183,7 +183,7 @@ TEST(OnlyIpv4AddressesInGidsCount) {
                           "0000:0000:0000:0000:0000:ffff:0a00:00070"}) {
     system.Set("class/infiniband/mlx5_0/ports/1/gids/0", gid);
     system.Set("class/infiniband/mlx5_0/ports/1/gid_attrs/types/0", "RoCE v2");
-    EXPECT_EQ(system.Nics().size(), 0u);
+    EXPECT_EQ(system.Nics().size(), 0U);
   }
   system.Set("class/infiniband/mlx5_0/ports/1/gids/0",
              "0000:0000:0000:0000:0000:ffff:0a00:0007");
@@ -319,10 +319,10 @@ TEST(AutomaticChoiceFollowsTheRoutes) {
     return local_addresses.at(server);
   };
   const Routes routes = FollowRoutes(Servers(3), system.Nics(), local_address);
-  EXPECT_EQ(routes.nics.size(), 2u);
+  EXPECT_EQ(routes.nics.size(), 2U);
   EXPECT_EQ(Identity(routes.nics.at(0)), "mlx5_1/1/4 ens1 10.0.1.7");
   EXPECT_EQ(Identity(routes.nics.at(1)), "mlx5_0/1/4 ens0 10.0.0.7");
-  EXPECT_EQ(routes.paths.size(), 3u);
+  EXPECT_EQ(routes.paths.size(), 3U);
   for (const Path& path : routes.paths) {
     // Every connection is bound to what was found here. If the route changes
     // afterwards, it still leaves from the address of its NIC.
@@ -360,8 +360,8 @@ TEST(ConnectionsLeaveFromTheAddressOfTheirPath) {
   FakeStore store;
   store.Put("key", "data");
   const S3Config config = ConfigFrom(store, {"127.0.0.2", "127.0.0.3", ""});
-  for (const size_t i : {0u, 1u, 2u, 0u}) {
-    S3Connection connection(&config, i);
+  for (const size_t index : {0U, 1U, 2U, 0U}) {
+    S3Connection connection(&config, index);
     EXPECT(HeadObject(connection, "bucket", "key").has_value());
   }
   std::vector<std::string> clients;
@@ -374,7 +374,7 @@ TEST(ConnectionsLeaveFromTheAddressOfTheirPath) {
 }
 
 TEST(AddressThatIsGoneFailsAtOnce) {
-  FakeStore store;
+  const FakeStore store;
   const S3Config config = ConfigFrom(store, {"192.0.2.77"});
   S3Connection connection(&config, 0);
   const double start = Now();
@@ -421,7 +421,7 @@ TEST(NicsCanShareAServer) {
   for (const StoreRequest& request : store.log()) {
     ++requests[request.client];
   }
-  EXPECT_EQ(requests.size(), 2u);
+  EXPECT_EQ(requests.size(), 2U);
   EXPECT(requests["127.0.0.2"] > 0);
   EXPECT(requests["127.0.0.3"] > 0);
 }
@@ -431,7 +431,7 @@ TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
   FakeStore store(&nic);
   store.Put("key", std::string(100, 'x'));
   const S3Config config = ConfigFrom(store, {"127.0.0.2"});
-  EngineConfig engine_config;
+  const EngineConfig engine_config;
   for (const bool other_address : {false, true}) {
     Engine engine(&config, engine_config, &nic);
     Downloads source(1);
@@ -443,8 +443,8 @@ TEST(RdmaIsNotTrustedIfTheConnectionUsesAnotherAddress) {
     }
     bind_does_nothing = false;
   }
-  EXPECT_EQ(store.Count("GET"), 2u);  // No second attempt.
-  EXPECT_EQ(nic.live_registrations(), 0u);
+  EXPECT_EQ(store.Count("GET"), 2U);  // No second attempt.
+  EXPECT_EQ(nic.live_registrations(), 0U);
 }
 
 }  // namespace

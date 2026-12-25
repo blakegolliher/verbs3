@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <string>
 
+#include "s3_connection.h"
+#include "s3_message.h"
 #include "s3_operations.h"
 #include "util.h"
 

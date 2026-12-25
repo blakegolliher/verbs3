@@ -17,7 +17,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "bench.h"
@@ -37,7 +36,6 @@
 #include "support/temporary_directory.h"
 #include "support/testing.h"
 #include "sync.h"
-#include "util.h"
 
 namespace verbs3 {
 namespace {
@@ -183,8 +181,8 @@ void ExpectCopiesOverRdma(size_t size, const std::string& nics) {
     count += requests_of_nic;
   }
   EXPECT_EQ(count, 2 * parts);
-  EXPECT_EQ(requests.size(), !nics.empty() && parts > 1 ? 2u : 1u);
-  EXPECT_EQ(fixture.nic().live_registrations(), 0u);
+  EXPECT_EQ(requests.size(), !nics.empty() && parts > 1 ? 2U : 1U);
+  EXPECT_EQ(fixture.nic().live_registrations(), 0U);
 }
 
 TEST(CopiesMoveAllDataByRdma) {
@@ -286,7 +284,7 @@ void ExpectSecondAttempt(Transfer transfer, const Fault& fault) {
   // Old versions of libcurl can send the lost request again, with the old
   // token. Its answer doesn't count, see S3Connection::OnSend().
   const std::vector<std::string> tokens = faults.tokens();
-  EXPECT_EQ(std::set(tokens.begin(), tokens.end()).size(), 2u);
+  EXPECT_EQ(std::set(tokens.begin(), tokens.end()).size(), 2U);
   EXPECT(tokens.front() != tokens.back());
   ExpectOnlyRdma(fixture.store());
 }
@@ -310,7 +308,7 @@ TEST(ServerWithoutRdmaIsRefused) {
     const std::string file = fixture.directory().Write("file", data);
     EXPECT_ERROR(RunCp(fixture.MakeOptions({file, kObject})),
                  "it ignored the RDMA token");
-    EXPECT_EQ(fixture.store().open_uploads(), 0u);
+    EXPECT_EQ(fixture.store().open_uploads(), 0U);
 
     fixture.store().Put("key", data);
     const std::string copy = fixture.directory().PathOf("copy");
@@ -361,33 +359,47 @@ TEST(CheckSaysWhatItFound) {
 
 // ---- bench ----
 
+// Compares RDMA and TCP with little locked memory. Everything takes long enough
+// that both phases have requests.
+class ComparisonFixture : public Fixture {
+ public:
+  ComparisonFixture() {
+    constexpr uint64_t kLimit = 16 << 20;
+    memory_limits.lockable = kLimit;
+    nic().set_lock_limit(kLimit);
+    store().set_faults([](const StoreRequest& /*request*/) {
+      Fault slow;
+      slow.delay = std::chrono::milliseconds(2);
+      return slow;
+    });
+  }
+
+  // Returns the options. 0 leaves the choice to verbs3.
+  Options MakeComparison(int threads, int concurrency) const {
+    Options options = MakeOptions({"s3://bucket/x/"});
+    options.compare = true;
+    options.part_size = 4096;
+    options.warmup = 0.1;
+    options.duration = 0.2;
+    options.threads = threads;
+    options.concurrency = concurrency;
+    return options;
+  }
+};
+
+TEST(ComparisonThatNeedsTooMuchLockedMemoryIsRefused) {
+  ComparisonFixture fixture;
+  EXPECT_ERROR(RunBench(fixture.MakeComparison(4, 4)),
+               "for queues, but `ulimit -l` allows");
+  EXPECT_EQ(fixture.store().Count("PUT"), 0U);
+}
+
 // The plan has to suit both transports, and the memory that is there.
 TEST(ComparisonFitsIntoTheLockedMemory) {
-  constexpr uint64_t kLimit = 16 << 20;
-  Fixture fixture;
-  memory_limits.lockable = kLimit;
-  fixture.nic().set_lock_limit(kLimit);
-  fixture.store().set_faults([](const StoreRequest& /*request*/) {
-    Fault slow;
-    slow.delay = std::chrono::milliseconds(2);
-    return slow;
-  });
-  Options options = fixture.MakeOptions({"s3://bucket/x/"});
-  options.compare = true;
-  options.part_size = 4096;
-  options.warmup = 0.1;
-  options.duration = 0.2;
-
-  options.threads = 4;
-  options.concurrency = 4;
-  EXPECT_ERROR(RunBench(options), "for queues, but `ulimit -l` allows");
-  EXPECT_EQ(fixture.store().Count("PUT"), 0u);
-
-  options.threads = 0;
-  options.concurrency = 0;
+  ComparisonFixture fixture;
   int exit_code = -1;
-  const std::string output =
-      testing::OutputOf([&] { exit_code = RunBench(options); });
+  const std::string output = testing::OutputOf(
+      [&] { exit_code = RunBench(fixture.MakeComparison(0, 0)); });
   EXPECT_EQ(exit_code, 0);
   EXPECT(output.find("because `ulimit -l` allows only 16.0 MiB") !=
          std::string::npos);

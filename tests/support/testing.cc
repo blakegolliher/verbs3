@@ -72,7 +72,7 @@ int RunTest(const Test& test) {
 // Returns everything that was written to the file, and closes it.
 std::string TakeContent(std::FILE* file) {
   std::string content;
-  std::rewind(file);
+  std::fseek(file, 0, SEEK_SET);
   char buffer[4096];
   while (const size_t size = std::fread(buffer, 1, sizeof(buffer), file)) {
     content.append(buffer, size);

@@ -23,7 +23,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 constexpr int kHttpPort = 80;

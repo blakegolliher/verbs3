@@ -20,7 +20,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
 namespace {
 
 // A limit of S3 for all parts but the last.
@@ -29,6 +28,43 @@ constexpr uint64_t kMinBenchRequest = 4096;
 constexpr int kMaxThreads = 1024;
 constexpr int kMaxConcurrency = 1024;
 constexpr int kMaxDuration = 24 * 60 * 60;
+
+// The format of Usage(). The lines are longer than those of the code, because
+// this is how it looks on the screen.
+constexpr char kUsage[] =
+    R"(verbs3 - S3 over RDMA
+
+  verbs3 check s3://bucket/prefix/               prove that RDMA works in both directions
+  verbs3 cp    <file> s3://bucket/key            upload
+  verbs3 cp    s3://bucket/key <file>            download
+  verbs3 sync  <dir> s3://bucket/prefix/         upload a directory tree
+  verbs3 bench s3://bucket/prefix/ [--compare]   memory to memory, no disk
+  verbs3 --version
+
+Connection:
+  --endpoint URL     http(s)://host[:port], or a comma-separated list
+  --profile NAME     AWS profile for credentials
+  --region NAME      signing region (default us-east-1)
+  --insecure         skip TLS certificate checks
+Transfer, not for check:
+  --transport T      rdma (default) or tcp. verbs3 never switches to TCP by itself.
+  --threads N        worker threads, at most (default %d, or fewer if memory is short)
+  --concurrency N    requests in flight per thread, at most (default 8 to 32: more for smaller
+                     parts, fewer if memory is short). Small jobs get fewer of both.
+  --part-size SIZE   part size for uploads, range size for downloads, request size for bench
+                     (default %s, at least 5M, for bench 4K)
+  --skip-unchanged   sync: skip files whose remote copy has the same size and is newer
+  --compare          bench: run RDMA and then TCP
+  --duration SEC     bench: length of each phase (default %.0f)
+RDMA:
+  --nics LIST        spread the work over these NICs, such as mlx5_0,mlx5_1 (default: the NIC
+                     that the route to the server uses)
+  --traffic-class N  RoCE traffic class, 0 to 255 (if the system doesn't set one)
+  --dc-key KEY       must match the server's (default 0x%x)
+Output:
+  -v, -vv            explain the RDMA side; -vv adds full headers
+  -h, --help         this text
+)";
 
 // ---- Values -----------------------------------------------------------------
 
@@ -110,10 +146,10 @@ Transport ParseTransport(const std::string& text) {
 // ---- The tables -------------------------------------------------------------
 
 struct CommandInfo {
-  Command command;
-  const char* name;
-  size_t argument_count;
-  const char* usage;
+  Command command = Command::kNone;
+  const char* name = "";
+  size_t argument_count = 0;
+  const char* usage = "";
 };
 
 constexpr CommandInfo kCommands[] = {
@@ -126,11 +162,31 @@ constexpr CommandInfo kCommands[] = {
      "verbs3 bench s3://bucket/prefix/ [--compare]"},
 };
 
+// Returns an element of kCommands, or null if there is none.
+const CommandInfo* FindCommand(const std::string& name) {
+  const CommandInfo* const found = std::find_if(
+      std::begin(kCommands), std::end(kCommands),
+      [&](const CommandInfo& command) { return name == command.name; });
+  return found == std::end(kCommands) ? nullptr : found;
+}
+
+// Returns the command that a word means which only asks for information, or
+// nothing for any other word.
+std::optional<Command> InformationCommand(const std::string& word) {
+  if (word == "help" || word == "--help" || word == "-h") {
+    return Command::kHelp;
+  }
+  if (word == "version" || word == "--version") {
+    return Command::kVersion;
+  }
+  return std::nullopt;
+}
+
 // Has one bit for each command.
-using CommandSet = unsigned int;
+using CommandSet = uint32_t;
 
 constexpr CommandSet SetOf(Command command) {
-  return 1U << static_cast<unsigned int>(command);
+  return CommandSet{1} << static_cast<int>(command);
 }
 
 constexpr CommandSet kSync = SetOf(Command::kSync);
@@ -139,14 +195,14 @@ constexpr CommandSet kTransfers = SetOf(Command::kCp) | kSync | kBench;
 constexpr CommandSet kAll = SetOf(Command::kCheck) | kTransfers;
 
 struct OptionInfo {
-  const char* name;
+  const char* name = "";
   // The commands that have it.
   CommandSet commands = kAll;
   // It has no meaning for TCP.
   bool is_only_for_rdma = false;
   bool has_value = true;
   // Stores the value, which is empty if there is none. Throws Error.
-  void (*store)(Options& options, const std::string& value);
+  void (*store)(Options& options, const std::string& value) = nullptr;
 };
 
 constexpr OptionInfo kOptions[] = {
@@ -339,44 +395,8 @@ void CheckPartSize(const Options& options) {
 std::string Usage() {
   const std::string default_part_size =
       std::to_string(Options().part_size / kMib) + "M";
-  // The lines are longer than those of the code, because this is how it looks
-  // on the screen.
-  return StrFormat(
-      R"(verbs3 - S3 over RDMA
-
-  verbs3 check s3://bucket/prefix/               prove that RDMA works in both directions
-  verbs3 cp    <file> s3://bucket/key            upload
-  verbs3 cp    s3://bucket/key <file>            download
-  verbs3 sync  <dir> s3://bucket/prefix/         upload a directory tree
-  verbs3 bench s3://bucket/prefix/ [--compare]   memory to memory, no disk
-  verbs3 --version
-
-Connection:
-  --endpoint URL     http(s)://host[:port], or a comma-separated list
-  --profile NAME     AWS profile for credentials
-  --region NAME      signing region (default us-east-1)
-  --insecure         skip TLS certificate checks
-Transfer, not for check:
-  --transport T      rdma (default) or tcp. verbs3 never switches to TCP by itself.
-  --threads N        worker threads, at most (default %d, or fewer if memory is short)
-  --concurrency N    requests in flight per thread, at most (default 8 to 32: more for smaller
-                     parts, fewer if memory is short). Small jobs get fewer of both.
-  --part-size SIZE   part size for uploads, range size for downloads, request size for bench
-                     (default %s, at least 5M, for bench 4K)
-  --skip-unchanged   sync: skip files whose remote copy has the same size and is newer
-  --compare          bench: run RDMA and then TCP
-  --duration SEC     bench: length of each phase (default %.0f)
-RDMA:
-  --nics LIST        spread the work over these NICs, such as mlx5_0,mlx5_1 (default: the NIC
-                     that the route to the server uses)
-  --traffic-class N  RoCE traffic class, 0 to 255 (if the system doesn't set one)
-  --dc-key KEY       must match the server's (default 0x%x)
-Output:
-  -v, -vv            explain the RDMA side; -vv adds full headers
-  -h, --help         this text
-)",
-      kDefaultThreads, default_part_size.c_str(), Options().duration,
-      kDefaultDcKey);
+  return StrFormat(kUsage, kDefaultThreads, default_part_size.c_str(),
+                   Options().duration, kDefaultDcKey);
 }
 
 uint64_t ParseSize(const std::string& text) {
@@ -413,41 +433,36 @@ Options ParseArguments(const std::vector<std::string>& arguments) {
   std::vector<std::string> words;
   ArgumentReader reader(&arguments);
   while (!reader.IsAtEnd()) {
-    const std::string& next = reader.Peek();
-    if (next == "-h" || next == "--help" || next == "--version") {
-      options.command =
-          next == "--version" ? Command::kVersion : Command::kHelp;
+    if (!IsOption(reader.Peek())) {
+      words.push_back(reader.Take());
+      continue;
+    }
+    if (const auto command = InformationCommand(reader.Peek())) {
+      options.command = *command;
       return options;
     }
-    if (IsOption(next)) {
-      given.push_back(ReadOption(reader, options));
-    } else {
-      words.push_back(reader.Take());
-    }
+    given.push_back(ReadOption(reader, options));
   }
 
   if (words.empty()) {
     return options;
   }
-  if (words.front() == "help" || words.front() == "version") {
-    options.command =
-        words.front() == "help" ? Command::kHelp : Command::kVersion;
+  if (const auto command = InformationCommand(words.front())) {
+    options.command = *command;
     return options;
   }
-  for (const CommandInfo& command : kCommands) {
-    if (words.front() != command.name) {
-      continue;
-    }
-    options.command = command.command;
-    options.arguments.assign(words.begin() + 1, words.end());
-    CheckOptions(options, command, given);
-    if (options.arguments.size() != command.argument_count) {
-      throw Error(std::string("usage: ") + command.usage);
-    }
-    CheckPartSize(options);
+  const CommandInfo* const command = FindCommand(words.front());
+  if (command == nullptr) {
+    options.arguments = words;
     return options;
   }
-  options.arguments = words;
+  options.command = command->command;
+  options.arguments.assign(words.begin() + 1, words.end());
+  CheckOptions(options, *command, given);
+  if (options.arguments.size() != command->argument_count) {
+    throw Error(std::string("usage: ") + command->usage);
+  }
+  CheckPartSize(options);
   return options;
 }
 

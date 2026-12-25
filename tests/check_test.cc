@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// The check command with a fake store and a fake NIC. That NIC has no counters,
-// unless a test makes some.
+// The check command with a fake store and a fake NIC.
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -21,35 +20,48 @@
 namespace verbs3 {
 namespace {
 
-struct Fixture {
-  FakeNic nic;
-  FakeStore store{&nic};
-  S3Config config = store.Config();
-  std::vector<Nic> nics{Nic()};
-  std::string sysfs = "/nothing-here";
+// One path to a store, with a NIC that has no counters.
+class Fixture {
+ public:
+  Fixture() : store_(&nic_), config_(store_.Config()), nics_(1) {}
+
+  const FakeNic& nic() const { return nic_; }
+  FakeStore& store() { return store_; }
+  // Uses the NICs of this system, with their counters.
+  void UseSystem(const FakeSystem& system) {
+    nics_ = system.Nics();
+    sysfs_ = system.root();
+  }
 
   CheckResult Check() {
-    CheckTarget target;
-    target.s3 = &config;
-    target.nics = &nics;
-    target.rdma = &nic;
-    target.parent = {"bucket", "test/"};
-    target.sysfs = sysfs;
-    return CheckPath(target, 0);
+    return CheckPath({.s3 = &config_,
+                      .nics = &nics_,
+                      .rdma = &nic_,
+                      .parent = {.bucket = "bucket", .key = "test/"},
+                      .verbose = 0,
+                      .sysfs = sysfs_},
+                     /*index=*/0);
   }
+
+ private:
+  FakeNic nic_;
+  FakeStore store_;
+  const S3Config config_;
+  std::vector<Nic> nics_;
+  std::string sysfs_ = "/nothing-here";
 };
 
 TEST(EverythingWorks) {
   Fixture fixture;
-  fixture.store.Put("test/mine", "stays");
+  fixture.store().Put("test/mine", "stays");
   const CheckResult result = fixture.Check();
   EXPECT_EQ(result.failed, 0);
   EXPECT_EQ(result.unknown, 2);  // There are no counters.
-  EXPECT_EQ(fixture.store.objects().size(), 1u);
-  EXPECT_EQ(fixture.store.Count("PUT"), 1u);
-  EXPECT_EQ(fixture.store.Count("HEAD"), 1u);
-  EXPECT_EQ(fixture.store.Count("GET"), 2u);
-  EXPECT_EQ(fixture.nic.live_registrations(), 0u);
+  EXPECT_EQ(fixture.store().objects().size(), 1U);
+  EXPECT_EQ(fixture.store().Count("PUT"), 1U);
+  EXPECT_EQ(fixture.store().Count("HEAD"), 1U);
+  EXPECT_EQ(fixture.store().Count("GET"), 2U);
+  EXPECT_EQ(fixture.nic().live_registrations(), 0U);
 }
 
 // Lets this happen to every request with this method, and to no other.
@@ -65,19 +77,19 @@ TEST(ObjectIsDeletedAfterAnUploadWithoutAnAnswer) {
   Fixture fixture;
   Fault lost;
   lost.answer = false;
-  SetFaultFor("PUT", lost, fixture.store);
+  SetFaultFor("PUT", lost, fixture.store());
   EXPECT_EQ(fixture.Check().failed, 1);
-  EXPECT(fixture.store.objects().empty());
+  EXPECT(fixture.store().objects().empty());
 }
 
 // The server can close a connection right when the next request goes out.
 TEST(LostAnswerToAHarmlessRequestIsNoFailure) {
   for (const char* method : {"HEAD", "GET"}) {
-    auto lost = std::make_shared<std::atomic<bool>>(false);
+    const auto lost = std::make_shared<std::atomic<bool>>(false);
     Fault no_answer;
     no_answer.answer = false;
     Fixture fixture;
-    fixture.store.set_faults([&, lost](const StoreRequest& request) {
+    fixture.store().set_faults([&, lost](const StoreRequest& request) {
       const bool is_harmless = !request.headers.contains("x-amz-rdma-token");
       return is_harmless && request.method == method && !lost->exchange(true)
                  ? no_answer
@@ -92,43 +104,42 @@ TEST(LostAnswerToAHarmlessRequestIsNoFailure) {
 // the object was deleted.
 TEST(ObjectThatAppearsLateIsDeletedToo) {
   Fixture fixture;
-  std::atomic<bool> late = false;
-  fixture.store.set_faults([&](const StoreRequest& request) {
+  std::atomic<bool> has_appeared = false;
+  fixture.store().set_faults([&](const StoreRequest& request) {
     Fault fault;
     if (request.method == "PUT") {
       fault.apply = false;
       fault.answer = false;
-    } else if (request.method == "DELETE" && !late.exchange(true)) {
+    } else if (request.method == "DELETE" && !has_appeared.exchange(true)) {
       fault.apply = false;
-      fixture.store.Put(request.key, "stored after it was deleted");
+      fixture.store().Put(request.key, "stored after it was deleted");
     }
     return fault;
   });
   EXPECT_EQ(fixture.Check().failed, 1);
-  EXPECT(late);
-  EXPECT(fixture.store.objects().empty());
+  EXPECT(has_appeared);
+  EXPECT(fixture.store().objects().empty());
 }
 
 // "RDMA works" isn't all that this command promises.
 TEST(ObjectThatStaysIsReported) {
-  struct Case {
+  const struct {
     int status;
     StringMap headers;
     const char* body;
     const char* reason;
-  };
-  const Case cases[] = {
+  } cases[] = {
       {403, {}, "<Error><Code>AccessDenied</Code></Error>", "AccessDenied"},
       {204, {{"x-amz-delete-marker", "true"}}, "", "old versions"},
       {204, {{"x-amz-version-id", "v8"}}, "", "old versions"}};
-  for (const Case& test_case : cases) {
+  for (const auto& test_case : cases) {
     Fault kept;
     kept.apply = false;
     kept.reply = EmptyReply(test_case.status);
     kept.reply->headers = test_case.headers;
     kept.reply->body = test_case.body;
     Fixture fixture;
-    SetFaultFor("DELETE", kept, fixture.store);
+    SetFaultFor("DELETE", kept, fixture.store());
     CheckResult result;
     const std::string output =
         testing::OutputOf([&] { result = fixture.Check(); });
@@ -145,10 +156,10 @@ TEST(MissingDataIsNoticed) {
   Fixture fixture;
   Fault nothing_moved;
   nothing_moved.rdma_bytes = 0;
-  SetFaultFor("GET", nothing_moved, fixture.store);
+  SetFaultFor("GET", nothing_moved, fixture.store());
   EXPECT_EQ(fixture.Check().failed, 1);
-  EXPECT(fixture.store.objects().empty());
-  EXPECT_EQ(fixture.nic.live_registrations(), 0u);
+  EXPECT(fixture.store().objects().empty());
+  EXPECT_EQ(fixture.nic().live_registrations(), 0U);
 }
 
 // A counter that doesn't move is a failure, unlike one that isn't there.
@@ -157,8 +168,7 @@ TEST(CountersHaveToMove) {
     FakeSystem system;
     system.AddGid("mlx5_0", 1, 1, "10.0.0.7", "ens0");
     Fixture fixture;
-    fixture.nics = system.Nics();
-    fixture.sysfs = system.root();
+    fixture.UseSystem(system);
     const auto count = [&](const std::string& data, const std::string& requests,
                            int value) {
       system.SetCounter("mlx5_0", 1, "counters/" + data,
@@ -168,7 +178,7 @@ TEST(CountersHaveToMove) {
     };
     count("port_xmit_data", "rx_read_requests", 1);
     count("port_rcv_data", "rx_write_requests", 1);
-    fixture.store.set_faults([&](const StoreRequest& request) {
+    fixture.store().set_faults([&](const StoreRequest& request) {
       if (has_moved && request.headers.contains("x-amz-rdma-token")) {
         if (request.method == "PUT") {
           count("port_xmit_data", "rx_read_requests", 2);
@@ -190,16 +200,16 @@ TEST(OnlyTheOwnVersionIsDeleted) {
   versioned.reply = EmptyReply(200);
   versioned.reply->headers = {
       {"x-amz-version-id", "v7"}, {"x-amz-rdma-reply", "200"}, {"etag", "e"}};
-  SetFaultFor("PUT", versioned, fixture.store);
+  SetFaultFor("PUT", versioned, fixture.store());
   fixture.Check();
-  bool found = false;
-  for (const StoreRequest& request : fixture.store.log()) {
+  bool is_deleted = false;
+  for (const StoreRequest& request : fixture.store().log()) {
     if (request.method == "DELETE") {
       EXPECT_EQ(request.query.at("versionId"), "v7");
-      found = true;
+      is_deleted = true;
     }
   }
-  EXPECT(found);
+  EXPECT(is_deleted);
 }
 
 TEST(CtrlCEndsItAndTheObjectGoes) {
@@ -207,15 +217,16 @@ TEST(CtrlCEndsItAndTheObjectGoes) {
     Fault slow;
     slow.delay = std::chrono::milliseconds(700);
     Fixture fixture;
-    fixture.store.set_faults([&](const StoreRequest& request) {
-      if (request.method == method) {
-        interrupted = true;
+    fixture.store().set_faults([&](const StoreRequest& request) {
+      if (request.method != method) {
+        return Fault();
       }
-      return request.method == method ? slow : Fault();
+      interrupted = true;
+      return slow;
     });
     EXPECT_ERROR(fixture.Check(), "interrupted");
-    EXPECT(fixture.store.objects().empty());
-    EXPECT_EQ(fixture.nic.live_registrations(), 0u);
+    EXPECT(fixture.store().objects().empty());
+    EXPECT_EQ(fixture.nic().live_registrations(), 0U);
     interrupted = false;
   }
 }

@@ -45,6 +45,7 @@ std::optional<int> ParseInt(std::string_view text, int min, int max);
 // Returns what is between the separators, without the spaces around it. That is
 // at least one part, which can be empty.
 std::vector<std::string> Split(const std::string& text, char separator);
+// Changes only the letters of ASCII.
 std::string ToLower(std::string text);
 // Returns the text without spaces and line ends around it.
 std::string Trim(const std::string& text);
@@ -59,9 +60,10 @@ std::string ReadLine(const std::string& path);
 // for secrets.
 void FillRandom(void* data, size_t size);
 
-inline constexpr uint64_t kMib = 1024 * 1024;
+inline constexpr uint64_t kMib = 1 << 20;
 
-inline constexpr uint64_t RoundUp(uint64_t number, uint64_t unit) {
+// Returns the first multiple of `unit` that is at least `number`.
+constexpr uint64_t RoundUp(uint64_t number, uint64_t unit) {
   return (number + unit - 1) / unit * unit;
 }
 
