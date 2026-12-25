@@ -67,88 +67,75 @@ ibv_context* OpenDevice(const Nic& nic) {
                  [&] { return ibv_open_device(*device); });
 }
 
-struct Device {
-  Device(const Nic& nic, const RdmaSettings& settings);
+using Domain = Owned<ibv_pd, ibv_dealloc_pd>;
+using CompletionQueue = Owned<ibv_cq, ibv_destroy_cq>;
+using ReceiveQueue = Owned<ibv_srq, ibv_destroy_srq>;
+using QueuePair = Owned<ibv_qp, ibv_destroy_qp>;
 
-  Nic nic;
-  int traffic_class;
-  uint16_t lid = 0;
-  ibv_gid gid{};
-  // Each of these uses earlier ones, and they are released in reverse order
-  Owned<ibv_context, ibv_close_device> context;
-  Owned<ibv_pd, ibv_dealloc_pd> pd;
-  Owned<ibv_cq, ibv_destroy_cq> cq;
-  Owned<ibv_srq, ibv_destroy_srq> srq;
-  Owned<ibv_qp, ibv_destroy_qp> target;
-};
-
-Device::Device(const Nic& n, const RdmaSettings& settings)
-    : nic(n),
-      traffic_class(n.traffic_class >= 0 ? n.traffic_class
-                                         : std::max(settings.traffic_class, 0)),
-      context(OpenDevice(n)) {
-  const uint8_t port_number = static_cast<uint8_t>(nic.port);
+ibv_port_attr QueryPort(const Nic& nic, ibv_context* context) {
   ibv_port_attr port{};
-  if (const int err = ibv_query_port(context.get(), port_number, &port)) {
+  if (const int err =
+          ibv_query_port(context, static_cast<uint8_t>(nic.port), &port)) {
     throw NicError(nic, StrFormat("could not query port %d", nic.port), err);
   }
-  lid = port.lid;
+  return port;
+}
+
+// The server's RDMA goes to the GID, and our HTTP requests come from the
+// address. Both have to be the same NIC, so this checks that they still are.
+ibv_gid QueryGid(const Nic& nic, ibv_context* context) {
+  ibv_gid gid{};
   errno = 0;
   // An unused entry of the table can be read, it is all zeros
-  if (ibv_query_gid(context.get(), port_number, nic.gid_index, &gid) != 0 ||
+  if (ibv_query_gid(context, static_cast<uint8_t>(nic.port), nic.gid_index,
+                    &gid) != 0 ||
       gid.global.interface_id == 0) {
     throw NicError(
         nic,
         StrFormat("there is no GID %d on port %d", nic.gid_index, nic.port),
         errno);
   }
-  // The server's RDMA goes to the GID, and our HTTP requests come from the
-  // address. Both have to be the same NIC.
   if (!std::equal(std::begin(gid.raw), std::end(gid.raw),
                   GidOf(nic.ipv4).begin())) {
     throw NicError(nic, StrFormat("GID %d on port %d is no longer that of ",
                                   nic.gid_index, nic.port) +
                             nic.ipv4);
   }
+  return gid;
+}
 
-  // The target needs both queues to exist, but RDMA reads and writes don't use
-  // them. So they are minimal.
-  pd.reset(Require(nic, "could not allocate a protection domain",
-                   [&] { return ibv_alloc_pd(context.get()); }));
-  cq.reset(Require(nic, "could not create a completion queue", [&] {
-    return ibv_create_cq(context.get(), 1, nullptr, nullptr, 0);
-  }));
-  ibv_srq_init_attr srq_attr{};
-  srq_attr.attr.max_wr = 1;
-  srq_attr.attr.max_sge = 1;
-  srq.reset(Require(nic, "could not create a receive queue",
-                    [&] { return ibv_create_srq(pd.get(), &srq_attr); }));
+constexpr const char* kDcTarget =
+    " a DC target, which takes a ConnectX-5 or later";
 
-  ibv_qp_init_attr_ex qp_attr{};
-  qp_attr.qp_type = IBV_QPT_DRIVER;
-  qp_attr.comp_mask = IBV_QP_INIT_ATTR_PD;
-  qp_attr.pd = pd.get();
-  qp_attr.send_cq = cq.get();
-  qp_attr.recv_cq = cq.get();
-  qp_attr.srq = srq.get();
+QueuePair CreateTarget(const Nic& nic, ibv_context* context, ibv_pd* pd,
+                       ibv_cq* cq, ibv_srq* srq, uint32_t dc_key) {
+  ibv_qp_init_attr_ex attr{};
+  attr.qp_type = IBV_QPT_DRIVER;
+  attr.comp_mask = IBV_QP_INIT_ATTR_PD;
+  attr.pd = pd;
+  attr.send_cq = cq;
+  attr.recv_cq = cq;
+  attr.srq = srq;
   mlx5dv_qp_init_attr dc_attr{};
   dc_attr.comp_mask = MLX5DV_QP_INIT_ATTR_MASK_DC;
   dc_attr.dc_init_attr.dc_type = MLX5DV_DCTYPE_DCT;
-  dc_attr.dc_init_attr.dct_access_key = settings.dc_key;
-  const std::string hint = " a DC target, which takes a ConnectX-5 or later";
-  target.reset(Require(nic, "could not create" + hint, [&] {
-    return mlx5dv_create_qp(context.get(), &qp_attr, &dc_attr);
-  }));
+  dc_attr.dc_init_attr.dct_access_key = dc_key;
+  return QueuePair(
+      Require(nic, std::string("could not create") + kDcTarget,
+              [&] { return mlx5dv_create_qp(context, &attr, &dc_attr); }));
+}
 
-  // The steps are those of an RC queue pair, without what describes its only
-  // peer: a DC target serves any. Each step looks at the attributes in its mask
-  // only.
+// The steps are those of an RC queue pair, without what describes its only
+// peer: a DC target serves any. Each step looks at the attributes in its mask
+// only.
+void ActivateTarget(const Nic& nic, ibv_qp* target, ibv_mtu port_mtu,
+                    int traffic_class) {
   ibv_qp_attr attr{};
-  attr.port_num = port_number;
+  attr.port_num = static_cast<uint8_t>(nic.port);
   attr.qp_access_flags = IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE;
-  attr.path_mtu = std::min(port.active_mtu, IBV_MTU_4096);
+  attr.path_mtu = std::min(port_mtu, IBV_MTU_4096);
   attr.ah_attr.is_global = 1;
-  attr.ah_attr.port_num = port_number;
+  attr.ah_attr.port_num = static_cast<uint8_t>(nic.port);
   attr.ah_attr.grh.sgid_index = static_cast<uint8_t>(nic.gid_index);
   attr.ah_attr.grh.hop_limit = 64;
   attr.ah_attr.grh.traffic_class = static_cast<uint8_t>(traffic_class);
@@ -159,11 +146,52 @@ Device::Device(const Nic& n, const RdmaSettings& settings)
   };
   for (const auto& [state, mask] : steps) {
     attr.qp_state = state;
-    if (const int err =
-            ibv_modify_qp(target.get(), &attr, IBV_QP_STATE | mask)) {
-      throw NicError(nic, "could not activate" + hint, err);
+    if (const int err = ibv_modify_qp(target, &attr, IBV_QP_STATE | mask)) {
+      throw NicError(nic, std::string("could not activate") + kDcTarget, err);
     }
   }
+}
+
+struct Device {
+  Device(const Nic& nic, const RdmaSettings& settings);
+
+  Nic nic;
+  int traffic_class;
+  uint16_t lid = 0;
+  ibv_gid gid{};
+  // Each of these uses earlier ones, and they are released in reverse order
+  Owned<ibv_context, ibv_close_device> context;
+  Domain pd;
+  CompletionQueue cq;
+  ReceiveQueue srq;
+  QueuePair target;
+};
+
+Device::Device(const Nic& n, const RdmaSettings& settings)
+    : nic(n),
+      traffic_class(n.traffic_class >= 0 ? n.traffic_class
+                                         : std::max(settings.traffic_class, 0)),
+      context(OpenDevice(n)) {
+  const ibv_port_attr port = QueryPort(nic, context.get());
+  lid = port.lid;
+  gid = QueryGid(nic, context.get());
+  pd.reset(Require(nic, "could not allocate a protection domain",
+                   [&] { return ibv_alloc_pd(context.get()); }));
+
+  // The target needs both queues to exist, but RDMA reads and writes don't use
+  // them. So they are minimal.
+  cq.reset(Require(nic, "could not create a completion queue", [&] {
+    return ibv_create_cq(context.get(), 1, nullptr, nullptr, 0);
+  }));
+  ibv_srq_init_attr srq_attr{};
+  srq_attr.attr.max_wr = 1;
+  srq_attr.attr.max_sge = 1;
+  srq.reset(Require(nic, "could not create a receive queue",
+                    [&] { return ibv_create_srq(pd.get(), &srq_attr); }));
+
+  target = CreateTarget(nic, context.get(), pd.get(), cq.get(), srq.get(),
+                        settings.dc_key);
+  ActivateTarget(nic, target.get(), port.active_mtu, traffic_class);
 }
 
 class Buffer : public RdmaBuffer {

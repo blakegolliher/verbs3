@@ -256,6 +256,53 @@ void CheckCombination(const Options& o, const CommandInfo& command,
 
 }  // namespace
 
+namespace {
+
+// The value of the option at arguments[i], or "" if it takes none. If the value
+// is the next argument, moves i there.
+std::string ReadValue(const std::vector<std::string>& arguments, size_t& i,
+                      const OptionInfo& option, size_t equals) {
+  const std::string& argument = arguments[i];
+  const bool attached = equals != argument.npos;
+  if (!option.has_value) {
+    if (attached) {
+      throw Error(
+          std::string(option.name) +
+          " takes no value: it is on if it is there, and off if it isn't");
+    }
+    return "";
+  }
+  std::string value;
+  if (attached) {
+    value = argument.substr(equals + 1);
+  } else if (i + 1 < arguments.size() && !arguments[i + 1].starts_with("--")) {
+    value = arguments[++i];
+  }
+  if (value.empty()) {
+    throw Error(std::string(option.name) + " needs a value");
+  }
+  return value;
+}
+
+// Stores the option at arguments[i], and moves i to the last argument that
+// belongs to it
+const OptionInfo& ReadOption(const std::vector<std::string>& arguments,
+                             size_t& i, Options& o) {
+  const std::string& argument = arguments[i];
+  const size_t equals =
+      argument.starts_with("--") ? argument.find('=') : argument.npos;
+  const OptionInfo& option = OptionNamed(argument.substr(0, equals));
+  const std::string value = ReadValue(arguments, i, option, equals);
+  try {
+    option.set(o, value);
+  } catch (const Error& e) {
+    throw Error(std::string(option.name) + ": " + e.what());
+  }
+  return option;
+}
+
+}  // namespace
+
 Options ParseArguments(const std::vector<std::string>& arguments) {
   Options o;
   std::vector<const OptionInfo*> given;
@@ -268,34 +315,9 @@ Options ParseArguments(const std::vector<std::string>& arguments) {
     }
     if (argument.size() < 2 || argument[0] != '-') {
       words.push_back(argument);
-      continue;
+    } else {
+      given.push_back(&ReadOption(arguments, i, o));
     }
-    const size_t equals =
-        argument.starts_with("--") ? argument.find('=') : argument.npos;
-    const std::string name = argument.substr(0, equals);
-    const OptionInfo& option = OptionNamed(name);
-    std::string value;
-    if (!option.has_value) {
-      if (equals != argument.npos) {
-        throw Error(
-            name +
-            " takes no value: it is on if it is there, and off if it isn't");
-      }
-    } else if (equals != argument.npos) {
-      value = argument.substr(equals + 1);
-    } else if (i + 1 < arguments.size() &&
-               !arguments[i + 1].starts_with("--")) {
-      value = arguments[++i];
-    }
-    if (option.has_value && value.empty()) {
-      throw Error(name + " needs a value");
-    }
-    try {
-      option.set(o, value);
-    } catch (const Error& e) {
-      throw Error(name + ": " + e.what());
-    }
-    given.push_back(&option);
   }
 
   if (words.empty()) {

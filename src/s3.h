@@ -122,6 +122,8 @@ class S3Conn {
   static void Append(HeaderList& list, const std::string& line);
   template <typename T>
   void Set(CURLoption option, T value);
+  void ConfigureConnection();
+  void ConfigureCallbacks();
   // The steps of Start(): what is signed, and what libcurl has to know
   struct Target;
   const Endpoint& endpoint() const {

@@ -149,6 +149,12 @@ S3Conn::S3Conn(const S3Config& cfg, size_t index)
   if (!curl_) {
     throw Error("can't initialize libcurl");
   }
+  ConfigureConnection();
+  ConfigureCallbacks();
+}
+
+// What stays the same for all requests
+void S3Conn::ConfigureConnection() {
   const std::pair<CURLoption, long> settings[] = {
       {CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1},
       {CURLOPT_PATH_AS_IS, 1},  // "/../" is a part of the key
@@ -156,24 +162,12 @@ S3Conn::S3Conn(const S3Config& cfg, size_t index)
       {CURLOPT_TCP_NODELAY, 1},
       {CURLOPT_TCP_KEEPALIVE, 1},
       {CURLOPT_CONNECTTIMEOUT, 5},
-      {CURLOPT_SSL_VERIFYPEER, cfg.insecure ? 0 : 1},
-      {CURLOPT_SSL_VERIFYHOST, cfg.insecure ? 0 : 2},
-      // both for the sake of the callbacks
-      {CURLOPT_NOPROGRESS, 0},
-      {CURLOPT_VERBOSE, cfg.verbose ? 1 : 0},
+      {CURLOPT_SSL_VERIFYPEER, cfg_.insecure ? 0 : 1},
+      {CURLOPT_SSL_VERIFYHOST, cfg_.insecure ? 0 : 2},
   };
   for (const auto& [option, value] : settings) {
     Set(option, value);
   }
-  for (const CURLoption option : {CURLOPT_HEADERDATA, CURLOPT_WRITEDATA,
-                                  CURLOPT_XFERINFODATA, CURLOPT_DEBUGDATA}) {
-    Set(option, this);
-  }
-  Set(CURLOPT_HEADERFUNCTION, OnHeader);
-  Set(CURLOPT_WRITEFUNCTION, OnBody);
-  Set(CURLOPT_XFERINFOFUNCTION, OnProgress);
-  Set(CURLOPT_DEBUGFUNCTION, OnDebug);
-  Set(CURLOPT_ERRORBUFFER, error_buffer_);
   Set(CURLOPT_PROXY, "");  // overrides the environment
   // Connects to our address whatever the host is, and to the same port. URL,
   // Host and TLS keep the host name.
@@ -182,11 +176,25 @@ S3Conn::S3Conn(const S3Config& cfg, size_t index)
   if (!route_.source.empty()) {
     Set(CURLOPT_INTERFACE, ("host!" + route_.source).c_str());
   }
-  if (!cfg.ca_file.empty()) {
-    Set(CURLOPT_CAINFO, cfg.ca_file.c_str());
+  if (!cfg_.ca_file.empty()) {
+    Set(CURLOPT_CAINFO, cfg_.ca_file.c_str());
     // trust only this file
     Set(CURLOPT_CAPATH, static_cast<const char*>(nullptr));
   }
+}
+
+void S3Conn::ConfigureCallbacks() {
+  for (const CURLoption option : {CURLOPT_HEADERDATA, CURLOPT_WRITEDATA,
+                                  CURLOPT_XFERINFODATA, CURLOPT_DEBUGDATA}) {
+    Set(option, this);
+  }
+  Set(CURLOPT_HEADERFUNCTION, OnHeader);
+  Set(CURLOPT_WRITEFUNCTION, OnBody);
+  Set(CURLOPT_XFERINFOFUNCTION, OnProgress);
+  Set(CURLOPT_NOPROGRESS, 0L);  // else it isn't called
+  Set(CURLOPT_DEBUGFUNCTION, OnDebug);
+  Set(CURLOPT_VERBOSE, cfg_.verbose ? 1L : 0L);  // else it isn't called
+  Set(CURLOPT_ERRORBUFFER, error_buffer_);
 }
 
 // It may be empty

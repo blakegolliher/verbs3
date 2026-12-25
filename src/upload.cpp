@@ -110,39 +110,13 @@ class UploadSource : public Source {
 
   void Fill(Task& t, char* buf, S3Conn& control) override {
     FileUpload& f = *uploads_[t.item];
-    {
-      const std::lock_guard lock(f.mutex);
-      if (f.fd < 0) {
-        f.fd = OpenDirect(f.path, O_RDONLY);
-      }
-      if (f.parts > 1 && f.upload_id.empty()) {
-        f.etags.resize(f.parts);
-        f.upload_id = CreateUpload(control, to_.bucket, f.key);
-      }
-    }
+    BeginFile(f, control);
     if (f.parts > 1) {
       t.req.query = {{"partNumber", std::to_string(t.part + 1)},
                      {"uploadId", f.upload_id}};
     }
-    for (size_t got = 0; got < t.len;) {
-      if (control.Cancelled()) {
-        return;
-      }
-      const size_t want =
-          RoundUp(std::min<uint64_t>(kDiskChunk, t.len - got), kDiskBlock);
-      const ssize_t n =
-          pread(f.fd, buf + got, want, static_cast<off_t>(t.offset + got));
-      if (n < 0 && errno == EINTR) {
-        continue;
-      }
-      if (n < 0) {
-        ThrowSystemError(errno, "cannot read " + f.path);
-      }
-      if (n == 0) {
-        throw Error(f.path +
-                    " got shorter before or while it was being uploaded");
-      }
-      got += n;
+    if (!ReadPart(t, f, buf, control)) {
+      return;
     }
     if (--f.to_read == 0) {
       // All parts are read. If the file changed since its size was looked up,
@@ -201,6 +175,44 @@ class UploadSource : public Source {
   }
 
  private:
+  // The first slot that comes here does this for all
+  void BeginFile(FileUpload& f, S3Conn& control) {
+    const std::lock_guard lock(f.mutex);
+    if (f.fd < 0) {
+      f.fd = OpenDirect(f.path, O_RDONLY);
+    }
+    if (f.parts > 1 && f.upload_id.empty()) {
+      f.etags.resize(f.parts);
+      f.upload_id = CreateUpload(control, to_.bucket, f.key);
+    }
+  }
+
+  // False if cancelled before the end
+  static bool ReadPart(const Task& t, const FileUpload& f, char* buf,
+                       const S3Conn& control) {
+    for (size_t got = 0; got < t.len;) {
+      if (control.Cancelled()) {
+        return false;
+      }
+      const size_t want =
+          RoundUp(std::min<uint64_t>(kDiskChunk, t.len - got), kDiskBlock);
+      const ssize_t n =
+          pread(f.fd, buf + got, want, static_cast<off_t>(t.offset + got));
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      if (n < 0) {
+        ThrowSystemError(errno, "cannot read " + f.path);
+      }
+      if (n == 0) {
+        throw Error(f.path +
+                    " got shorter before or while it was being uploaded");
+      }
+      got += static_cast<size_t>(n);
+    }
+    return true;
+  }
+
   void FileDone(size_t file) {
     uploads_[file].reset();  // this was the last part, so nobody else uses it
     files_done_++;

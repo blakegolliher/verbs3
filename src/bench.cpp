@@ -215,6 +215,24 @@ std::vector<PhaseResult> RunPhases(const Options& opt, const Session& s,
   return results;
 }
 
+void PrintBenchSetup(const Options& opt, const Session& s, const Engine& engine,
+                     double seconds) {
+  const BufferPlan& plan = engine.buffers();
+  printf(
+      "Endpoint: %zu path%s to the server, %d threads x %d requests, %s per "
+      "request\n",
+      s.s3.paths.size(), s.s3.paths.size() == 1 ? "" : "s", plan.threads,
+      plan.concurrency, HumanBytes(opt.part_size).c_str());
+  fputs(s.About().c_str(), stdout);
+  printf(
+      "Setup took %.2f s: %zu request slots, each with a connection and a "
+      "%sbuffer (%s%s)\n",
+      seconds, plan.slots(), s.rdma ? "registered " : "",
+      HumanBytes(plan.Bytes()).c_str(),
+      engine.HasHugePages() ? ", huge pages" : "");
+  PrintLimit(plan);
+}
+
 }  // namespace
 
 int RunBench(const Options& opt) {
@@ -227,19 +245,7 @@ int RunBench(const Options& opt) {
   cfg.verbose = opt.verbose;
   Engine engine(s.s3, cfg, s.rdma.get());
   engine.OpenConnections(url.bucket);
-  printf(
-      "Endpoint: %zu path%s to the server, %d threads x %d requests, %s per "
-      "request\n",
-      s.s3.paths.size(), s.s3.paths.size() == 1 ? "" : "s", cfg.buffers.threads,
-      cfg.buffers.concurrency, HumanBytes(opt.part_size).c_str());
-  fputs(s.About().c_str(), stdout);
-  printf(
-      "Setup took %.2f s: %zu request slots, each with a connection and a "
-      "%sbuffer (%s%s)\n",
-      Now() - t0, engine.slots(), s.rdma ? "registered " : "",
-      HumanBytes(cfg.buffers.Bytes()).c_str(),
-      engine.HasHugePages() ? ", huge pages" : "");
-  PrintLimit(cfg.buffers);
+  PrintBenchSetup(opt, s, engine, Now() - t0);
 
   BenchSource::Setup setup;
   // Enough objects that no two requests share one, and at least 16 GiB so that

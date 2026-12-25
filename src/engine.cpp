@@ -34,6 +34,15 @@ static std::string MissingDataProblem(const char* buf, size_t size,
       unchanged);
 }
 
+// "PUT s3://bucket/key (offset 0, 1024 bytes)"
+static std::string NameOf(const Task& t) {
+  const std::string range =
+      t.len ? StrFormat(" (offset %llu, %zu bytes)",
+                        static_cast<unsigned long long>(t.offset), t.len)
+            : "";
+  return t.req.method + " s3://" + t.req.bucket + "/" + t.req.key + range;
+}
+
 static void CheckMulti(CURLMcode code, const char* what) {
   if (code != CURLM_OK) {
     throw Error(std::string("libcurl can't ") + what + ": " +
@@ -416,25 +425,7 @@ void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
     LogRequest(s, r);
   }
   if (!problem.empty()) {
-    const S3Request& q = s.task.req;
-    const std::string range =
-        s.task.len ? StrFormat(" (offset %llu, %zu bytes)",
-                               static_cast<unsigned long long>(s.task.offset),
-                               s.task.len)
-                   : "";
-    problem =
-        q.method + " s3://" + q.bucket + "/" + q.key + range + ": " + problem;
-    s.failures++;
-    if (s.failures < s.task.attempts && Retryable(r, rdma)) {
-      return Retry(w, s, problem);
-    }
-    if (!source_->Tolerate(s.task, r, problem)) {
-      throw Error(problem);
-    }
-    if (s.exposed) {
-      RetireBuffer(s);
-    }
-    return Begin(w, s);
+    return RequestFailed(w, s, r, NameOf(s.task) + ": " + problem);
   }
 
   // the server says that it is done, and all of the data is there
@@ -445,6 +436,22 @@ void Engine::RequestDone(Worker& w, Slot& s, CURLcode result) {
     case FinishAction::kComplete:
       return TaskDone(w, s);
   }
+}
+
+void Engine::RequestFailed(Worker& w, Slot& s, const S3Response& r,
+                           const std::string& problem) {
+  const bool rdma = std::holds_alternative<RdmaTransfer>(s.task.req.payload);
+  s.failures++;
+  if (s.failures < s.task.attempts && Retryable(r, rdma)) {
+    return Retry(w, s, problem);
+  }
+  if (!source_->Tolerate(s.task, r, problem)) {
+    throw Error(problem);
+  }
+  if (s.exposed) {
+    RetireBuffer(s);
+  }
+  Begin(w, s);
 }
 
 void Engine::Retry(Worker& w, Slot& s, const std::string& problem) {
@@ -658,12 +665,7 @@ void Engine::CleanUp(Source& source, double seconds) {
   Execute(source, nullptr, nullptr, Now() + seconds);
 }
 
-RunStats Engine::Execute(Source& source, const Progress* progress,
-                         const CancelFlag* interrupt, double deadline) {
-  if (interrupt && *interrupt) {
-    throw Interrupted();
-  }
-  source_ = &source;
+void Engine::ResetRun() {
   stop_ = false;
   failure_ = nullptr;
   retries_ = {};
@@ -673,6 +675,15 @@ RunStats Engine::Execute(Source& source, const Progress* progress,
     w->backoff_seconds = 0;
     w->io_seconds = {};
   }
+}
+
+RunStats Engine::Execute(Source& source, const Progress* progress,
+                         const CancelFlag* interrupt, double deadline) {
+  if (interrupt && *interrupt) {
+    throw Interrupted();
+  }
+  ResetRun();
+  source_ = &source;
   RunStats stats;
   std::atomic<size_t> finished{0};
   const double start = Now();

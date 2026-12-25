@@ -233,6 +233,7 @@ class Engine {
   std::vector<std::jthread> StartThreads(
       const std::function<void(Worker&)>& function);
   void Prepare(Worker& w, Slot& s, bool buffer);
+  void ResetRun();
   RunStats Execute(Source& source, const Progress* progress,
                    const CancelFlag* interrupt, double deadline);
 
@@ -254,6 +255,8 @@ class Engine {
   Payload PayloadFor(const Slot& s) const;
   void StartRequest(Worker& w, Slot& s);
   void RequestDone(Worker& w, Slot& s, CURLcode result);
+  void RequestFailed(Worker& w, Slot& s, const S3Response& r,
+                     const std::string& problem);
   void Retry(Worker& w, Slot& s, const std::string& problem);
   void RetireBuffer(Slot& s);
   void ReplaceBuffer(Slot& s);

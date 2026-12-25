@@ -36,11 +36,12 @@ class DownloadSource : public Source {
         parts_(PartCount(object.size, part_size)),
         to_write_(parts_) {
     fd_ = OpenDirect(tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
-    // Doesn't set errno, but returns the error
-    if (const int error =
-            object_.size
-                ? posix_fallocate(fd_, 0, static_cast<off_t>(object_.size))
-                : 0) {
+    if (object_.size == 0) {
+      return;
+    }
+    // Returns the error, and doesn't set errno
+    const int error = posix_fallocate(fd_, 0, static_cast<off_t>(object_.size));
+    if (error) {
       close(fd_);
       unlink(tmp_.c_str());
       ThrowSystemError(error, "cannot reserve " + HumanBytes(object_.size) +
@@ -105,7 +106,7 @@ class DownloadSource : public Source {
       if (n <= 0) {
         ThrowSystemError(n < 0 ? errno : ENOSPC, "cannot write " + tmp_);
       }
-      put += n;
+      put += static_cast<size_t>(n);
     }
     if (--to_write_) {
       return;

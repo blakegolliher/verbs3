@@ -89,6 +89,69 @@ static Endpoint FindEndpoint(const std::string& url) {
   return e;
 }
 
+// The certificates that the system trusts. A static libcurl doesn't know where
+// they are. Empty if they are at none of the usual places.
+static std::string FindCaFile() {
+  for (const char* file : {
+           "/etc/ssl/certs/ca-certificates.crt",  // Debian, Ubuntu
+           "/etc/pki/tls/certs/ca-bundle.crt",    // Red Hat family
+           "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // Fedora
+           "/etc/ssl/ca-bundle.pem",                             // SUSE
+       }) {
+    if (access(file, R_OK) == 0) {
+      return file;
+    }
+  }
+  return "";
+}
+
+static std::vector<Endpoint> FindEndpoints(const std::string& urls) {
+  std::vector<Endpoint> endpoints;
+  // the comma makes getline() see an empty last item too
+  std::istringstream list(urls + ",");
+  for (std::string url; std::getline(list, url, ',');) {
+    endpoints.push_back(FindEndpoint(Trim(url)));
+  }
+  return endpoints;
+}
+
+// The first address of each endpoint, then the second of each, and so on
+static std::vector<Path> PathsTo(const std::vector<Endpoint>& endpoints) {
+  size_t most = 0;  // addresses of one endpoint
+  for (const Endpoint& e : endpoints) {
+    most = std::max(most, e.ips.size());
+  }
+  std::vector<Path> paths;
+  for (size_t i = 0; i < most; i++) {
+    for (size_t e = 0; e < endpoints.size(); e++) {
+      if (i < endpoints[e].ips.size()) {
+        paths.push_back({e, endpoints[e].ips[i]});
+      }
+    }
+  }
+  return paths;
+}
+
+// The keys of the environment, if there are any and no profile was asked for,
+// otherwise those of the profile
+static void SetKeys(S3Config& cfg, bool profile_asked_for,
+                    const std::string& profile, const std::string& file) {
+  Settings keys = ReadSection(file, profile);
+  if (!profile_asked_for && !Env("AWS_ACCESS_KEY_ID").empty() &&
+      !Env("AWS_SECRET_ACCESS_KEY").empty()) {
+    keys = {{"aws_access_key_id", Env("AWS_ACCESS_KEY_ID")},
+            {"aws_secret_access_key", Env("AWS_SECRET_ACCESS_KEY")},
+            {"aws_session_token", Env("AWS_SESSION_TOKEN")}};
+  }
+  cfg.access_key = keys["aws_access_key_id"];
+  cfg.secret_key = keys["aws_secret_access_key"];
+  cfg.session_token = keys["aws_session_token"];
+  if (cfg.access_key.empty() || cfg.secret_key.empty()) {
+    throw Error("no credentials for profile " + profile + " in " + file +
+                ". To set them: aws configure --profile " + profile);
+  }
+}
+
 S3Config LoadS3Config(const std::string& endpoint,
                       const std::string& profile_flag,
                       const std::string& region) {
@@ -106,18 +169,8 @@ S3Config LoadS3Config(const std::string& endpoint,
   cfg.region =
       FirstNonEmpty({region, Env("AWS_REGION"), Env("AWS_DEFAULT_REGION"),
                      config["region"], "us-east-1"});
-  cfg.ca_file = FirstNonEmpty({Env("AWS_CA_BUNDLE"), Env("SSL_CERT_FILE")});
-  for (const char* file : {
-           "/etc/ssl/certs/ca-certificates.crt",  // Debian, Ubuntu
-           "/etc/pki/tls/certs/ca-bundle.crt",    // Red Hat family
-           "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // Fedora
-           "/etc/ssl/ca-bundle.pem",                             // SUSE
-       }) {
-    if (cfg.ca_file.empty() && access(file, R_OK) == 0) {
-      cfg.ca_file = file;
-    }
-  }
-
+  cfg.ca_file =
+      FirstNonEmpty({Env("AWS_CA_BUNDLE"), Env("SSL_CERT_FILE"), FindCaFile()});
   const std::string urls =
       FirstNonEmpty({endpoint, Env("AWS_ENDPOINT_URL_S3"),
                      Env("AWS_ENDPOINT_URL"), config["endpoint_url"]});
@@ -127,39 +180,9 @@ S3Config LoadS3Config(const std::string& endpoint,
         "as endpoint_url of profile " +
         profile + " in " + config_file);
   }
-  // the comma makes getline() see an empty last item too
-  std::istringstream list(urls + ",");
-  for (std::string url; std::getline(list, url, ',');) {
-    cfg.endpoints.push_back(FindEndpoint(Trim(url)));
-  }
-  size_t most = 0;  // addresses of one endpoint
-  for (const Endpoint& endpoint_of_user : cfg.endpoints) {
-    most = std::max(most, endpoint_of_user.ips.size());
-  }
-  // the first address of each, then the second of each, and so on
-  for (size_t i = 0; i < most; i++) {
-    for (size_t e = 0; e < cfg.endpoints.size(); e++) {
-      if (i < cfg.endpoints[e].ips.size()) {
-        cfg.paths.push_back({e, cfg.endpoints[e].ips[i]});
-      }
-    }
-  }
-
-  Settings keys = ReadSection(credentials_file, profile);
-  if (profile_flag.empty() && !Env("AWS_ACCESS_KEY_ID").empty() &&
-      !Env("AWS_SECRET_ACCESS_KEY").empty()) {
-    keys = {{"aws_access_key_id", Env("AWS_ACCESS_KEY_ID")},
-            {"aws_secret_access_key", Env("AWS_SECRET_ACCESS_KEY")},
-            {"aws_session_token", Env("AWS_SESSION_TOKEN")}};
-  }
-  cfg.access_key = keys["aws_access_key_id"];
-  cfg.secret_key = keys["aws_secret_access_key"];
-  cfg.session_token = keys["aws_session_token"];
-  if (cfg.access_key.empty() || cfg.secret_key.empty()) {
-    throw Error("no credentials for profile " + profile + " in " +
-                credentials_file + ". To set them: aws configure --profile " +
-                profile);
-  }
+  cfg.endpoints = FindEndpoints(urls);
+  cfg.paths = PathsTo(cfg.endpoints);
+  SetKeys(cfg, !profile_flag.empty(), profile, credentials_file);
   return cfg;
 }
 
