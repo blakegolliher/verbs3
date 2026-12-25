@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <sys/types.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdarg>
@@ -19,6 +20,11 @@ std::atomic<int> error_to_report{0};
 // How many calls still work before the first failure.
 std::atomic<int> working_calls_left{0};
 std::atomic<int> failed_calls{0};
+
+// 0 unless reads are short.
+std::atomic<size_t> most_per_read{0};
+std::atomic<size_t> part_size_of_reads{1};
+std::atomic<int> reads_across_parts{0};
 
 std::atomic<FileCall> awaited_call{FileCall::kNone};
 void (*action_before)() = nullptr;
@@ -42,6 +48,18 @@ bool MustFail(FileCall call) {
   return true;
 }
 
+// Returns how many bytes a pread() of this size may return.
+size_t MostToRead(size_t size, size_t offset) {
+  if (most_per_read == 0) {
+    return size;
+  }
+  const size_t part_size = part_size_of_reads;
+  if (offset / part_size != (offset + size - 1) / part_size) {
+    ++reads_across_parts;
+  }
+  return std::min<size_t>(size, most_per_read);
+}
+
 }  // namespace
 
 void FailFileCalls(FileCall call, int error, int working_calls) {
@@ -55,6 +73,13 @@ void StopFileFailures() { failing_call = FileCall::kNone; }
 
 int FailedFileCalls() { return failed_calls; }
 
+void ShortenReads(size_t most, size_t part_size) {
+  part_size_of_reads = part_size;
+  most_per_read = most;
+}
+
+int ReadsAcrossParts() { return reads_across_parts; }
+
 void BeforeFileCall(FileCall call, void (*action)()) {
   action_before = action;
   awaited_call = call;
@@ -63,6 +88,7 @@ void BeforeFileCall(FileCall call, void (*action)()) {
 }  // namespace verbs3
 
 using verbs3::FileCall;
+using verbs3::MostToRead;
 using verbs3::MustFail;
 
 // The linker sends calls of f() to __wrap_f(), and calls of __real_f() to f().
@@ -110,8 +136,14 @@ int __wrap_fallocate(int file, int mode, off_t offset, off_t size) {
 }
 
 ssize_t __wrap_pread(int file, void* buffer, size_t size, off_t offset) {
-  return MustFail(FileCall::kPread) ? -1
-                                    : __real_pread(file, buffer, size, offset);
+  if (MustFail(FileCall::kPread)) {
+    return -1;
+  }
+  const size_t most = MostToRead(size, static_cast<size_t>(offset));
+  if (most < size) {
+    __real_fcntl(file, F_SETFL, /*flags=*/0);
+  }
+  return __real_pread(file, buffer, most, offset);
 }
 
 ssize_t __wrap_pwrite(int file, const void* buffer, size_t size, off_t offset) {

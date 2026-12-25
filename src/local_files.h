@@ -30,8 +30,10 @@ struct FileState {
 
 // Returns true if nothing at all happened to the file in between.
 bool operator==(const FileState& left, const FileState& right);
-// Returns true if both are the same file with the same content, as far as size
-// and modification time can tell.
+// Returns true if both are the same file with the same size and modification
+// time. Unlike the operator, it doesn't mind other changes, such as new
+// permissions. But a program can set the time back after it changed the
+// content.
 bool SameContent(const FileState& left, const FileState& right);
 
 // A regular file of an upload. A directory can have millions of them, and most
@@ -40,6 +42,13 @@ struct LocalFile {
   // Relative to the directory, or empty for the only file of the set.
   std::string name;
   // What the last look at the file found.
+  FileState state;
+};
+
+// A file that is ready to be read.
+struct OpenedFile {
+  FileDescriptor descriptor;
+  // The file's state before the first read.
   FileState state;
 };
 
@@ -76,7 +85,10 @@ class FileSet {
   // Opens the file for reading with direct I/O, if possible. Throws Error if
   // it isn't the file that the last look found, or if its content changed
   // since.
-  FileDescriptor Open(const LocalFile& file) const;
+  OpenedFile Open(const LocalFile& file) const;
+  // Looks at what has the file's name now. Throws Error if there is no regular
+  // file any more.
+  FileState CurrentState(const LocalFile& file) const;
 
   // Looks at every file again. Then removes those that can be skipped, unless
   // something happened to them since the last look. `can_skip` has the same
@@ -90,6 +102,9 @@ class FileSet {
   // Adds what is in the directory with this name, which is empty for the root.
   // Returns the names of the directories in it. Throws Error or Interrupted.
   std::vector<std::string> AddDirectory(const std::string& directory);
+  // Opens the file, without following symlinks if there is a root_. Throws
+  // Error.
+  FileDescriptor OpenByName(const LocalFile& file, int flags) const;
   // Opens the file or directory without following symlinks below root_. Throws
   // Error.
   FileDescriptor OpenWithoutLinks(const std::string& name, int flags) const;

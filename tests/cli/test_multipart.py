@@ -3,6 +3,7 @@
 """verbs3 cp of a file in several parts: success only if the store says so."""
 
 import dataclasses
+import os
 import threading
 import unittest
 from xml.etree import ElementTree
@@ -67,6 +68,26 @@ class MultipartTest(cli_test.CliTest):
             answer = answers[min(count, len(answers) - 1)]
             count += 1
             return answer(request) if callable(answer) else answer
+
+        self.store.hook = hook
+
+    def change_at(self, change, *where):
+        """Changes the file when the first request with these properties comes.
+
+        Args:
+            change: Gets the path of the file.
+            *where: The method, and names that the query must have.
+        """
+        method, *names = where
+        changed = False
+
+        def hook(request):
+            nonlocal changed
+            if (not changed and request.method == method and
+                    all(name in request.query for name in names)):
+                changed = True
+                change(self.file)
+            return None
 
         self.store.hook = hook
 
@@ -532,6 +553,56 @@ class LostAnswers(MultipartTest):
         self.assertRegex(result.err, "unknown whether.*s3://bucket/p/a")
         deleted = {request.key for request in self.store.sent("DELETE")}
         self.assertEqual(deleted, {"p/b"})
+
+
+class ChangingFile(MultipartTest):
+    """Uploads of files that somebody changes meanwhile."""
+
+    CHANGED = "file changed while it was being uploaded\n"
+
+    def edit(self, path):
+        """Changes one byte in the second part, and nobody can see when."""
+        times = path.stat()
+        with path.open("r+b") as file:
+            file.seek(-1, os.SEEK_END)
+            file.write(b"!")
+        os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+    def replace(self, path):
+        """Puts another file with the same size and time in its place."""
+        times = path.stat()
+        other = self.directory / "other"
+        other.write_bytes(bytes(len(DATA)))
+        os.utime(other, ns=(times.st_atime_ns, times.st_mtime_ns))
+        other.replace(path)
+
+    def test_change_between_two_parts(self):
+        self.change_at(self.edit, "PUT", "partNumber")
+        self.assert_failed(self.upload("--concurrency", 1), self.CHANGED)
+        self.assert_aborted()
+
+    def test_change_after_the_last_read(self):
+        """Tests that nobody takes the object for the current file.
+
+        It is newer than the change. So --skip-unchanged would skip the file
+        from then on.
+        """
+        for change in (self.edit, self.replace):
+            for where in (("PUT",), ("POST", "uploadId")):
+                with self.subTest(change=change.__name__, where=where):
+                    self.reset()
+                    self.change_at(change, *where)
+                    size = "5M" if where[0] == "POST" else "1G"
+                    result = self.upload("--part-size", size)
+                    self.assert_failed(result, self.CHANGED)
+                    # The upload is complete, so there is nothing to abort.
+                    self.assertNotIn("abort", result.err)
+
+    def test_file_that_hides_its_data(self):
+        """Tests a file whose size says that it is empty, as in /proc."""
+        result = self.tcp("cp", "/proc/version", "s3://bucket/key")
+        self.assert_failed(result, "/proc/version has data, although .*size")
+        self.assertEqual(self.store.objects["key"].data, OLD)
 
 
 if __name__ == "__main__":

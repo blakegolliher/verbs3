@@ -109,6 +109,28 @@ TEST(UploadsNameTheErrorAndStoreNothing) {
   }
 }
 
+// If nobody can tell whether the file is still the same, that is no success.
+TEST(FileThatCannotBeCheckedAfterTheUploadIsReported) {
+  Fixture fixture;
+  FailFileCalls(FileCall::kFstat, EIO, /*working_calls=*/3);
+  EXPECT_ERROR(fixture.Upload(),
+               "cannot read " + fixture.FilePath() + ": Input/output error");
+  StopFileFailures();
+  EXPECT(FailedFileCalls() > 0);
+  EXPECT(fixture.ReadObject() == fixture.data());
+  EXPECT_EQ(fixture.store().open_uploads(), 0U);
+}
+
+// What comes behind a part would land behind its buffer, which can be the
+// buffer of another request.
+TEST(ShortReadsNeverGoBeyondTheirPart) {
+  const Fixture fixture;
+  ShortenReads(/*most=*/1'000'003, kPart);
+  fixture.Upload();
+  EXPECT_EQ(ReadsAcrossParts(), 0);
+  EXPECT(fixture.ReadObject() == fixture.data());
+}
+
 // Not every filesystem can do direct I/O.
 TEST(WorksWithoutDirectIo) {
   Fixture fixture;

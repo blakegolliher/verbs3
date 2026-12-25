@@ -240,8 +240,9 @@ class AroundPublication(InterruptTest):
         result = self.run_interrupted("cp", self.file(), "s3://bucket/a",
                                       "--part-size", "5M")
         self.assert_failed(result, "interrupted", code=130)
-        self.assertRegex(result.err,
-                         "left the upload of s3://bucket/a alone, upload ID")
+        self.assertRegex(
+            result.err, "it is unknown whether the upload of s3://bucket/a "
+            "was completed.*Check the object.*upload ID is id-")
 
     def test_verification_of_an_upload(self):
         self.hold(lambda r: r.method == "HEAD" and r.key == "a")

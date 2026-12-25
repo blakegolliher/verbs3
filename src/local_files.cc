@@ -61,11 +61,9 @@ FileState StateOf(const FileDescriptor& file, const std::string& path) {
 
 FileSet FileSet::OfFile(const std::string& path) {
   FileSet set(path);
-  const FileDescriptor file = OpenAt(AT_FDCWD, path, O_PATH);
-  if (!file.is_open()) {
-    ThrowSystemError(errno, "cannot open " + path);
-  }
-  set.files_.push_back({.name = "", .state = StateOf(file, path)});
+  LocalFile file;
+  file.state = set.CurrentState(file);
+  set.files_.push_back(std::move(file));
   return set;
 }
 
@@ -171,21 +169,33 @@ FileDescriptor FileSet::OpenWithoutLinks(const std::string& name,
   return file;
 }
 
-FileDescriptor FileSet::Open(const LocalFile& file) const {
+FileDescriptor FileSet::OpenByName(const LocalFile& file, int flags) const {
+  if (root_.is_open()) {
+    return OpenWithoutLinks(file.name, flags);
+  }
+  FileDescriptor opened = OpenAt(AT_FDCWD, path_, flags);
+  if (!opened.is_open()) {
+    ThrowSystemError(errno, "cannot open " + path_);
+  }
+  return opened;
+}
+
+OpenedFile FileSet::Open(const LocalFile& file) const {
   const std::string path = PathOf(file);
+  OpenedFile opened;
   // O_NONBLOCK means nothing for regular files. Without it, a pipe that took
   // the place of one would block us until somebody writes to it.
-  constexpr int kFlags = O_RDONLY | O_NONBLOCK;
-  FileDescriptor opened = root_.is_open() ? OpenWithoutLinks(file.name, kFlags)
-                                          : OpenAt(AT_FDCWD, path, kFlags);
-  if (!opened.is_open()) {
-    ThrowSystemError(errno, "cannot open " + path);
-  }
-  if (!SameContent(StateOf(opened, path), file.state)) {
+  opened.descriptor = OpenByName(file, O_RDONLY | O_NONBLOCK);
+  opened.state = StateOf(opened.descriptor, path);
+  if (!SameContent(opened.state, file.state)) {
     throw Error(path + " changed before it was uploaded");
   }
-  UseDirectIo(opened, path);
+  UseDirectIo(opened.descriptor, path);
   return opened;
+}
+
+FileState FileSet::CurrentState(const LocalFile& file) const {
+  return StateOf(OpenByName(file, O_PATH), PathOf(file));
 }
 
 size_t FileSet::RemoveUnchanged(const std::vector<bool>& can_skip) {
@@ -193,8 +203,7 @@ size_t FileSet::RemoveUnchanged(const std::vector<bool>& can_skip) {
   for (size_t i = 0; i < files_.size(); ++i) {
     ThrowIfInterrupted();
     LocalFile& file = files_[i];
-    const FileState current =
-        StateOf(OpenWithoutLinks(file.name, O_PATH), PathOf(file));
+    const FileState current = CurrentState(file);
     if (can_skip[i] && current == file.state) {
       continue;
     }

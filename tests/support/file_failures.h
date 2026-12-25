@@ -7,6 +7,8 @@
 #ifndef VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
 #define VERBS3_TESTS_SUPPORT_FILE_FAILURES_H_
 
+#include <cstddef>
+
 namespace verbs3 {
 
 // The functions that can fail.
@@ -33,6 +35,13 @@ void FailFileCalls(FileCall call, int error, int working_calls = 0);
 void StopFileFailures();
 // Returns how many calls failed since FailFileCalls().
 int FailedFileCalls();
+
+// Makes every later pread() return at most `most` bytes, as FUSE may do. Counts
+// the calls that ask for bytes on both sides of a multiple of `part_size`.
+// Files lose direct I/O then, because it can't go on at an odd place.
+void ShortenReads(size_t most, size_t part_size);
+// Returns how many of these calls there were.
+int ReadsAcrossParts();
 
 // Makes the next call of this function run `action` before its work. An earlier
 // action that is still waiting for its call is forgotten.

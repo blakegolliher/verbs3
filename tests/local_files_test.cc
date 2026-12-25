@@ -29,9 +29,9 @@ namespace verbs3 {
 namespace {
 
 // Returns the first bytes of a file that may have been opened for direct I/O.
-std::string ContentOf(const FileDescriptor& file) {
+std::string ContentOf(const OpenedFile& file) {
   alignas(4096) char buffer[4096];  // Direct I/O needs this.
-  const ssize_t size = read(file.get(), buffer, sizeof(buffer));
+  const ssize_t size = read(file.descriptor.get(), buffer, sizeof(buffer));
   return {buffer, static_cast<size_t>(size < 0 ? 0 : size)};
 }
 

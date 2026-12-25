@@ -182,8 +182,11 @@ example because both dates are the same second, it uploads the file.
   second Ctrl-C, or the system does, such a file can be left. Nothing uses it any more, so you can delete it.
 
 
-A file that changes while it is being uploaded ends `cp` and `sync` with an error, because the object could be a mix
-of both versions.
+**A file that changes while it is being uploaded** ends `cp` and `sync` with an error, also if only its permissions
+change or it gets another name. If verbs3 notices it before the object is stored, there is no new object, because that
+could be a mix of both versions. Otherwise the object has the file's content from before the change. verbs3 looks for
+the last time after the server has stored the object. A file that has data although its size says that it is empty, such
+as those in `/proc`, is an error, too.
 
 **`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
 requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt
