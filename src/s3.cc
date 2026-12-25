@@ -372,7 +372,6 @@ S3Response S3Conn::Finish(CURLcode result) {
     result = CURLE_GOT_NOTHING;
     response_ = {};
     response_.server_ip = route_.ip;
-    response_.curl_error = "the server closed the connection without an answer";
   }
   response_.sent = sends_ > 0;
   response_.curl = callback_failed_ ? CURLE_OUT_OF_MEMORY : result;
@@ -380,7 +379,9 @@ S3Response S3Conn::Finish(CURLcode result) {
     response_.curl_error =
         "there was not enough memory for the server's answer";
   }
-  if (result != CURLE_OK) {
+  if (result == CURLE_GOT_NOTHING) {
+    response_.curl_error = "the server closed the connection without an answer";
+  } else if (result != CURLE_OK) {
     response_.curl_error = FirstNonEmpty(
         {response_.curl_error, error_buffer_, curl_easy_strerror(result)});
   }

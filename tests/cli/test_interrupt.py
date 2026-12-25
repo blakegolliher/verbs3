@@ -338,7 +338,7 @@ class Bench(InterruptTest):
             return None
         self.store.hook = hook
         result = self.bench()
-        self.assert_failed(result, "PUT s3://bucket/x/verbs3-bench-.*Empty reply")
+        self.assert_failed(result, "PUT s3://bucket/x/verbs3-bench-.*closed the connection without an answer")
         self.assertGreaterEqual(len(lost), 4)
         self.assertEqual(self.store.objects, {})
 
