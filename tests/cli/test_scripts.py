@@ -61,15 +61,32 @@ class ScriptTest(unittest.TestCase):
         self.env = {"PATH": f"{self.bin}:{os.defpath}", "HOME": str(self.directory), "CALLS": str(self.calls)}
 
     def stub(self, name, text):
-        path = self.bin / name
-        path.write_text(text if text.startswith("#!") else "#!/bin/bash\n" + text + "\n")
-        path.chmod(0o755)
+        self.program(self.bin / name, text if text.startswith("#!") else "#!/bin/bash\n" + text + "\n")
+
+    def program(self, path, text):
+        """Another process writes it. A file that this one has open can get into a child that another test starts just
+        then, and nobody can run a program while somebody has it open for writing."""
+        subprocess.run(["install", "-m", "755", "/dev/stdin", path], input=text, text=True, check=True)
 
     def run_script(self, script, *args):
         done = subprocess.run(["bash", ROOT / script, *map(str, args)], env=self.env, timeout=60,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.output = done.stdout
         return done.returncode
+
+    def stop_script(self, started, number, script, *args):
+        """Runs it, and sends the signal as soon as this text is in the calls."""
+        with subprocess.Popen(["bash", script, *map(str, args)], env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as process:
+            try:
+                self.assertTrue(wait_until(lambda: started in self.calls.read_text()))
+                process.send_signal(number)
+                self.output = process.communicate(timeout=20)[0]
+            except subprocess.TimeoutExpired as error:
+                self.fail(f"still runs 20 s after the signal, and said: {error.stdout}")
+            finally:
+                process.kill()
+        return process.returncode
 
     def assert_failed(self, code, expected_code, reason):
         self.assertEqual(code, expected_code, self.output)
@@ -166,13 +183,9 @@ class StoreScript(ScriptTest):
             mkdir -p "$STORE/${2#s3://}"; touch "$STORE/${2#s3://}object"
             trap 'echo stopped >> "$CALLS"; exit 130' INT TERM
             echo started >> "$CALLS"; sleep 30 & wait""")
-        command = ["bash", ROOT / "tests/store.sh", self.bin / "verbs3", self.PARENT, self.directory, "bench"]
-        with subprocess.Popen(list(map(str, command)), env=self.env, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True) as script:
-            self.assertTrue(wait_until(lambda: "started" in self.calls.read_text()))
-            script.send_signal(signal.SIGTERM)
-            self.output = script.communicate(timeout=20)[0]
-        self.assertEqual(script.returncode, 130, self.output)
+        code = self.stop_script("started", signal.SIGTERM, ROOT / "tests/store.sh", self.bin / "verbs3", self.PARENT,
+                                self.directory, "bench")
+        self.assertEqual(code, 130, self.output)
         self.assertRegex(self.output, "(?m)^FAILED: bench$")
         self.assertIn("stopped", self.calls.read_text())
         self.assert_only_the_sentinel_is_left()
@@ -368,9 +381,7 @@ class NicScript(ScriptTest):
         (tree / "tests").mkdir()
         self.script = tree / "packaging/test-on-nic.sh"
         shutil.copy(ROOT / "packaging/test-on-nic.sh", self.script)
-        store = tree / "tests/store.sh"
-        store.write_text(FAKE_STORE_SH)
-        store.chmod(0o755)
+        self.program(tree / "tests/store.sh", FAKE_STORE_SH)
         self.stub("docker", FAKE_DOCKER_WITH_NIC)
         self.stub("find", "exit 0")
         self.archive = self.directory / "verbs3-0.0.0.tar.gz"
@@ -422,12 +433,8 @@ class NicScript(ScriptTest):
     def test_group_that_misses_the_first_signal(self):
         """As one can that is only just starting. It must not run to its end."""
         self.env["HANGS"] = self.env["MISSES"] = "sync"
-        with subprocess.Popen(["bash", str(self.script), str(self.archive), "s3://bucket/x/"], env=self.env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as script:
-            self.assertTrue(wait_until(lambda: "starting" in self.calls.read_text()))
-            script.send_signal(signal.SIGTERM)
-            self.output = script.communicate(timeout=20)[0]
-        self.assert_failed(script.returncode, 130, "FAILED: sync\n(.*\n)*FAILED$")
+        code = self.stop_script("starting", signal.SIGTERM, self.script, self.archive, "s3://bucket/x/")
+        self.assert_failed(code, 130, "FAILED: sync\n(.*\n)*FAILED$")
         self.assertIn("deleted sync", self.calls.read_text())
 
     def test_stop_waits_until_all_objects_are_deleted(self):
@@ -435,12 +442,8 @@ class NicScript(ScriptTest):
             with self.subTest(signal=number):
                 self.calls.write_text("")
                 self.env["HANGS"] = "sync"
-                with subprocess.Popen(["bash", str(self.script), str(self.archive), "s3://bucket/x/"], env=self.env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as script:
-                    self.assertTrue(wait_until(lambda: "hangs" in self.calls.read_text()))
-                    script.send_signal(number)
-                    self.output = script.communicate(timeout=20)[0]
-                self.assert_failed(script.returncode, 130, "FAILED: sync\n(.*\n)*FAILED$")
+                code = self.stop_script("hangs", number, self.script, self.archive, "s3://bucket/x/")
+                self.assert_failed(code, 130, "FAILED: sync\n(.*\n)*FAILED$")
                 self.assertIn("deleted sync", self.calls.read_text())
 
 

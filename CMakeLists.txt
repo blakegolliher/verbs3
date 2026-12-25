@@ -153,6 +153,7 @@ if(NOT STATIC_DEPS)
   foreach(source ${CLI_TESTS})
     get_filename_component(t ${source} NAME_WE)
     add_test(NAME cli_${t} COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/cli/run.py ${t})
-    set_tests_properties(cli_${t} PROPERTIES ENVIRONMENT "VERBS3=$<TARGET_FILE:verbs3>;PYTHONDONTWRITEBYTECODE=1")
+    set_tests_properties(cli_${t} PROPERTIES TIMEOUT 300
+                         ENVIRONMENT "VERBS3=$<TARGET_FILE:verbs3>;PYTHONDONTWRITEBYTECODE=1")
   endforeach()
 endif()
