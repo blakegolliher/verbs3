@@ -71,14 +71,12 @@ class DownloadSource : public Source {
   }
 
   FinishAction Finish(Task& t, const S3Response& r, char*) override {
-    std::string problem;
-    if (parts_ > 1) {
-      problem = RangeProblem(
-          RangeOf(t), r, std::holds_alternative<RdmaTransfer>(t.req.payload));
-    } else if (const std::string etag = r.Header("etag");
-               !etag.empty() && !object_.etag.empty() && etag != object_.etag) {
-      problem = "the object changed while it was being downloaded";
-    }
+    const Transport transport =
+        std::holds_alternative<RdmaTransfer>(t.req.payload) ? Transport::kRdma
+                                                            : Transport::kTcp;
+    const std::string problem = parts_ > 1
+                                    ? RangeProblem(RangeOf(t), r, transport)
+                                    : WholeProblem(object_, r, transport);
     if (!problem.empty()) {
       throw Error("GET s3://" + url_.bucket + "/" + url_.key + ": " + problem);
     }

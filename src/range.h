@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// What a download asks for, and whether that is what the server sent. Whether
+// all of the bytes arrived is another question, see PayloadProblem() in s3.h.
 #ifndef VERBS3_RANGE_H_
 #define VERBS3_RANGE_H_
 
@@ -8,37 +11,50 @@
 #include <string>
 #include <string_view>
 
+#include "ops.h"
+#include "protocol.h"
 #include "s3.h"
+#include "signing.h"
 
 namespace verbs3 {
 
-// A part of one version of an object, for downloads in several requests
+// A part of one version of an object, for downloads in several requests.
 struct ObjectRange {
-  uint64_t first = 0, size = 0;
+  uint64_t first = 0;
+  uint64_t size = 0;
   uint64_t object_size = 0;
   std::string etag;  // of that version
 };
 
-// Asks for the range, and for an error if the object has another version by now
+// Returns the headers that ask for the range, and for an error if the object
+// has another version by now.
 StringPairs RangeHeaders(const ObjectRange& range);
 
-// Empty if the server states that it sent exactly this range of this version,
-// otherwise the reason, for the user. Whether all of the bytes arrived is
-// another question, see PayloadProblem().
-std::string RangeProblem(const ObjectRange& range, const S3Response& r,
-                         bool rdma);
+// Both return an empty string if the server says that it sent what was asked
+// for, otherwise the reason, for the user. `transport` is that of the payload.
+//
+// The response to a request with RangeHeaders().
+std::string RangeProblem(const ObjectRange& range, const S3Response& response,
+                         Transport transport);
+// The response to a request for all of `object`, which is what the server said
+// about it before.
+std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
+                         Transport transport);
 
-// False for an empty or a weak ETag: If-Match never accepts a weak one, because
-// it can stand for different bytes.
-bool IdentifiesVersion(const std::string& etag);
+// Returns whether this value of an ETag header, together with If-Match, pins
+// one version of an object. It must be exactly one strong entity tag. A server
+// never matches a weak one, and "*" matches every version.
+bool IdentifiesVersion(std::string_view etag);
 
 struct ContentRange {
-  uint64_t first = 0, last = 0, total = 0;
-  bool operator==(const ContentRange&) const = default;
+  uint64_t first = 0;
+  uint64_t last = 0;
+  uint64_t total = 0;
 };
-// The value of a Content-Range header, "bytes 0-99/1000". Empty if anything is
-// missing, unknown or impossible.
-std::optional<ContentRange> ParseContentRange(std::string_view s);
+bool operator==(const ContentRange& a, const ContentRange& b);
+// Reads the value of a Content-Range header, "bytes 0-99/1000". Returns nothing
+// if any of it is missing, unknown or impossible.
+std::optional<ContentRange> ParseContentRange(std::string_view text);
 
 }  // namespace verbs3
 

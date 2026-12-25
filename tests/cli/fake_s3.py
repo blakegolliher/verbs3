@@ -69,7 +69,7 @@ class Request:
 class Reply:
     status: int = 200
     body: bytes = b""
-    headers: dict = dataclasses.field(default_factory=dict)
+    headers: dict = dataclasses.field(default_factory=dict)  # A list as a value sends the header several times.
     # Sent as Content-Length instead of the size of the body. None: no such
     # header. A HEAD request always needs this.
     length: object = "size of the body"
@@ -271,7 +271,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _send(self, reply):
         self.send_response(reply.status)
         for name, value in reply.headers.items():
-            self.send_header(name, value)
+            for one in value if isinstance(value, list) else [value]:
+                self.send_header(name, one)
         length = len(reply.body) if reply.length == Reply.length else reply.length
         if length is not None and reply.status != 204:
             self.send_header("Content-Length", str(length))

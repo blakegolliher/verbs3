@@ -2,6 +2,13 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "range.h"
 
+#include <cstdint>
+#include <string>
+#include <utility>
+
+#include "ops.h"
+#include "protocol.h"
+#include "s3.h"
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -42,38 +49,40 @@ TEST(ContentRangesMustBeCompleteAndPossible) {
   }
 }
 
-class RangeReply {
- public:
-  RangeReply(long status, const std::string& interval,
-             const std::string& etag) {
-    response_.status = status;
-    if (!interval.empty()) {
-      response_.headers["content-range"] = interval;
-    }
-    if (!etag.empty()) {
-      response_.headers["etag"] = etag;
-    }
+// Returns a response with these headers, of which empty ones are missing.
+S3Response Response(int status, const std::string& interval,
+                    const std::string& etag) {
+  S3Response response;
+  response.status = status;
+  if (!interval.empty()) {
+    response.headers["content-range"] = interval;
   }
-  std::string Problem(bool rdma) const {
-    return RangeProblem({5, 5, 20, "\"a\""}, response_, rdma);
+  if (!etag.empty()) {
+    response.headers["etag"] = etag;
   }
+  return response;
+}
 
- private:
-  S3Response response_;
-};
+const ObjectRange kWanted = {
+    .first = 5, .size = 5, .object_size = 20, .etag = "\"a\""};
 
 TEST(RangesOverHttpNeedStatus206) {
-  EXPECT_EQ(RangeReply(206, "bytes 5-9/20", "\"a\"").Problem(false), "");
-  const std::string problem =
-      RangeReply(200, "bytes 5-9/20", "\"a\"").Problem(false);
+  EXPECT_EQ(RangeProblem(kWanted, Response(206, "bytes 5-9/20", "\"a\""),
+                         Transport::kTcp),
+            "");
+  const std::string problem = RangeProblem(
+      kWanted, Response(200, "bytes 5-9/20", "\"a\""), Transport::kTcp);
   EXPECT(problem.find("HTTP 200") != std::string::npos);
 }
 
 // Everything but the status must be the same as over HTTP. W03.04 has to show
 // what real servers send.
 TEST(RangesOverRdmaNeedTheSameEvidence) {
-  EXPECT_EQ(RangeReply(200, "bytes 5-9/20", "\"a\"").Problem(true), "");
-  EXPECT_EQ(RangeReply(206, "bytes 5-9/20", "\"a\"").Problem(true), "");
+  for (const int status : {200, 206}) {
+    EXPECT_EQ(RangeProblem(kWanted, Response(status, "bytes 5-9/20", "\"a\""),
+                           Transport::kRdma),
+              "");
+  }
   struct Case {
     const char* interval;
     const char* etag;
@@ -82,16 +91,74 @@ TEST(RangesOverRdmaNeedTheSameEvidence) {
        {Case{"", "\"a\""}, Case{"bytes 0-4/20", "\"a\""},
         Case{"bytes 5-10/20", "\"a\""}, Case{"bytes 5-9/21", "\"a\""},
         Case{"bytes 5-9/20", ""}, Case{"bytes 5-9/20", "\"b\""}}) {
-    EXPECT(!RangeReply(200, interval, etag).Problem(true).empty());
-    EXPECT(!RangeReply(206, interval, etag).Problem(true).empty());
-    EXPECT(!RangeReply(206, interval, etag).Problem(false).empty());
+    for (const auto& [status, transport] :
+         {std::pair(200, Transport::kRdma), std::pair(206, Transport::kRdma),
+          std::pair(206, Transport::kTcp)}) {
+      EXPECT(!RangeProblem(kWanted, Response(status, interval, etag), transport)
+                  .empty());
+    }
   }
 }
 
-TEST(OnlyStrongEtagsIdentifyAVersion) {
-  EXPECT(IdentifiesVersion("\"a\""));
-  EXPECT(!IdentifiesVersion(""));
-  EXPECT(!IdentifiesVersion("W/\"a\""));
+// R2: a part of another object can have the same number of bytes.
+TEST(WholeObjectsOverHttpNeedStatus200AndNoRange) {
+  for (const uint64_t size : {uint64_t{0}, uint64_t{4}}) {
+    const ObjectInfo object = {.size = size, .etag = "\"a\""};
+    for (const char* etag : {"\"a\"", ""}) {
+      EXPECT_EQ(WholeProblem(object, Response(200, "", etag), Transport::kTcp),
+                "");
+    }
+    for (const int status : {201, 203, 204, 206}) {
+      EXPECT(
+          !WholeProblem(object, Response(status, "", "\"a\""), Transport::kTcp)
+               .empty());
+    }
+    for (const char* interval :
+         {"bytes 4-7/8", "bytes 0-3/4", "bytes */0", "x"}) {
+      EXPECT(!WholeProblem(object, Response(200, interval, "\"a\""),
+                           Transport::kTcp)
+                  .empty());
+    }
+    EXPECT(!WholeProblem(object, Response(200, "", "\"b\""), Transport::kTcp)
+                .empty());
+  }
+}
+
+// With RDMA, the status describes the empty HTTP body. But what the server says
+// about the range must not contradict the request.
+TEST(WholeObjectsOverRdmaMustNotBeParts) {
+  const ObjectInfo object = {.size = 4, .etag = "\"a\""};
+  for (const int status : {200, 204, 206}) {
+    for (const char* interval : {"", "bytes 0-3/4"}) {
+      EXPECT_EQ(WholeProblem(object, Response(status, interval, "\"a\""),
+                             Transport::kRdma),
+                "");
+    }
+    for (const char* interval :
+         {"bytes 4-7/8", "bytes 0-3/8", "bytes 0-2/4", "bytes */4", "x"}) {
+      EXPECT(!WholeProblem(object, Response(status, interval, "\"a\""),
+                           Transport::kRdma)
+                  .empty());
+    }
+    EXPECT(
+        !WholeProblem(object, Response(status, "", "\"b\""), Transport::kRdma)
+             .empty());
+  }
+}
+
+// R3: "*" matches every version, a weak tag never matches, and everything else
+// that isn't exactly one tag means whatever the server makes of it.
+TEST(OnlyOneStrongEtagIdentifiesAVersion) {
+  for (const char* etag : {"\"a\"", "\"0123abcd-2\"", "\"a,b\"", "\"*\"",
+                           "\"W/\"", "\"!#~\"", "\"\xc3\xbc\""}) {
+    EXPECT(IdentifiesVersion(etag));
+  }
+  for (const char* etag :
+       {"", "*", "a", "\"", "\"\"", "\"a", "a\"", "W/\"a\"", "w/\"a\"",
+        "\"a\", \"b\"", "\"a\",\"b\"", "\"a\"\"b\"", "\"a\", *", "\"a b\"",
+        "\"a\tb\"", "\"a\x7f\"", "\"a\" ", " \"a\""}) {
+    EXPECT(!IdentifiesVersion(etag));
+  }
 }
 
 }  // namespace

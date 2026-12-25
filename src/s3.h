@@ -67,8 +67,10 @@ struct S3Response {
   bool sent = true;
   CURLcode curl = CURLE_OK;
   std::string curl_error;
-  long status = 0;        // 0: no response
-  StringMap headers;      // lower-case names
+  long status = 0;  // 0: no response
+  // by lower-case name. Several headers with the same name become one, with a
+  // comma between their values.
+  StringMap headers;
   std::string body;       // unless it was the payload
   size_t downloaded = 0;  // bytes of the payload that came over HTTP
   double seconds = 0;     // from Start() to Finish()

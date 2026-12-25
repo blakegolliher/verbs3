@@ -3,6 +3,7 @@
 """verbs3 cp from the store: a file appears only if it is complete and right."""
 
 import dataclasses
+import re
 import threading
 
 from cli_test import CliTest, MIB
@@ -93,6 +94,51 @@ class ObjectLength(DownloadTest):
         self.store.put("key", b"data")
         self.store.hook = lambda r: Reply(204) if r.method == "GET" else None
         self.assert_refused(self.download(), "0 bytes instead of 4")
+
+
+class WholeObjects(DownloadTest):
+    """A request without a range must get the whole object, not a part of one that has the same length."""
+
+    def reply_to_get(self, *args, **options):
+        self.store.requests.clear()
+        self.target.write_bytes(OLD)
+        self.store.hook = lambda r: Reply(*args, **options) if r.method == "GET" else None
+
+    def test_ordinary_replies(self):
+        for data in (b"data", b""):
+            with self.subTest(data=data):
+                self.store.put("key", data)
+                self.assert_downloaded(self.download(), data)
+                self.assertNotIn("range", self.store.sent("GET")[-1].headers)
+
+    def test_unrequested_part(self):
+        self.store.put("key", b"data")
+        self.reply_to_get(206, b"tail", {"ETag": self.store.objects["key"].etag, "Content-Range": "bytes 4-7/8"})
+        self.assert_refused(self.download(), "s3://bucket/key.*whole object.*HTTP 206 instead of 200")
+        self.assertEqual(len(self.store.sent("GET")), 1, "asking again can't help")
+
+    def test_other_successes(self):
+        """Also for an empty object, where no byte can be missing."""
+        for data in (b"data", b""):
+            self.store.put("key", data)
+            for status in (201, 202, 203, 204, 206):
+                if status == 204 and data:
+                    continue  # has no body, see test_success_without_a_body
+                with self.subTest(data=data, status=status):
+                    self.reply_to_get(status, data)
+                    self.assert_refused(self.download(), f"HTTP {status} instead of 200")
+
+    def test_status_200_with_a_range(self):
+        self.store.put("key", b"data")
+        for interval in ("bytes 4-7/8", "bytes 0-3/8", "bytes 0-3/4", "bytes */4", "nonsense"):
+            with self.subTest(interval=interval):
+                self.reply_to_get(200, b"tail", {"Content-Range": interval})
+                self.assert_refused(self.download(), f"whole object.*{re.escape(interval)}")
+
+    def test_replaced_after_the_head_request(self):
+        self.store.put("key", b"data")
+        self.reply_to_get(200, b"tail", {"ETag": '"other"'})
+        self.assert_refused(self.download(), "changed")
 
 
 class Ranges(DownloadTest):
@@ -198,7 +244,8 @@ class Ranges(DownloadTest):
         self.assert_refused(self.download(), "ETag")
 
     def test_object_without_a_usable_etag(self):
-        for etag in (None, "", 'W/"weak"'):
+        for etag in (None, "", 'W/"weak"', 'w/"weak"', "*", '""', "unquoted", '"', '"open', 'closed"', '"a" "b"',
+                     '"a", "b"', '"a""b"', '"with space"', ['"a"', '"b"'], ['"same"', '"same"'], ['"a"', "*"]):
             with self.subTest(etag=etag):
                 self.reset()
                 self.store.hook = lambda r: self.changed(self.store.perform(r), {"ETag": etag})
@@ -207,3 +254,15 @@ class Ranges(DownloadTest):
                 # The advice in the message works, because one reply belongs to one version.
                 advised = self.tcp("cp", "s3://bucket/key", self.target, "--part-size", len(self.DATA))
                 self.assert_downloaded(advised, self.DATA)
+
+    def test_unusual_but_valid_etags(self):
+        for etag in ('"d41d8cd98f00b204e9800998ecf8427e-2"', '"a,b"', '"W/"', '"*"', "\"it's/{valid}\""):
+            with self.subTest(etag=etag):
+                self.reset()
+                self.store.put("key", self.DATA, etag)
+                self.assert_downloaded(self.download(), self.DATA)
+                self.assertEqual({r.headers["if-match"] for r in self.store.sent("GET")}, {etag})
+
+    def test_part_with_two_etags(self):
+        self.change_part(self.LAST, headers={"ETag": [self.ETAG, '"other"']})
+        self.assert_refused(self.download(), "changed")

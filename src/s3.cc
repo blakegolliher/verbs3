@@ -451,8 +451,11 @@ void S3Conn::AddHeader(const std::string& line) {
     response_.headers.clear();
     response_.response_head.clear();
   } else if (const size_t colon = line.find(':'); colon != line.npos) {
-    response_.headers[ToLower(Trim(line.substr(0, colon)))] =
-        Trim(line.substr(colon + 1));
+    const auto [header, added] = response_.headers.emplace(
+        ToLower(Trim(line.substr(0, colon))), Trim(line.substr(colon + 1)));
+    if (!added) {  // It means the same as a list, see RFC 9110, section 5.3.
+      header->second += ", " + Trim(line.substr(colon + 1));
+    }
   }
   if (cfg_.verbose) {
     response_.response_head += line;
