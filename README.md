@@ -82,8 +82,8 @@ and Ubuntu 22.04 and 24.04, but was not tested with a NIC there, except on Rocky
 The client registers a memory buffer with the RDMA NIC and gets a token that describes it. It then
 sends an ordinary signed S3 request with that token in a header and **no payload**. The *server*
 performs the RDMA operation on the client's memory: RDMA READ for an upload, RDMA WRITE for a
-download. The client's CPU doesn't copy the data. For a download it only writes and reads small samples in the
-buffer, to notice data that never arrived ([why](#what-counts-as-success)).
+download. The client's CPU doesn't copy the data. For a download it only stamps a few places in the buffer, to notice
+data that never arrived ([why](#what-counts-as-success)).
 
 ```
   verbs3                                             object store
@@ -134,20 +134,23 @@ verbs3 --version
 |---|---|
 | `--endpoint URL` | `http(s)://host[:port]`, or a comma-separated list. Default: `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`, then the profile. |
 | `--profile NAME` | AWS profile. Default: `AWS_PROFILE`. Keys in the environment are used if no `--profile` is given. |
-| `--region NAME` | Region for signing. Default: `AWS_REGION`, the profile, then `us-east-1`. |
+| `--region NAME` | Region for signing. Default: `AWS_REGION`, `AWS_DEFAULT_REGION`, the profile, then `us-east-1`. |
 | `--transport rdma\|tcp` | Default `rdma` |
-| `--threads N` | Worker threads, at most. Default 8, or fewer if memory is short. |
-| `--concurrency N` | Requests in flight **per thread**, at most. By default 8 to 32: more for smaller parts, fewer if memory is short. |
+| `--threads N` | Worker threads, at most. 1 to 1024. Default 8, or fewer if memory is short. |
+| `--concurrency N` | Requests in flight **per thread**, at most. 1 to 1024. By default 8 to 32: more for smaller parts, fewer if memory is short. |
 | `--part-size SIZE` | Part size for uploads, range size for downloads, request size for `bench`. Default 128M. At least 5M, for `bench` 4K, and at most 4 GiB - 64 KiB. `K`, `M`, `G` and `T` are powers of 1024. |
 | `--skip-unchanged` | `sync`: skip files whose remote copy has the same size and is newer |
 | `--compare` | `bench`: run RDMA, then TCP. Not together with `--transport tcp`. |
-| `--duration SEC` | `bench`: length of each phase, after 3 seconds of warm-up. Default 10. |
+| `--duration SEC` | `bench`: length of each phase, after 3 seconds of warm-up. 1 to 86400. Default 10. |
 | `--insecure` | Skip TLS certificate checks |
 | `--nics LIST` | Spread the work over these NICs, such as `mlx5_0,mlx5_1`, or their IPv4 addresses. Default: the NIC that the route to the server uses. |
-| `--traffic-class N` | RoCE traffic class, if the system doesn't set one. See below. |
+| `--traffic-class N` | RoCE traffic class, if the system doesn't set one. 0 to 255. See below. |
 | `--dc-key KEY` | Must match the server's. Default `0xffeeddcc`. |
 | `-v`, `-vv` | Explain the RDMA side. `-vv` adds the full headers. |
 | `-h`, `--help` | Print all options. |
+
+The files with the profiles are those of the AWS command line: `~/.aws/credentials` and `~/.aws/config`, unless
+`AWS_SHARED_CREDENTIALS_FILE` or `AWS_CONFIG_FILE` name others.
 
 Values follow after a space or `=`. An option that the command doesn't have, or that contradicts another one, is an
 error, and then verbs3 sends nothing. `check` has only the options for the connection and for RDMA, and `-v`.
@@ -187,14 +190,15 @@ settings of its own.
 would leave all of the data behind. So they refuse to start there, also if versioning is suspended. If they may not
 ask for it, they print a warning that names the prefix where old versions can be left, and go on.
 
-**On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C or
-a fatal error it stops, aborts open multipart uploads, and says which ones are left if it can't. `bench` and `check`
-still delete their objects then. The exit code is 0 only if everything worked, 130 after Ctrl-C, 2 for a missing or
-unknown command, and otherwise 1.
+**On errors**, verbs3 retries transient failures up to three times, each time with a fresh token. On Ctrl-C, SIGTERM or
+a fatal error it stops, aborts open multipart uploads, and says which ones are left and why if it can't. `bench` and
+`check` still delete their objects then. A second Ctrl-C ends it at once, without any of that. The exit code is 0 only
+if everything worked, 130 after Ctrl-C or SIGTERM, 2 for a missing or unknown command, and otherwise 1.
 
 **Permissions**: `cp` and `sync` read, write and abort uploads of the objects that they are asked to move, and `sync`
-lists the prefix. They ask for nothing else. `check` and `bench` also delete their objects and read the versioning of
-the bucket.
+lists the prefix. `check` and `bench` also delete their objects and read the versioning of the bucket. Two more requests
+may be denied, and then only a detail is missing. After a failed multipart upload, `cp` and `sync` list its parts to see
+whether the abort removed all of them. `bench` opens its connections with HEAD requests for the bucket.
 
 **If the answer to the last step of a multipart upload gets lost**, the server may or may not have completed it, and
 an object with that name can be an older one. verbs3 says so, exits with an error, and leaves the object and the
@@ -218,15 +222,15 @@ are the system's; `AWS_CA_BUNDLE` or `SSL_CERT_FILE` select another file.
 
 - the response has `x-amz-rdma-reply` 200, 204 or 206. A server that doesn't know RDMA ignores the token, sees
   an empty PUT and answers `200 OK` with an ETag. The result is an empty object that looks like a success.
-- for downloads, `x-amz-rdma-bytes-transferred` is exactly the requested size.
+- `x-amz-rdma-bytes-transferred` is exactly the size of the request. For uploads the server may leave it out.
 - for downloads, **something was written everywhere in the buffer**. When the server's RDMA WRITE fails, it can still
-  report success and the full byte count; we saw that in tests that provoke such failures. So verbs3 puts a random
-  mark of 8 bytes at every 1008th byte of the buffer and at its end before the request, and none may be left
-  afterwards. That finds every gap of 1 KiB or more, which is the smallest packet that RDMA can lose with a common
-  MTU. Most of the 0.2 CPU cores of a download at full speed go there.
+  report success and the full byte count; we saw that in tests that provoke such failures. So verbs3 stamps the buffer
+  before the request, with 8 random bytes at every 1008th byte and at its end. Afterwards, no stamp may be left. That
+  finds every gap of 1 KiB or more, which is the smallest packet that RDMA can lose with a common MTU. Most of the 0.2
+  CPU cores of a download at full speed go there.
 
-These marks are samples, not a checksum. They can't find wrong data, a gap that fits between two of them, or a
-missing end of less than 8 bytes. To compare every byte, use `check`, or compare a checksum of the file that you
+The stamps are no checksum. They can't find wrong data, a gap that fits between two of them, or a missing end of less
+than 8 bytes. To compare every byte, use `check`, or compare a checksum of the file that you
 know from elsewhere.
 
 A buffer of a failed request is never used again, because the server might still access it. Deregistering

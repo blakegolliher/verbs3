@@ -7,24 +7,28 @@ archive has passed on a real one.
    `THIRD_PARTY_NOTICES` too. Commit.
 2. Tag and push: `git tag v0.3.0 && git push origin main v0.3.0`. The workflow builds the archive, checks it in
    clean containers, and creates a **draft** release.
-3. On a host with a ConnectX NIC and a bucket with S3 over RDMA, download the archive **from the draft**:
+3. On a host with a ConnectX NIC and a bucket with S3 over RDMA, check out the tag, and download the archive **from the
+   draft** into that directory:
    ```bash
-   gh release download v0.3.0 --repo blakegolliher/verbs3 && sha256sum -c SHA256SUMS
+   git clone --branch v0.3.0 https://github.com/blakegolliher/verbs3 && cd verbs3
+   gh release download v0.3.0 && sha256sum -c SHA256SUMS
    ```
 4. Test that file where NVIDIA's libraries are not visible:
    ```bash
-   packaging/test-on-nic.sh verbs3-0.3.0-linux-x86_64.tar.gz s3://mybucket/test/
+   packaging/test_on_nic.sh verbs3-0.3.0-linux-x86_64.tar.gz s3://mybucket/test/
    ```
    It must end with `ALL PASSED`. It runs `check` on every server address, `bench --compare`, and the
-   correctness tests.
-5. Run what that script leaves out, from a checkout of the tag. The first command copies 10 GiB with the binary of
-   the archive, and needs 30 GiB of space in the scratch directory. The others are built from the source, so they test
-   the engine, but not the archive:
+   correctness tests. They need 10 GiB of space in `/tmp`, or in the directory that `TMPDIR` names.
+5. Run what that script leaves out. The first test copies 10 GiB with the binary of the archive, and needs 30 GiB of
+   space in the scratch directory. The others are built from the source, so they test the engine, but not the archive.
+   Name all NICs, because each one has to refuse late access to a buffer:
    ```bash
    mkdir release && tar -xzf verbs3-0.3.0-linux-x86_64.tar.gz -C release --strip-components=1
    tests/store.sh release/verbs3 s3://mybucket/test /scratch/dir big
    cmake -S . -B build && cmake --build build -j --target faults_test revoked_test soak_test
-   build/faults_test s3://mybucket/test/ && build/revoked_test s3://mybucket/test/ && build/soak_test s3://mybucket/test/ 600
+   build/faults_test s3://mybucket/test/ mlx5_0,mlx5_1
+   build/revoked_test s3://mybucket/test/ mlx5_0,mlx5_1
+   build/soak_test s3://mybucket/test/ 600 mlx5_0,mlx5_1
    ```
 6. Compare the throughput with the table in the README. Look into it if it is more than 3% lower.
 7. Publish: `gh release edit v0.3.0 --draft=false`
