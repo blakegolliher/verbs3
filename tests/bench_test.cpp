@@ -219,10 +219,10 @@ TEST(SlotsAddUp) {
   Bench bench(4);
   bench.Start(true);
   bench.At(5);
-  for (const size_t slot : {0, 1, 2, 3}) {
+  for (const size_t slot : {0u, 1u, 2u, 3u}) {
     bench.Begin(slot);
   }
-  for (const size_t slot : {2, 0, 3, 1}) {
+  for (const size_t slot : {2u, 0u, 3u, 1u}) {
     bench.End(slot, 0.001 * static_cast<double>(slot + 1));
   }
   const PhaseCounts counts = bench.source.Counts();

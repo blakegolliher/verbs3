@@ -22,12 +22,13 @@ static void BindToNode(int node) {
   cpu_set_t set;
   CPU_ZERO(&set);
   for (const char* p = list.c_str(); *p;) {
-    char* e;
-    const long a = strtol(p, &e, 10), b = *e == '-' ? strtol(e + 1, &e, 10) : a;
-    for (long c = a; c <= b && c < CPU_SETSIZE; c++) {
-      CPU_SET(c, &set);
+    char* end = nullptr;
+    const unsigned long first = strtoul(p, &end, 10);
+    const unsigned long last = *end == '-' ? strtoul(end + 1, &end, 10) : first;
+    for (unsigned long cpu = first; cpu <= last && cpu < CPU_SETSIZE; cpu++) {
+      CPU_SET(cpu, &set);
     }
-    p = *e == ',' ? e + 1 : e + strlen(e);
+    p = *end == ',' ? end + 1 : end + strlen(end);
   }
   if (CPU_COUNT(&set)) {
     sched_setaffinity(0, sizeof(set), &set);

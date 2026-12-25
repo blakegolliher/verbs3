@@ -196,7 +196,7 @@ TEST(NoStepIsLostOrRepeated) {
       auto attempts = std::make_shared<std::vector<std::atomic<int>>>(kTasks);
       store.set_faults([attempts](const StoreRequest& request) {
         const int task = std::stoi(request.key);
-        return FaultFor(task, ++(*attempts)[task]);
+        return FaultFor(task, ++(*attempts)[static_cast<size_t>(task)]);
       });
       RunOnce(engine, transfer, kTasks);
     }

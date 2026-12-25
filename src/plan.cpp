@@ -71,23 +71,21 @@ Room RoomFor(const Job& job, const MemoryLimits& limits) {
   return room;
 }
 
-int FastestConcurrency(const Job& job, int threads) {
+uint64_t FastestConcurrency(const Job& job, uint64_t threads) {
   // Measured: about 4 GiB in flight fills a 200 Gb/s link, and fewer than 64
   // requests don't.
   const uint64_t bytes_of_threads =
-      static_cast<uint64_t>(threads) * std::max<uint64_t>(job.request_size, 1);
-  return static_cast<int>(
-      std::clamp<uint64_t>(4096 * kMib / bytes_of_threads, 8, 32));
+      threads * std::max<uint64_t>(job.request_size, 1);
+  return std::clamp<uint64_t>(4096 * kMib / bytes_of_threads, 8, 32);
 }
 
-int ConcurrencyFor(const Job& job, int threads, const Room& room) {
+int ConcurrencyFor(const Job& job, uint64_t threads, const Room& room) {
   uint64_t requests = static_cast<uint64_t>(job.concurrency);
   if (!job.concurrency) {
     // without the one that is extra
     const uint64_t spared = std::max<uint64_t>(room.AtMost() / threads, 2) - 1;
-    requests =
-        std::min({static_cast<uint64_t>(FastestConcurrency(job, threads)),
-                  room.in_half_of_memory / threads, spared});
+    requests = std::min({FastestConcurrency(job, threads),
+                         room.in_half_of_memory / threads, spared});
   }
   const uint64_t useful =
       DivideUp(std::max<uint64_t>(job.requests, 1), threads);
@@ -128,18 +126,18 @@ BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits) {
     throw Error("a request can carry at most 4 GiB - 64 KiB");
   }
   const Room room = RoomFor(job, limits);
-  const int most_threads = static_cast<int>(
-      std::min<uint64_t>(job.threads ? job.threads : kDefaultThreads,
-                         std::max<uint64_t>(job.requests, 1)));
-  const int least_threads = job.threads ? most_threads : 1;
+  const uint64_t most_threads = std::min(
+      static_cast<uint64_t>(job.threads ? job.threads : kDefaultThreads),
+      std::max<uint64_t>(job.requests, 1));
+  const uint64_t least_threads = job.threads ? most_threads : 1;
 
   BufferPlan plan;
   plan.request_size = job.request_size;
-  for (plan.threads = most_threads;; plan.threads--) {
-    plan.concurrency = ConcurrencyFor(job, plan.threads, room);
-    const size_t with_replacements =
-        plan.slots() + static_cast<size_t>(plan.threads);
-    if (with_replacements <= room.AtMost() || plan.threads == least_threads) {
+  for (uint64_t threads = most_threads;; threads--) {
+    plan.threads = static_cast<int>(threads);
+    plan.concurrency = ConcurrencyFor(job, threads, room);
+    const uint64_t with_replacements = plan.slots() + threads;
+    if (with_replacements <= room.AtMost() || threads == least_threads) {
       break;
     }
   }
@@ -148,9 +146,8 @@ BufferPlan PlanBuffers(const Job& job, const MemoryLimits& limits) {
   }
 
   const Room unlimited{UINT64_MAX, UINT64_MAX, UINT64_MAX};
-  if (plan.slots() <
-      static_cast<size_t>(most_threads) *
-          static_cast<size_t>(ConcurrencyFor(job, most_threads, unlimited))) {
+  if (plan.slots() < most_threads * static_cast<size_t>(ConcurrencyFor(
+                                        job, most_threads, unlimited))) {
     plan.limit = room.in_locked_memory < room.in_half_of_memory
                      ? LockLimit(limits)
                      : MemoryLimit(limits);

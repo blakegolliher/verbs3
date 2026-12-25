@@ -258,7 +258,7 @@ TEST(ConnectionsLeaveFromTheAddressOfTheirPath) {
   FakeStore store;
   store.Put("key", "data");
   const S3Config config = From(store, {"127.0.0.2", "127.0.0.3", ""});
-  for (const size_t i : {0, 1, 2, 0}) {
+  for (const size_t i : {0u, 1u, 2u, 0u}) {
     S3Conn connection(config, i);
     EXPECT(HeadObject(connection, "bucket", "key").has_value());
   }

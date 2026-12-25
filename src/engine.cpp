@@ -59,6 +59,7 @@ Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma)
       transport_(rdma ? Transport::kRdma : Transport::kTcp),
       buf_size_(cfg.buffers.BufferSize()) {
   const BufferPlan& plan = cfg.buffers;
+  size_t index = 0;
   for (int t = 0; t < plan.threads; t++) {
     auto w = std::make_unique<Worker>();
     w->multi.reset(curl_multi_init());
@@ -67,7 +68,7 @@ Engine::Engine(const S3Config& s3, const EngineConfig& cfg, Rdma* rdma)
     }
     for (int c = 0; c < plan.concurrency; c++) {
       w->slots.push_back(std::make_unique<Slot>());
-      w->slots.back()->index = static_cast<size_t>(t) * plan.concurrency + c;
+      w->slots.back()->index = index++;
     }
     w->slots_in[static_cast<size_t>(SlotState::kIdle)] = w->slots.size();
     w->returned.reserve(w->slots.size());

@@ -291,7 +291,8 @@ const OptionInfo& ReadOption(const std::vector<std::string>& arguments,
   const std::string& argument = arguments[i];
   const size_t equals =
       argument.starts_with("--") ? argument.find('=') : argument.npos;
-  const OptionInfo& option = OptionNamed(argument.substr(0, equals));
+  const std::string name = argument.substr(0, equals);
+  const OptionInfo& option = OptionNamed(name);
   const std::string value = ReadValue(arguments, i, option, equals);
   try {
     option.set(o, value);

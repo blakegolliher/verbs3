@@ -14,8 +14,9 @@ namespace verbs3 {
 
 static std::string Hex(const std::string& bytes) {
   std::string out;
-  for (const unsigned char c : bytes) {
-    out += {"0123456789abcdef"[c >> 4], "0123456789abcdef"[c & 15]};
+  for (const char byte : bytes) {
+    const unsigned value = static_cast<unsigned char>(byte);
+    out += {"0123456789abcdef"[value >> 4], "0123456789abcdef"[value & 15]};
   }
   return out;
 }
@@ -46,12 +47,13 @@ std::string UriEncode(const std::string& s, bool keep_slash) {
   static const std::string kPlain =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
   std::string out;
-  for (const unsigned char c : s) {
-    if (kPlain.find(static_cast<char>(c)) != kPlain.npos ||
-        (keep_slash && c == '/')) {
-      out += static_cast<char>(c);
+  for (const char c : s) {
+    if (kPlain.find(c) != kPlain.npos || (keep_slash && c == '/')) {
+      out += c;
     } else {
-      out += {'%', "0123456789ABCDEF"[c >> 4], "0123456789ABCDEF"[c & 15]};
+      const unsigned value = static_cast<unsigned char>(c);
+      out +=
+          {'%', "0123456789ABCDEF"[value >> 4], "0123456789ABCDEF"[value & 15]};
     }
   }
   return out;

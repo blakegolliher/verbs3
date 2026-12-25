@@ -143,7 +143,8 @@ TEST(WaitingForAnIoThread) {
   // There are 16 I/O threads at most. So half of these slots have to wait
   // while the others read their files.
   Setting setting;
-  setting.slots = setting.tasks = 32;
+  setting.slots = 32;
+  setting.tasks = 32;
   setting.on_fill = [](S3Conn&) { std::this_thread::sleep_for(kSleep); };
   const RunStats stats = Run(setting);
   EXPECT_EQ(stats.slots, 32u);

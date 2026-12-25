@@ -50,7 +50,7 @@ static int ActiveMtu(const std::string& ibdev, int port) {
     }
     if (ibv_context* c = ibv_open_device(devs[i])) {
       ibv_port_attr a{};
-      if (ibv_query_port(c, port, &a) == 0) {
+      if (ibv_query_port(c, static_cast<uint8_t>(port), &a) == 0) {
         mtu = 128 << a.active_mtu;  // IBV_MTU_256 is 1
       }
       ibv_close_device(c);

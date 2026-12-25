@@ -237,12 +237,13 @@ TEST(PlansKeepEveryLimit) {
               static_cast<uint64_t>(plan.threads) <= requests;
     if (job.threads != 0) {
       ok &= static_cast<uint64_t>(plan.threads) ==
-            std::min<uint64_t>(job.threads, requests);
+            std::min(static_cast<uint64_t>(job.threads), requests);
     }
     if (job.concurrency != 0) {
-      const uint64_t useful = (requests - 1) / plan.threads + 1;
+      const uint64_t useful =
+          (requests - 1) / static_cast<uint64_t>(plan.threads) + 1;
       ok &= static_cast<uint64_t>(plan.concurrency) ==
-            std::min<uint64_t>(job.concurrency, useful);
+            std::min(static_cast<uint64_t>(job.concurrency), useful);
     }
     if (!ok) {
       EXPECT_EQ(Shape(plan), "a plan within the limits");
@@ -254,7 +255,7 @@ TEST(PlansKeepEveryLimit) {
            {uint64_t{0}, kPage, 3 * kMib, kPart, uint64_t{kMaxTokenBytes}}) {
         for (const uint64_t requests :
              {uint64_t{0}, uint64_t{1}, uint64_t{9}, UINT64_MAX}) {
-          for (const size_t nics : {0, 1, 2, 9}) {
+          for (const size_t nics : {0u, 1u, 2u, 9u}) {
             for (const uint64_t available : {kMib, 3 * kMib, kGib, 99 * kGib}) {
               for (const uint64_t lockable :
                    {uint64_t{0}, 8 * kMib, 3 * kGib, UINT64_MAX}) {
