@@ -6,17 +6,28 @@
 #define VERBS3_MEMORY_LIMITS_H_
 
 #include <cstdint>
+#include <istream>
+#include <optional>
 
 namespace verbs3 {
 
 struct MemoryLimits {
-  uint64_t available = 0;  // bytes that programs can still get
-  uint64_t lockable = 0;   // bytes, UINT64_MAX if there is no limit
+  // The bytes that programs can still get.
+  uint64_t available = 0;
+  // The bytes that this process may lock. UINT64_MAX means that there is no
+  // limit.
+  uint64_t lockable = 0;
 };
 
-// Of this process, now. Tests that must not depend on the machine have a
-// version of their own.
+// Returns the limits of this process at this moment. Throws Error if the
+// system doesn't tell. Tests that must not depend on the machine have a version
+// of their own.
 MemoryLimits CurrentMemoryLimits();
+
+// Returns the bytes that the field MemAvailable of `meminfo` states, or nothing
+// if it isn't there or makes no sense. `meminfo` is in the format of
+// /proc/meminfo.
+std::optional<uint64_t> ParseAvailableMemory(std::istream& meminfo);
 
 }  // namespace verbs3
 

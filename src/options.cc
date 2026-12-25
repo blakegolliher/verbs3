@@ -35,8 +35,9 @@ Connection:
   --insecure         skip TLS certificate checks
 Transfer, not for check:
   --transport T      rdma (default) or tcp. verbs3 never switches to TCP by itself.
-  --threads N        worker threads (default %d, or fewer if memory is short)
-  --concurrency N    requests in flight per thread (default: 8 to 32, more for smaller parts)
+  --threads N        worker threads, at most (default %d, or fewer if memory is short)
+  --concurrency N    requests in flight per thread, at most (default 8 to 32: more for smaller
+                     parts, fewer if memory is short). Small jobs get fewer of both.
   --part-size SIZE   part size for uploads, range size for downloads, request size for bench
                      (default %lluM, at least 5M, for bench 4K)
   --skip-unchanged   sync: skip files whose remote copy has the same size and is newer

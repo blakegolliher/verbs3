@@ -5,10 +5,6 @@
 // allocates is what was planned.  W14.01-W14.03
 #include "plan.h"
 
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -21,6 +17,7 @@
 #include "engine.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
+#include "support/locked_memory.h"
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -111,19 +108,42 @@ TEST(WithoutLimitsTheRequestSizeDecides) {
   EXPECT_EQ(PlanBuffers(MakeJob(kPart), kPlenty).limit, "");
 }
 
-TEST(SmallJobsGetNoMoreThanTheyUse) {
-  EXPECT_EQ(Shape(MakeJob(0, 0), kPlenty), "1x1");
-  EXPECT_EQ(Shape(MakeJob(0, 1), kPlenty), "1x1");
-  EXPECT_EQ(Shape(MakeJob(kPart, 7), kPlenty), "7x1");
-  EXPECT_EQ(Shape(MakeJob(kPart, 8), kPlenty), "8x1");
-  EXPECT_EQ(Shape(MakeJob(kPart, 9), kPlenty), "8x2");
-  EXPECT_EQ(Shape(MakeJob(kPart, 64), kPlenty), "8x8");
-  EXPECT_EQ(Shape(MakeJob(kPart, 65), kPlenty), "8x8");
-  Job job = MakeJob(kPart, 5);
-  job.threads = 2;
-  job.concurrency = 1000;
-  EXPECT_EQ(Shape(job, kPlenty), "2x3");
-  EXPECT_EQ(PlanBuffers(job, kPlenty).limit, "");
+TEST(SmallJobsGetFewerBuffers) {
+  const struct {
+    uint64_t requests;
+    const char* shape;
+  } cases[] = {{0, "1x1"},  {1, "1x1"},  {7, "7x1"},  {8, "8x1"},
+               {9, "8x2"},  {15, "8x2"}, {16, "8x2"}, {17, "8x3"},
+               {63, "8x8"}, {64, "8x8"}, {65, "8x8"}};
+  for (const auto& c : cases) {
+    EXPECT_EQ(Shape(MakeJob(kPart, c.requests), kPlenty), c.shape);
+  }
+}
+
+// Every thread has as many buffers as the others. So some can stay unused, but
+// fewer than there are threads.
+TEST(WhatTheUserChoseIsAMaximumForSmallJobs) {
+  const struct {
+    uint64_t requests;
+    int threads;
+    int concurrency;
+    const char* shape;
+    uint64_t mib;
+  } cases[] = {{8, 0, 0, "8x1", 1024},   {9, 0, 0, "8x2", 2048},
+               {1, 2, 1000, "1x1", 128}, {2, 2, 1000, "2x1", 256},
+               {3, 2, 1000, "2x2", 512}, {4, 2, 1000, "2x2", 512},
+               {5, 2, 1000, "2x3", 768}, {5, 2, 2, "2x2", 512},
+               {5, 1000, 9, "5x1", 640}, {9, 3, 3, "3x3", 1152},
+               {9, 0, 1, "8x1", 1024},   {9, 4, 0, "4x3", 1536}};
+  for (const auto& c : cases) {
+    Job job = MakeJob(kPart, c.requests);
+    job.threads = c.threads;
+    job.concurrency = c.concurrency;
+    const BufferPlan plan = PlanBuffers(job, kPlenty);
+    EXPECT_EQ(Shape(plan), c.shape);
+    EXPECT_EQ(plan.Bytes(), c.mib * kMib);
+    EXPECT_EQ(plan.limit, "");  // It isn't the memory that is short.
+  }
 }
 
 TEST(BuffersAreWholeHugePages) {
@@ -236,7 +256,10 @@ TEST(PlansKeepEveryLimit) {
     bool ok = plan.Bytes() <= limits.available / 10 * 9 &&
               locked <= limits.lockable && plan.threads >= 1 &&
               plan.concurrency >= 1 &&
-              static_cast<uint64_t>(plan.threads) <= requests;
+              static_cast<uint64_t>(plan.threads) <= requests &&
+              // This many buffers can stay unused, and no more.
+              plan.slots() - std::min<uint64_t>(plan.slots(), requests) <
+                  static_cast<uint64_t>(plan.threads);
     if (job.threads != 0) {
       ok &= static_cast<uint64_t>(plan.threads) ==
             std::min(static_cast<uint64_t>(job.threads), requests);
@@ -276,19 +299,9 @@ TEST(PlansKeepEveryLimit) {
 
 // ---- The plan and what really happens ----
 
-// Limits this process as `ulimit -l` does. For root there is no such limit.
-void LimitLockedMemory(uint64_t bytes) {
-  if (geteuid() == 0) {
-    EXPECT(seteuid(65534) == 0);
-  }
-  const rlimit limit = {bytes, bytes};
-  EXPECT(setrlimit(RLIMIT_MEMLOCK, &limit) == 0);
-}
-
 TEST(ThePlannedBuffersCanBeLocked) {
-  LimitLockedMemory(8 * kMib);
-  EXPECT_EQ(CurrentMemoryLimits().lockable, 8 * kMib);
-  EXPECT(CurrentMemoryLimits().available > 0);
+  DropLockPrivilege();
+  SetLockLimit(8 * kMib);
   Job job = MakeJob(4 * kKib);
   job.threads = 2;
   job.registrations = 1;
@@ -298,8 +311,7 @@ TEST(ThePlannedBuffersCanBeLocked) {
   std::vector<std::unique_ptr<Mapping>> buffers;
   const auto lock_one_more = [&] {
     buffers.push_back(std::make_unique<Mapping>(plan.BufferSize()));
-    // Not mlock(), because the sanitizers replace it with nothing.
-    return syscall(SYS_mlock, buffers.back()->data(), plan.BufferSize()) == 0;
+    return TryToLock(buffers.back()->data(), plan.BufferSize());
   };
   for (size_t i = 0; i < plan.slots(); ++i) {
     EXPECT(lock_one_more());

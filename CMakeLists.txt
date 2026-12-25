@@ -110,7 +110,7 @@ endforeach()
 
 # Offline tests with a fake store and a fake NIC
 add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_store.cc
-  tests/support/temporary_directory.cc tests/support/testing_main.cc)
+  tests/support/locked_memory.cc tests/support/temporary_directory.cc tests/support/testing_main.cc)
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)

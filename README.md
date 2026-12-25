@@ -136,8 +136,8 @@ verbs3 --version
 | `--profile NAME` | AWS profile. Default: `AWS_PROFILE`. Keys in the environment are used if no `--profile` is given. |
 | `--region NAME` | Region for signing. Default: `AWS_REGION`, the profile, then `us-east-1`. |
 | `--transport rdma\|tcp` | Default `rdma` |
-| `--threads N` | Worker threads. Default 8, or fewer if memory is short. |
-| `--concurrency N` | Requests in flight **per thread**. By default 8 to 32: more for smaller parts, fewer if memory is short. |
+| `--threads N` | Worker threads, at most. Default 8, or fewer if memory is short. |
+| `--concurrency N` | Requests in flight **per thread**, at most. By default 8 to 32: more for smaller parts, fewer if memory is short. |
 | `--part-size SIZE` | Part size for uploads, range size for downloads, request size for `bench`. Default 128M. At least 5M, for `bench` 4K, and at most 4 GiB - 64 KiB. `K`, `M`, `G` and `T` are powers of 1024. |
 | `--skip-unchanged` | `sync`: skip files whose remote copy has the same size and is newer |
 | `--compare` | `bench`: run RDMA, then TCP. Not together with `--transport tcp`. |
@@ -153,9 +153,15 @@ Values follow after a space or `=`. An option that the command doesn't have, or 
 error, and then verbs3 sends nothing. `check` has only the options for the connection and for RDMA, and `-v`.
 
 Every request in flight has a buffer of its own. So memory use is threads × concurrency × part size, in whole
-2 MiB pages, and never more than the job needs. RDMA also locks this memory, once for every NIC. If memory is short,
-verbs3 takes less of what you didn't set, and prints a note. It never changes what you did set: if that doesn't
-fit, it refuses to start.
+2 MiB pages. RDMA also locks this memory, once for every NIC. When an RDMA request fails, there is one more buffer for
+a moment, because its next attempt gets a new one before the old one ends.
+
+- **If the job is small**, both numbers get smaller, also if you set them: there are never more threads than parts, and
+  each thread has only as many requests in flight as it takes to work on all parts at once. All threads get the same
+  number of buffers, so a few can stay unused, but always fewer than there are threads. For example, 9 parts of 128 MiB
+  take 8 × 2 buffers, which are 2 GiB, and 7 of them stay unused.
+- **If memory is short**, verbs3 takes less of what you didn't set, and prints a note. If what you did set doesn't fit,
+  it refuses to start.
 
 **`cp`** uses a single PUT for files up to one part and a multipart upload above that. It raises the part
 size if a file would need more than 10,000 parts. Downloads go to a temporary name and are renamed when

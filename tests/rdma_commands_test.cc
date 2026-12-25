@@ -362,7 +362,8 @@ TEST(ComparisonFitsIntoTheLockedMemory) {
   Options options = f.Arguments({"s3://bucket/x/"});
   options.compare = true;
   options.part_size = 4096;
-  options.duration = 1;
+  options.warmup = 0.1;
+  options.duration = 0.2;
 
   options.threads = 4;
   options.concurrency = 4;

@@ -41,7 +41,16 @@ struct Options {
   std::string nics;
   RdmaSettings rdma_settings;
   int verbose = 0;
-  // Where the system describes its NICs. No option, only for tests.
+
+  // These two aren't on the command line. Only tests change them.
+  //
+  // Each phase of bench runs for this many seconds before measuring starts.
+  // Counting from a standing start would miss the requests that are in flight
+  // at the end, which is a lot of data with large parts. And after some idle
+  // minutes, a server can need more than a second until it takes uploads at
+  // full speed.
+  double warmup = 3;
+  // Where the system describes its NICs.
   std::string sysfs = "/sys";
 
   bool UsesRdma() const { return transport == Transport::kRdma || compare; }

@@ -28,12 +28,6 @@ namespace verbs3 {
 
 namespace {
 
-// Each phase runs this long before measuring starts. Counting from a standing
-// start would miss the requests that are in flight at the end, which is a lot
-// of data with large parts. And after some idle minutes, a server can need more
-// than a second until it takes uploads at full speed.
-constexpr double kWarmup = 3;
-
 // Deleting the objects takes a few seconds, unless the server is in trouble.
 constexpr double kCleanupSeconds = 300;
 
@@ -219,7 +213,7 @@ PhaseResult RunPhase(const Options& opt, const Session& s, Engine& engine,
   fflush(stdout);
 
   engine.SetTransport(transport);
-  source.StartPhase(put, kWarmup, opt.duration);
+  source.StartPhase(put, opt.warmup, opt.duration);
   std::optional<CpuTime> at_start, at_deadline;
   std::jthread sampler = StartThread([&] {
     SleepUntil([&] { return source.start_time(); });

@@ -31,7 +31,8 @@ uint32_t PartCount(uint64_t file_size, uint64_t part_size);
 struct Job {
   uint64_t request_size = 0;       // the most payload of a single request
   uint64_t requests = UINT64_MAX;  // in all; UINT64_MAX: without an end
-  // What the user chose. 0: chosen here, depending on the job and the limits.
+  // The most that the user wants. 0: chosen here, depending on the job and the
+  // limits.
   int threads = 0;
   int concurrency = 0;  // requests in flight per thread
   // How often every buffer is registered: once per NIC, and 0 times for TCP.
@@ -58,8 +59,14 @@ struct BufferPlan {
   }
 };
 
-// Keeps what the user chose, or throws Error if that doesn't fit into the
-// limits. What is up to this function gets smaller until it fits.
+// Returns a plan that fits into the limits. What the user chose stays, or if
+// that doesn't fit, this throws Error. The rest gets smaller until it fits.
+//
+// A small job gets less, also of what the user chose: never more threads than
+// requests, and per thread only as many requests as it takes to have all of
+// them in flight. Every thread gets the same number of buffers. So if the
+// requests can't be divided evenly, some buffers stay unused, but always fewer
+// than there are threads.
 //
 // If possible, there is room for one more buffer per thread. A failed RDMA
 // request needs it for its next attempt, because its old buffer ends only after
