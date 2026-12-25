@@ -6,52 +6,17 @@
 #include <atomic>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include "s3_config.h"
+#include "signing.h"
 #include "util.h"
 
 namespace verbs3 {
-
-using StringMap = std::map<std::string, std::string>;
-using StringPairs = std::vector<std::pair<std::string, std::string>>;
-
-struct Endpoint {
-  bool tls = false;
-  std::string host;  // as the user wrote it
-  int port = 0;
-  std::vector<std::string> ips;
-  std::string Authority() const {
-    return port == (tls ? 443 : 80) ? host : host + ":" + std::to_string(port);
-  }
-};
-
-// One way to reach a server
-struct Path {
-  size_t endpoint = 0;  // index into S3Config::endpoints
-  std::string ip{};
-  size_t nic = 0;  // for callers, not used here
-  // the local IPv4 address that connections have to use, empty: any
-  std::string source{};
-};
-
-struct S3Config {
-  std::vector<Endpoint> endpoints;
-  std::vector<Path> paths;
-  std::string region;
-  std::string access_key, secret_key, session_token;  // the token may be empty
-  std::string ca_file;    // empty: libcurl's default
-  bool insecure = false;  // don't check TLS certificates
-  int verbose = 0;
-};
-
-// The arguments are the command-line flags, empty if not given. Throws Error.
-S3Config LoadS3Config(const std::string& endpoint, const std::string& profile,
-                      const std::string& region);
 
 // What moves with a request besides its headers. The memory must stay valid
 // until the request is finished. It may be null if the size is 0. An empty
@@ -113,17 +78,6 @@ struct S3Response {
   // one line for the user, empty if HttpSucceeded()
   std::string ErrorText() const;
 };
-
-struct SigningKey {
-  // deriving a key is expensive, and it is valid for a whole day
-  std::string date, key;
-};
-// Signature Version 4: the value of the Authorization header. Path and query
-// must be encoded as in the URL. All of the headers are signed. Their names are
-// in lower case, and x-amz-date and x-amz-content-sha256 must be among them.
-std::string Authorization(const S3Config& cfg, SigningKey& cache,
-                          const std::string& method, const std::string& path,
-                          const std::string& query, const StringMap& headers);
 
 // One connection, which carries one request at a time and stays open in between
 class S3Conn {
@@ -209,7 +163,6 @@ class S3Conn {
   bool callback_failed_ = false;
 };
 
-std::string UriEncode(const std::string& s, bool keep_slash);
 // Empty if the request succeeded and all of its payload moved, otherwise the
 // reason, for the user
 std::string PayloadProblem(const S3Request& q, const S3Response& r);

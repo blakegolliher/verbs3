@@ -65,6 +65,15 @@ std::string Trim(const std::string& s) {
   return b == s.npos ? "" : s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
 }
 
+std::string FirstNonEmpty(std::initializer_list<std::string> choices) {
+  for (const std::string& s : choices) {
+    if (!s.empty()) {
+      return s;
+    }
+  }
+  return "";
+}
+
 std::string ReadLine(const std::string& path) {
   std::ifstream f(path);
   std::string line;

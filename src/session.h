@@ -10,7 +10,7 @@
 #include "options.h"
 #include "plan.h"
 #include "rdma.h"
-#include "s3.h"
+#include "s3_config.h"
 
 namespace verbs3 {
 

@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "nic.h"
-#include "s3.h"
+#include "s3_config.h"
 
 namespace verbs3 {
 

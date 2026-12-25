@@ -7,7 +7,7 @@
 
 #include "nic.h"
 #include "rdma.h"
-#include "s3.h"
+#include "s3_config.h"
 #include "s3_url.h"
 
 namespace verbs3 {

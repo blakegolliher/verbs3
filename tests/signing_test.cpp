@@ -3,9 +3,11 @@
 //
 // Signature Version 4 against AWS's own example. tests/cli/test_signing.py
 // compares real requests with botocore.
+#include "signing.h"
+
 #include <string>
 
-#include "s3.h"
+#include "s3_config.h"
 #include "support/testing.h"
 
 namespace verbs3 {

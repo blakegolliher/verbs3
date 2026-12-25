@@ -3,6 +3,7 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,8 @@ std::string HumanBytes(uint64_t n);  // 1048576 -> "1.0 MiB"
 std::optional<uint64_t> ParseByteCount(std::string_view s);
 std::string ToLower(std::string s);
 std::string Trim(const std::string& s);
+// "" if all are empty
+std::string FirstNonEmpty(std::initializer_list<std::string> choices);
 // first line of a small file, "" if unreadable
 std::string ReadLine(const std::string& path);
 uint64_t AvailableMemory();  // MemAvailable, in bytes
