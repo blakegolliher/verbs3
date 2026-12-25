@@ -41,6 +41,7 @@ add_library(core STATIC
   src/counters.cc
   src/download.cc
   src/engine.cc
+  src/file.cc
   src/io_pool.cc
   src/latency_histogram.cc
   src/local_files.cc
@@ -80,7 +81,7 @@ enable_testing()
 # Every header must compile alone. The second list is what the command line and the planning are made of. It has to do
 # without libcurl, so that those can be tested, and read, without the network.
 file(GLOB HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
-set(HEADERS_WITHOUT_CURL buffer commands counters local_files memory_limits nic options plan protocol rdma route
+set(HEADERS_WITHOUT_CURL buffer commands counters file local_files memory_limits nic options plan protocol rdma route
   s3_config s3_url signing util xml)
 set(HEADER_CHECKS)
 foreach(header ${HEADERS})
@@ -108,7 +109,8 @@ foreach(t revoked faults soak) # these need an object store and an RDMA NIC
 endforeach()
 
 # Offline tests with a fake store and a fake NIC
-add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_store.cc tests/support/testing_main.cc)
+add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_store.cc
+  tests/support/temporary_directory.cc tests/support/testing_main.cc)
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
@@ -141,7 +143,7 @@ if(NOT STATIC_DEPS)
   endforeach()
   set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
   target_sources(file_failure_test PRIVATE tests/support/file_failures.cc)
-  foreach(f open fstat posix_fallocate pread pwrite ftruncate fsync rename)
+  foreach(f openat fcntl fstat posix_fallocate pread pwrite ftruncate fsync rename)
     target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
   endforeach()
 

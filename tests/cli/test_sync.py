@@ -3,9 +3,10 @@
 """What sync uploads, what it skips, and what it believes. W11"""
 
 import os
+import shutil
 import unittest
 
-from cli_test import CliTest, KIB
+from cli_test import CliTest, KIB, MIB
 from fake_s3 import Reply
 
 LATER = "2099-01-01T00:00:00.000Z"
@@ -60,6 +61,128 @@ class Discovery(SyncTest):
         result = self.sync()
         self.assert_succeeded(result)
         self.assertIn("Nothing to upload", result.out)
+
+
+class Links(SyncTest):
+    """sync never follows a symlink below the directory that the user named, also not one that appears later."""
+
+    def setUp(self):
+        super().setUp()
+        self.outside = self.directory / "outside"
+        self.outside.mkdir()
+        (self.outside / "file").write_bytes(b"else")  # as large as the file whose place it takes
+
+    def link_to_file(self, path):
+        path.unlink()
+        path.symlink_to(self.outside / "file")
+
+    def link_to_directory(self, path):
+        path.unlink()
+        path.symlink_to(self.outside)
+
+    def link_to_nothing(self, path):
+        path.unlink()
+        path.symlink_to(self.directory / "missing")
+
+    def directory_instead(self, path):
+        path.unlink()
+        path.mkdir()
+
+    def pipe_instead(self, path):
+        path.unlink()
+        os.mkfifo(path)
+
+    def link_above(self, path):
+        path.parent.rename(self.directory / "moved")
+        path.parent.symlink_to(self.outside)
+
+    def file_above(self, path):
+        path.parent.rename(self.directory / "moved")
+        path.parent.write_bytes(b"data")
+
+    REPLACEMENTS = {
+        link_to_file: "is not a regular file any more",
+        link_to_directory: "is not a regular file any more",
+        link_to_nothing: "is not a regular file any more",
+        directory_instead: "is not a regular file any more",
+        pipe_instead: "is not a regular file any more",
+        link_above: "can't be reached any more, because one of its directories was replaced",
+        file_above: "can't be reached any more, because one of its directories was replaced",
+    }
+
+    def check_each_replacement(self, check):
+        """Calls check(replace, path, reason) with the files 1 and deep/file in a new tree. `path` is the second one."""
+        for replace, reason in self.REPLACEMENTS.items():
+            with self.subTest(replace.__name__):
+                for leftover in (self.root, self.directory / "moved"):
+                    shutil.rmtree(leftover, ignore_errors=True)
+                self.store.objects.clear()
+                self.store.requests.clear()
+                self.file("1")
+                check(replace, self.file("deep/file"), reason)
+
+    def replace_once(self, replace, path, when):
+        """Makes the store replace the file at the first request for which when(request) is true."""
+        pending = [path]
+
+        def hook(request):
+            if when(request) and pending:
+                replace(self, pending.pop())
+            return None
+        self.store.hook = hook
+
+    def test_replaced_during_the_listing(self):
+        def check(replace, path, reason):
+            self.store_later("1")
+            self.store_later("deep/file")
+            self.replace_once(replace, path, lambda request: "list-type" in request.query)
+            self.assert_failed(self.sync("--skip-unchanged"), f"{path} {reason}")
+            self.assert_no_upload()
+        self.check_each_replacement(check)
+
+    def test_replaced_before_its_upload(self):
+        def check(replace, path, reason):
+            self.replace_once(replace, path, lambda request: request.key == "x/1")
+            result = self.tcp("sync", self.root, "s3://bucket/x/", "--concurrency", 1)
+            self.assert_failed(result, f"{path} {reason}")
+            self.assertEqual(self.uploaded(), ["1"])
+        self.check_each_replacement(check)
+
+    def test_large_file_replaced_before_its_upload(self):
+        """Not even the multipart upload is started."""
+        self.file("1")
+        path = self.file("2", bytes(5 * MIB + 1))
+        (self.outside / "file").write_bytes(bytes(5 * MIB + 1))
+
+        self.replace_once(Links.link_to_file, path, lambda request: request.key == "x/1")
+        result = self.tcp("sync", self.root, "s3://bucket/x/", "--concurrency", 1, "--part-size", "5M")
+        self.assert_failed(result, f"{path} is not a regular file any more")
+        self.assertEqual(self.store.sent("POST"), [])
+
+    def test_named_links_are_followed(self):
+        """What the user names is what they mean, also if it is a link."""
+        self.file("file")
+        link = self.directory / "link"
+        link.symlink_to(self.root)
+        self.assert_succeeded(self.tcp("sync", link, "s3://bucket/x/"))
+        self.assertEqual(self.uploaded(), ["file"])
+        link.unlink()
+        link.symlink_to(self.outside / "file")
+        self.assert_succeeded(self.tcp("cp", link, "s3://bucket/copy"))
+        self.assertEqual(self.store.objects["copy"].data, b"else")
+
+    def test_the_directory_stays_the_same_one(self):
+        """Even if its name leads to another one later."""
+        self.file("file")
+
+        def hook(request):
+            if "list-type" in request.query and not self.root.is_symlink():
+                self.root.rename(self.directory / "moved")
+                self.root.symlink_to(self.outside)
+            return None
+        self.store.hook = hook
+        self.assert_succeeded(self.sync("--skip-unchanged"))
+        self.assertEqual(self.store.objects["x/file"].data, b"data")
 
 
 class SkipUnchanged(SyncTest):

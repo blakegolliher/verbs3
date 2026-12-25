@@ -73,19 +73,44 @@ class Fixture {
 };
 
 TEST(UploadsNameTheErrorAndStoreNothing) {
-  for (const auto& [function, reason] :
-       {std::pair("open", "cannot open "), std::pair("pread", "cannot read "),
-        std::pair("fstat", "cannot read ")}) {
+  struct Case {
+    const char* function;
+    int working_calls;
+    const char* message;
+  };
+  for (const Case& c : {
+           Case{"openat", 0, "cannot open "},
+           Case{"openat", 1, "cannot open "},  // when the upload starts
+           Case{"pread", 0, "cannot read "},
+           Case{"fstat", 0, "cannot read "},
+           Case{"fstat", 1, "cannot read "},
+           Case{"fstat", 2, "cannot read "},  // after the last part
+       }) {
     Fixture fixture;
     fixture.store().Put("object", "older version");
-    FailFileCalls(function, EIO);
+    FailFileCalls(c.function, EIO, c.working_calls);
     EXPECT_ERROR(fixture.Upload(),
-                 reason + fixture.file().string() + ": Input/output error");
+                 c.message + fixture.file().string() + ": Input/output error");
     StopFileFailures();
     EXPECT(FailedFileCalls() > 0);
     EXPECT_EQ(fixture.store().objects().at("object"), "older version");
     EXPECT_EQ(fixture.store().open_uploads(), 0u);
   }
+}
+
+// Not every filesystem can do direct I/O.
+TEST(WorksWithoutDirectIo) {
+  Fixture fixture;
+  FailFileCalls("fcntl", EINVAL, 1);
+  fixture.Upload();
+  EXPECT(FailedFileCalls() > 0);
+  EXPECT(fixture.store().objects().at("object") == fixture.data());
+
+  fixture.store().Put("object", std::string(kSize, 'n'));
+  FailFileCalls("fcntl", EINVAL, 1);
+  fixture.Download();
+  EXPECT(FailedFileCalls() > 0);
+  EXPECT(ReadFile(fixture.file()) == std::string(kSize, 'n'));
 }
 
 TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
@@ -95,7 +120,8 @@ TEST(DownloadsNameTheErrorAndKeepTheOldFile) {
     const char* message;
   };
   for (const Case& c : {
-           Case{"open", EACCES, "Permission denied"},
+           Case{"openat", EACCES, "Permission denied"},
+           Case{"fcntl", EIO, "cannot choose direct I/O"},
            Case{"posix_fallocate", ENOSPC, "No space left on device"},
            Case{"posix_fallocate", EFBIG, "File too large"},
            Case{"pwrite", EIO, "Input/output error"},

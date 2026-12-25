@@ -2,27 +2,25 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
 // Uploads of one file or a directory tree
-#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <filesystem>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "commands.h"
 #include "engine.h"
+#include "file.h"
 #include "local_files.h"
 #include "ops.h"
 #include "transfer.h"
 #include "util.h"
 
 namespace verbs3 {
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -50,23 +48,13 @@ struct FileUpload {
         parts(part_count),
         to_read(part_count),
         to_finish(part_count) {}
-  ~FileUpload() { CloseFile(); }
-  FileUpload(const FileUpload&) = delete;
-  FileUpload& operator=(const FileUpload&) = delete;
-
-  void CloseFile() {
-    if (fd >= 0) {
-      close(fd);
-    }
-    fd = -1;
-  }
 
   const LocalFile& file;
   const std::string path, key;
   const uint32_t parts;
 
   std::mutex mutex;  // for opening the file and creating the multipart upload
-  int fd = -1;
+  FileDescriptor opened;
   std::string upload_id;  // empty if there is only one part
   std::vector<std::string> etags;
   std::atomic<uint32_t> to_read, to_finish;  // parts
@@ -78,14 +66,17 @@ struct FileUpload {
 class UploadSource : public Source {
  public:
   UploadSource(const FileSet& set, const S3Url& to, uint64_t part_size)
-      : set_(set), to_(to), part_size_(part_size), uploads_(set.files.size()) {}
+      : set_(set),
+        to_(to),
+        part_size_(part_size),
+        uploads_(set.files().size()) {}
 
   bool Next(Task& t, char*) override {
     const std::lock_guard lock(mutex_);
-    if (current_ == set_.files.size()) {
+    if (current_ == set_.files().size()) {
       return false;
     }
-    const LocalFile& file = set_.files[current_];
+    const LocalFile& file = set_.files()[current_];
     const uint32_t parts = PartCount(file.state.size, part_size_);
     if (next_part_ == 0) {
       uploads_[current_] = std::make_unique<FileUpload>(
@@ -121,10 +112,10 @@ class UploadSource : public Source {
     if (--f.to_read == 0) {
       // All parts are read. If the file changed since its size was looked up,
       // the object could be a mix.
-      if (!StateOf(f.fd, f.path).SameContent(f.file.state)) {
-        throw Error(f.path + " changed before or while it was being uploaded");
+      if (!SameContent(StateOf(f.opened, f.path), f.file.state)) {
+        throw Error(f.path + " changed while it was being uploaded");
       }
-      f.CloseFile();
+      f.opened.Close();
     }
   }
 
@@ -169,7 +160,9 @@ class UploadSource : public Source {
   }
 
   size_t files_done() const override { return files_done_; }
-  bool IsComplete() const override { return files_done_ == set_.files.size(); }
+  bool IsComplete() const override {
+    return files_done_ == set_.files().size();
+  }
 
   // After an error or Ctrl-C: names the objects that may be stored or not
   void ReportInDoubt() const noexcept {
@@ -201,8 +194,8 @@ class UploadSource : public Source {
   // The first slot that comes here does this for all
   void BeginFile(FileUpload& f, S3Conn& control) {
     const std::lock_guard lock(f.mutex);
-    if (f.fd < 0) {
-      f.fd = OpenDirect(f.path, O_RDONLY);
+    if (!f.opened.is_open()) {
+      f.opened = set_.Open(f.file);
     }
     if (f.parts > 1 && f.upload_id.empty()) {
       f.etags.resize(f.parts);
@@ -219,8 +212,8 @@ class UploadSource : public Source {
       }
       const size_t want =
           RoundUp(std::min<uint64_t>(kDiskChunk, t.len - got), kDiskBlock);
-      const ssize_t n =
-          pread(f.fd, buf + got, want, static_cast<off_t>(t.offset + got));
+      const ssize_t n = pread(f.opened.get(), buf + got, want,
+                              static_cast<off_t>(t.offset + got));
       if (n < 0 && errno == EINTR) {
         continue;
       }
@@ -228,8 +221,7 @@ class UploadSource : public Source {
         ThrowSystemError(errno, "cannot read " + f.path);
       }
       if (n == 0) {
-        throw Error(f.path +
-                    " got shorter before or while it was being uploaded");
+        throw Error(f.path + " got shorter while it was being uploaded");
       }
       got += static_cast<size_t>(n);
     }
@@ -287,12 +279,12 @@ RunStats Upload(const Options& opt, const Session& s, const FileSet& set,
                 const S3Url& to) {
   const double t0 = Now();
   uint64_t largest = 0;
-  for (const LocalFile& f : set.files) {
+  for (const LocalFile& f : set.files()) {
     largest = std::max(largest, f.state.size);
   }
   const uint64_t part = ChoosePartSize(opt, largest);
   Totals t;
-  for (const LocalFile& f : set.files) {
+  for (const LocalFile& f : set.files()) {
     Add(t, f.state.size, part);
   }
   Engine engine(s.s3, EngineConfigFor(opt, s, t, part), s.rdma.get());
@@ -300,7 +292,7 @@ RunStats Upload(const Options& opt, const Session& s, const FileSet& set,
 
   UploadSource source(set, to, part);
   try {
-    const Progress progress{"Uploading", t.bytes, set.files.size()};
+    const Progress progress{"Uploading", t.bytes, set.files().size()};
     return RunTransfer(opt, s, engine, source, &progress);
   } catch (...) {
     printf("\n");
@@ -325,53 +317,46 @@ auto VerifyUpload(Check check) {
   }
 }
 
+// Returns the index of the file that belongs to a listed object, or nothing if
+// it belongs to none.
+std::optional<size_t> IndexOf(const FileSet& set, const ListedObject& object,
+                              const S3Url& to) {
+  if (!object.key.starts_with(to.key)) {
+    return std::nullopt;
+  }
+  return set.IndexOf(std::string_view(object.key).substr(to.key.size()));
+}
+
 // Removes the files that the bucket has with the same size and a later date.
-// That is all it looks at, and a file can still change afterwards.
+// That is all it looks at, and a file can still change afterwards. Returns how
+// many files that were.
 size_t RemoveUnchanged(FileSet& set, S3Conn& control, const S3Url& to) {
-  std::vector<bool> up_to_date(set.files.size());
+  std::vector<bool> up_to_date(set.files().size());
   ListObjects(control, to.bucket, to.key, [&](const ListedObject& object) {
-    if (!object.key.starts_with(to.key)) {
-      return;
-    }
-    if (const LocalFile* f = set.Find(object.key.substr(to.key.size()))) {
-      up_to_date[static_cast<size_t>(f - set.files.data())] =
-          object.size == f->state.size &&
-          object.modified > f->state.modified.tv_sec;
+    if (const std::optional<size_t> index = IndexOf(set, object, to)) {
+      const FileState& local = set.files()[*index].state;
+      up_to_date[*index] =
+          object.size == local.size && object.modified > local.modified.tv_sec;
     }
   });
-  // The listing can take minutes. So look at the files again: what changed
-  // since then has to be uploaded.
-  std::vector<LocalFile> rest;
-  for (size_t i = 0; i < set.files.size(); i++) {
-    ThrowIfInterrupted();
-    LocalFile& f = set.files[i];
-    const FileState current = StateOf(set.PathOf(f));
-    if (up_to_date[i] && current == f.state) {
-      continue;
-    }
-    f.state = current;
-    rest.push_back(std::move(f));
-  }
-  const size_t removed = set.files.size() - rest.size();
-  set.files = std::move(rest);
-  return removed;
+  // The listing can take minutes, and what changed since then has to be
+  // uploaded.
+  return set.RemoveUnchanged(up_to_date);
 }
 
 // Returns how many objects are missing or have the wrong size, after printing
 // each of them.
-size_t CountWrongObjects(FileSet& set, S3Conn& control, const S3Url& to) {
+size_t CountWrongObjects(const FileSet& set, S3Conn& control, const S3Url& to) {
   constexpr uint64_t kMissing = std::numeric_limits<uint64_t>::max();
-  std::vector<uint64_t> stored(set.files.size(), kMissing);
+  std::vector<uint64_t> stored(set.files().size(), kMissing);
   ListObjects(control, to.bucket, to.key, [&](const ListedObject& object) {
-    if (object.key.starts_with(to.key)) {
-      if (const LocalFile* f = set.Find(object.key.substr(to.key.size()))) {
-        stored[static_cast<size_t>(f - set.files.data())] = object.size;
-      }
+    if (const std::optional<size_t> index = IndexOf(set, object, to)) {
+      stored[*index] = object.size;
     }
   });
   size_t wrong = 0;
   for (size_t i = 0; i < stored.size(); i++) {
-    const uint64_t size = set.files[i].state.size;
+    const uint64_t size = set.files()[i].state.size;
     if (stored[i] == size) {
       continue;
     }
@@ -381,7 +366,7 @@ size_t CountWrongObjects(FileSet& set, S3Conn& control, const S3Url& to) {
                               : "stored with " + std::to_string(stored[i]) +
                                     " bytes instead of " + std::to_string(size);
     fprintf(stderr, "verbs3: %s%s is %s\n", to.key.c_str(),
-            set.files[i].name.c_str(), problem.c_str());
+            set.files()[i].name.c_str(), problem.c_str());
   }
   return wrong;
 }
@@ -389,17 +374,21 @@ size_t CountWrongObjects(FileSet& set, S3Conn& control, const S3Url& to) {
 }  // namespace
 
 int UploadOne(const Options& opt, const std::string& path, S3Url to) {
-  if (!fs::is_regular_file(path)) {
-    throw Error(fs::is_directory(path)
-                    ? path + " is a directory. Use: verbs3 sync"
-                    : "no such file: " + path);
+  switch (TypeOf(path)) {
+    case PathType::kRegularFile:
+      break;
+    case PathType::kDirectory:
+      throw Error(path + " is a directory. Use: verbs3 sync");
+    case PathType::kMissing:
+      throw Error("no such file: " + path);
+    case PathType::kOther:
+      throw Error(path + " is not a regular file");
   }
-  if (to.key.empty() || to.key.back() == '/') {
-    to.key += fs::path(path).filename();
+  if (to.key.empty() || to.key.ends_with('/')) {
+    to.key += BaseName(path);
   }
   const Session s(opt);
-  // no name, because path and key are already complete
-  const FileSet set{path, {{"", StateOf(path)}}};
+  const FileSet set = FileSet::OfFile(path);
   const RunStats st = Upload(opt, s, set, to);
   const auto o = VerifyUpload(
       [&] { return HeadObject(*ControlConnection(s), to.bucket, to.key); });
@@ -407,7 +396,7 @@ int UploadOne(const Options& opt, const std::string& path, S3Url to) {
     throw Error("s3://" + to.bucket + "/" + to.key +
                 " does not exist, although the server confirmed the upload");
   }
-  if (o->size != set.files[0].state.size) {
+  if (o->size != set.files()[0].state.size) {
     throw Error("the stored object has the wrong size");
   }
   PrintResult("Uploaded", st, opt.transport, 1);
@@ -419,17 +408,17 @@ int RunSync(const Options& opt) {
     throw Error(
         "sync only uploads: verbs3 sync <directory> s3://bucket/prefix/");
   }
-  if (!fs::is_directory(opt.args[0])) {
+  if (TypeOf(opt.args[0]) != PathType::kDirectory) {
     throw Error("not a directory: " + opt.args[0]);
   }
   const S3Url to = ParseS3Prefix(opt.args[1]);
-  auto [set, skipped] = ReadDirectory(opt.args[0]);
+  FileSet set = FileSet::OfDirectory(opt.args[0]);
 
   const Session s(opt);
   const auto control = ControlConnection(s);
   const size_t unchanged =
       opt.skip_unchanged ? RemoveUnchanged(set, *control, to) : 0;
-  for (const std::string& name : skipped) {
+  for (const std::string& name : set.skipped()) {
     printf("Skipped %s\n", name.c_str());
   }
   if (unchanged) {
@@ -437,22 +426,22 @@ int RunSync(const Options& opt) {
            unchanged == 1 ? "" : "s");
   }
   ThrowIfInterrupted();
-  if (set.files.empty()) {
+  if (set.files().empty()) {
     printf("Nothing to upload.\n");
     return 0;
   }
 
   const RunStats st = Upload(opt, s, set, to);
-  const size_t wrong = VerifyUpload(
-      [&, &set = set] { return CountWrongObjects(set, *control, to); });
-  PrintResult("Uploaded", st, opt.transport, set.files.size());
+  const size_t wrong =
+      VerifyUpload([&] { return CountWrongObjects(set, *control, to); });
+  PrintResult("Uploaded", st, opt.transport, set.files().size());
   if (wrong) {
     throw Error(
         StrFormat("%zu of %zu objects are missing or have the wrong size",
-                  wrong, set.files.size()));
+                  wrong, set.files().size()));
   }
   printf("Verified: all %zu objects are listed with the right size.\n",
-         set.files.size());
+         set.files().size());
   return 0;
 }
 

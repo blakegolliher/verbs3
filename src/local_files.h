@@ -1,58 +1,107 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// The files of an upload, before anything is opened
+// The files that an upload consists of.
 #ifndef VERBS3_LOCAL_FILES_H_
 #define VERBS3_LOCAL_FILES_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "file.h"
 
 namespace verbs3 {
 
-// Everything that changes when somebody changes a file or puts another one in
-// its place
+// What tells whether somebody changed a file or put another one in its place.
 struct FileState {
   uint64_t size = 0;
   timespec modified{};
-  timespec changed{};  // unlike the time above, nobody can set this one
-  uint64_t device = 0, inode = 0;
-
-  // as far as size and time can tell
-  bool SameContent(const FileState& other) const;
-  bool operator==(const FileState& other) const;
+  // Changes with everything about the file, also with its name or permissions.
+  // Unlike `modified`, nobody can set it.
+  timespec changed{};
+  uint64_t device = 0;
+  uint64_t inode = 0;
 };
-// follows symlinks. Throws Error, like the next one.
-FileState StateOf(const std::string& path);
-FileState StateOf(int fd, const std::string& path);
+// True if nothing at all happened to the file in between.
+bool operator==(const FileState& a, const FileState& b);
+// Returns whether both are the same file with the same content, as far as size
+// and modification time can tell.
+bool SameContent(const FileState& a, const FileState& b);
 
-// Small, because a directory can have millions of them, and most of them may be
-// skipped
+// A directory can have millions of them, and most of them may be skipped. So
+// this is small, and has no descriptor.
 struct LocalFile {
+  // Relative to the directory, or empty for the only file of the set.
   std::string name;
-  FileState state;  // when somebody looked last
+  // What the last look at the file found.
+  FileState state;
 };
 
-// Where the files come from and go to: from `directory` + name to the key
-// `to.key` + name
-struct FileSet {
-  std::string directory;
-  std::vector<LocalFile> files;  // sorted by name
+// The files of one upload: one that the user named, or everything below a
+// directory that the user named.
+//
+// That name may be a symlink, or lead through some. Below the directory, no
+// symlink is ever followed, whenever it got there: what the user didn't name
+// must not end up in the bucket. For that, the directory stays open, and the
+// way from there to a file is checked again each time.
+//
+// Several threads can call the const functions at the same time.
+class FileSet {
+ public:
+  // Both throw Error.
+  static FileSet OfFile(const std::string& path);
+  // Reads the whole tree. Throws also Interrupted.
+  static FileSet OfDirectory(const std::string& path);
 
-  std::string PathOf(const LocalFile& f) const { return directory + f.name; }
-  LocalFile* Find(const std::string& name);  // null: there is none
+  FileSet(FileSet&&) = default;
+  FileSet& operator=(FileSet&&) = default;
+
+  // Sorted by name.
+  const std::vector<LocalFile>& files() const { return files_; }
+  // Everything in the directory that isn't a regular file, with the reason,
+  // sorted.
+  const std::vector<std::string>& skipped() const { return skipped_; }
+  // For the user. Use Open() to read the file.
+  std::string PathOf(const LocalFile& file) const { return path_ + file.name; }
+  // Returns the index in files(), or nothing if there is no such file.
+  std::optional<size_t> IndexOf(std::string_view name) const;
+
+  // Opens the file for reading with direct I/O, if possible. Throws Error if
+  // it isn't the file that the last look found, or if its content changed
+  // since.
+  FileDescriptor Open(const LocalFile& file) const;
+
+  // Looks at every file again. Then removes those that can be skipped, unless
+  // something happened to them since the last look. `can_skip` has the same
+  // indexes as files(). Returns how many files that were. Throws Error if one
+  // isn't a regular file any more, or Interrupted.
+  size_t RemoveUnchanged(const std::vector<bool>& can_skip);
+
+ private:
+  explicit FileSet(const std::string& path) : path_(path) {}
+
+  // Adds what is in the directory with this name, which is empty for the root.
+  // Returns the names of the directories in it.
+  std::vector<std::string> AddDirectory(const std::string& directory);
+  // Opens it without following symlinks below root_. Throws Error.
+  FileDescriptor OpenWithoutLinks(const std::string& name, int flags) const;
+
+  // What comes before every name.
+  std::string path_;
+  // The directory, if it is one. Otherwise path_ is the path of the only file.
+  FileDescriptor root_;
+  std::vector<LocalFile> files_;
+  std::vector<std::string> skipped_;
 };
 
-struct Directory {
-  FileSet content;
-  // everything that isn't a regular file, with the reason
-  std::vector<std::string> skipped;
-};
-// Reads the whole tree, without following symlinks. Throws Error or
-// Interrupted.
-Directory ReadDirectory(const std::string& path);
+// Returns the state of an open file. Throws Error if it isn't a regular file.
+// `path` is for the error message.
+FileState StateOf(const FileDescriptor& file, const std::string& path);
 
 }  // namespace verbs3
 

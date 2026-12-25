@@ -19,7 +19,8 @@ namespace {
 std::string failing_function;
 std::atomic<int> error_to_report{0};
 std::atomic<int> failed_calls{0};
-std::string awaited_function;  // the same
+std::atomic<int> working_calls{0};  // that come before the first failure
+std::string awaited_function;       // the same
 std::function<void()> action_before;
 
 // Returns the error for this call, or 0 if it has to work.
@@ -27,7 +28,7 @@ int ErrorFor(const char* function) {
   if (awaited_function == function && action_before) {
     std::exchange(action_before, nullptr)();
   }
-  if (failing_function != function) {
+  if (failing_function != function || working_calls-- > 0) {
     return 0;
   }
   const int error = error_to_report == EINTR ? error_to_report.exchange(0)
@@ -46,8 +47,9 @@ bool MustFail(const char* function) {
 
 }  // namespace
 
-void FailFileCalls(const std::string& function, int error) {
+void FailFileCalls(const std::string& function, int error, int working) {
   failing_function = function;
+  working_calls = working;
   error_to_report = error;
   failed_calls = 0;
 }
@@ -65,7 +67,8 @@ void BeforeFileCall(const std::string& function, std::function<void()> action) {
 
 extern "C" {
 
-int __real_open(const char*, int, mode_t);
+int __real_openat(int, const char*, int, mode_t);
+int __real_fcntl(int, int, int);
 int __real_fstat(int, struct stat*);
 int __real_posix_fallocate(int, off_t, off_t);
 ssize_t __real_pread(int, void*, size_t, off_t);
@@ -74,12 +77,22 @@ int __real_ftruncate(int, off_t);
 int __real_fsync(int);
 int __real_rename(const char*, const char*);
 
-int __wrap_open(const char* path, int flags, ...) {
+int __wrap_openat(int directory, const char* path, int flags, ...) {
   va_list arguments;
   va_start(arguments, flags);
   const mode_t mode = va_arg(arguments, mode_t);
   va_end(arguments);
-  return verbs3::MustFail("open") ? -1 : __real_open(path, flags, mode);
+  return verbs3::MustFail("openat")
+             ? -1
+             : __real_openat(directory, path, flags, mode);
+}
+
+int __wrap_fcntl(int file, int command, ...) {
+  va_list arguments;
+  va_start(arguments, command);
+  const int argument = va_arg(arguments, int);
+  va_end(arguments);
+  return verbs3::MustFail("fcntl") ? -1 : __real_fcntl(file, command, argument);
 }
 
 int __wrap_fstat(int file, struct stat* result) {

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// Access to files and directories by descriptor. Which files an upload consists
+// of is decided in local_files.h.
+#ifndef VERBS3_FILE_H_
+#define VERBS3_FILE_H_
+
+#include <dirent.h>
+#include <sys/types.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace verbs3 {
+
+// Owns an open file descriptor, or none.
+class FileDescriptor {
+ public:
+  FileDescriptor() = default;
+  explicit FileDescriptor(int descriptor) : descriptor_(descriptor) {}
+  FileDescriptor(FileDescriptor&& other) noexcept
+      : descriptor_(other.Release()) {}
+  FileDescriptor& operator=(FileDescriptor&& other) noexcept {
+    if (this != &other) {
+      Close();
+      descriptor_ = other.Release();
+    }
+    return *this;
+  }
+  ~FileDescriptor() { Close(); }
+
+  bool is_open() const { return descriptor_ >= 0; }
+  int get() const { return descriptor_; }
+  // Gives up the ownership.
+  int Release();
+  void Close();
+
+ private:
+  int descriptor_ = -1;  // -1: none
+};
+
+// Opens `name` relative to an open directory, or to the working directory if
+// `directory` is AT_FDCWD. If that fails, the result isn't open, and errno says
+// why.
+FileDescriptor OpenAt(int directory, const std::string& name, int flags,
+                      mode_t mode = 0);
+
+// Makes reads and writes bypass the page cache, if the filesystem can do that.
+// They need aligned memory and offsets from then on. `path` is for the error
+// message. Throws Error.
+void UseDirectIo(const FileDescriptor& file, const std::string& path);
+
+// Reads the names in a directory, in no particular order and without "." and
+// "..".
+class DirectoryReader {
+ public:
+  // Takes the ownership of the directory, which must be open for reading.
+  // `path` is for error messages. Throws Error.
+  DirectoryReader(FileDescriptor directory, const std::string& path);
+
+  // Returns the next name, or nothing at the end. Throws Error.
+  std::optional<std::string> Next();
+  // The directory, to open what Next() returned relative to it.
+  int descriptor() const { return dirfd(stream_.get()); }
+
+ private:
+  struct CloseStream {
+    void operator()(DIR* stream) const { closedir(stream); }
+  };
+
+  std::unique_ptr<DIR, CloseStream> stream_;
+  std::string path_;
+};
+
+enum class PathType { kMissing, kRegularFile, kDirectory, kOther };
+// Returns what is at `path`, after following symlinks. Throws Error if that is
+// impossible to say.
+PathType TypeOf(const std::string& path);
+
+// Returns `directory`/`name`, with one slash in between.
+std::string JoinPath(const std::string& directory, const std::string& name);
+// Returns what follows the last slash.
+std::string BaseName(const std::string& path);
+
+}  // namespace verbs3
+
+#endif  // VERBS3_FILE_H_

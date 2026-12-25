@@ -11,10 +11,10 @@
 
 namespace verbs3 {
 
-// Every call of this function fails from now on: "open", "fstat",
-// "posix_fallocate", "pread", "pwrite", "ftruncate", "fsync" or "rename". With
-// EINTR only the next one does.
-void FailFileCalls(const std::string& function, int error);
+// Every call of this function fails from now on, after `working` more that
+// don't: "openat", "fcntl", "fstat", "posix_fallocate", "pread", "pwrite",
+// "ftruncate", "fsync" or "rename". With EINTR only one call fails.
+void FailFileCalls(const std::string& function, int error, int working = 0);
 void StopFileFailures();
 int FailedFileCalls();
 

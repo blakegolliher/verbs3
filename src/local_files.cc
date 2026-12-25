@@ -2,83 +2,203 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "local_files.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
 
 #include <algorithm>
 #include <cerrno>
-#include <filesystem>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "cancel.h"
+#include "file.h"
 #include "util.h"
 
 namespace verbs3 {
+namespace {
 
-namespace fs = std::filesystem;
-
-static bool Same(const timespec& a, const timespec& b) {
+bool SameTime(const timespec& a, const timespec& b) {
   return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
 }
 
-bool FileState::SameContent(const FileState& other) const {
-  return size == other.size && Same(modified, other.modified);
+FileState StateFrom(const struct stat& status) {
+  return {.size = static_cast<uint64_t>(status.st_size),
+          .modified = status.st_mtim,
+          .changed = status.st_ctim,
+          .device = status.st_dev,
+          .inode = status.st_ino};
 }
 
-bool FileState::operator==(const FileState& other) const {
-  return SameContent(other) && Same(changed, other.changed) &&
-         device == other.device && inode == other.inode;
+}  // namespace
+
+bool SameContent(const FileState& a, const FileState& b) {
+  return a.device == b.device && a.inode == b.inode && a.size == b.size &&
+         SameTime(a.modified, b.modified);
 }
 
-static FileState StateOf(const struct stat& st) {
-  return {static_cast<uint64_t>(st.st_size), st.st_mtim, st.st_ctim, st.st_dev,
-          st.st_ino};
+bool operator==(const FileState& a, const FileState& b) {
+  return SameContent(a, b) && SameTime(a.changed, b.changed);
 }
 
-FileState StateOf(const std::string& path) {
-  struct stat st{};
-  if (stat(path.c_str(), &st)) {
+FileState StateOf(const FileDescriptor& file, const std::string& path) {
+  struct stat status{};
+  if (fstat(file.get(), &status) != 0) {
     ThrowSystemError(errno, "cannot read " + path);
   }
-  return StateOf(st);
-}
-
-FileState StateOf(int fd, const std::string& path) {
-  struct stat st{};
-  if (fstat(fd, &st)) {
-    ThrowSystemError(errno, "cannot read " + path);
+  if (!S_ISREG(status.st_mode)) {
+    throw Error(path + " is not a regular file any more");
   }
-  return StateOf(st);
+  return StateFrom(status);
 }
 
-LocalFile* FileSet::Find(const std::string& name) {
-  const auto found =
-      std::lower_bound(files.begin(), files.end(), name,
-                       [](const LocalFile& f, const std::string& wanted) {
-                         return f.name < wanted;
-                       });
-  return found != files.end() && found->name == name ? &*found : nullptr;
+FileSet FileSet::OfFile(const std::string& path) {
+  FileSet set(path);
+  const FileDescriptor file = OpenAt(AT_FDCWD, path, O_PATH);
+  if (!file.is_open()) {
+    ThrowSystemError(errno, "cannot open " + path);
+  }
+  set.files_.push_back({.name = "", .state = StateOf(file, path)});
+  return set;
 }
 
-Directory ReadDirectory(const std::string& path) {
-  Directory result;
-  const fs::path root = path;
-  result.content.directory = (root / "").string();
-  for (const auto& entry : fs::recursive_directory_iterator(root)) {
-    ThrowIfInterrupted();
-    const std::string name = entry.path().lexically_relative(root).string();
-    if (entry.is_symlink()) {
-      result.skipped.push_back(name + " (symlink)");
-    } else if (entry.is_regular_file()) {
-      result.content.files.push_back({name, StateOf(entry.path().string())});
-    } else if (!entry.is_directory()) {
-      result.skipped.push_back(name + " (not a regular file)");
-    } else if (fs::is_empty(entry.path())) {
-      result.skipped.push_back(name + " (empty directory)");
+FileSet FileSet::OfDirectory(const std::string& path) {
+  FileSet set(JoinPath(path, ""));
+  set.root_ = OpenAt(AT_FDCWD, path, O_PATH | O_DIRECTORY);
+  if (!set.root_.is_open()) {
+    ThrowSystemError(errno, "cannot open " + path);
+  }
+  // Not recursive, so only one of them is open at a time, however deep they
+  // are.
+  std::vector<std::string> unread = {""};
+  while (!unread.empty()) {
+    const std::string directory = std::move(unread.back());
+    unread.pop_back();
+    for (std::string& below : set.AddDirectory(directory)) {
+      unread.push_back(std::move(below));
     }
   }
   std::sort(
-      result.content.files.begin(), result.content.files.end(),
+      set.files_.begin(), set.files_.end(),
       [](const LocalFile& a, const LocalFile& b) { return a.name < b.name; });
-  return result;
+  std::sort(set.skipped_.begin(), set.skipped_.end());
+  return set;
+}
+
+std::vector<std::string> FileSet::AddDirectory(const std::string& directory) {
+  const std::string prefix = directory.empty() ? "" : directory + "/";
+  DirectoryReader reader(OpenWithoutLinks(directory.empty() ? "." : directory,
+                                          O_RDONLY | O_DIRECTORY),
+                         path_ + directory);
+  std::vector<std::string> below;
+  bool is_empty = true;
+  while (const std::optional<std::string> entry = reader.Next()) {
+    ThrowIfInterrupted();
+    is_empty = false;
+    const std::string name = prefix + *entry;
+    struct stat status{};
+    if (fstatat(reader.descriptor(), entry->c_str(), &status,
+                AT_SYMLINK_NOFOLLOW) != 0) {
+      ThrowSystemError(errno, "cannot read " + path_ + name);
+    }
+    if (S_ISREG(status.st_mode)) {
+      files_.push_back({.name = name, .state = StateFrom(status)});
+    } else if (S_ISDIR(status.st_mode)) {
+      below.push_back(name);
+    } else if (S_ISLNK(status.st_mode)) {
+      skipped_.push_back(name + " (symlink)");
+    } else {
+      skipped_.push_back(name + " (not a regular file)");
+    }
+  }
+  if (is_empty && !directory.empty()) {
+    skipped_.push_back(directory + " (empty directory)");
+  }
+  return below;
+}
+
+std::optional<size_t> FileSet::IndexOf(std::string_view name) const {
+  const auto found =
+      std::lower_bound(files_.begin(), files_.end(), name,
+                       [](const LocalFile& file, std::string_view wanted) {
+                         return file.name < wanted;
+                       });
+  if (found == files_.end() || found->name != name) {
+    return std::nullopt;
+  }
+  return static_cast<size_t>(found - files_.begin());
+}
+
+// Component by component, because O_NOFOLLOW only cares about the last one.
+// openat2() can do this in one call, but not before Linux 5.6.
+FileDescriptor FileSet::OpenWithoutLinks(const std::string& name,
+                                         int flags) const {
+  FileDescriptor directory;  // Open unless it is root_.
+  const auto open_next = [&](const std::string& component, int with_flags) {
+    return OpenAt(directory.is_open() ? directory.get() : root_.get(),
+                  component, with_flags | O_NOFOLLOW);
+  };
+  size_t begin = 0;
+  for (size_t slash = name.find('/'); slash != std::string::npos;
+       slash = name.find('/', begin)) {
+    directory =
+        open_next(name.substr(begin, slash - begin), O_PATH | O_DIRECTORY);
+    if (!directory.is_open()) {
+      if (errno == ENOTDIR || errno == ELOOP) {
+        throw Error(path_ + name +
+                    " can't be reached any more, because one of its "
+                    "directories was replaced");
+      }
+      ThrowSystemError(errno, "cannot open " + path_ + name);
+    }
+    begin = slash + 1;
+  }
+  FileDescriptor file = open_next(name.substr(begin), flags);
+  if (!file.is_open()) {
+    if (errno == ELOOP) {  // It is a symlink.
+      throw Error(path_ + name + " is not a regular file any more");
+    }
+    ThrowSystemError(errno, "cannot open " + path_ + name);
+  }
+  return file;
+}
+
+FileDescriptor FileSet::Open(const LocalFile& file) const {
+  const std::string path = PathOf(file);
+  // O_NONBLOCK means nothing for regular files. Without it, a pipe that took
+  // the place of one would block us until somebody writes to it.
+  constexpr int kFlags = O_RDONLY | O_NONBLOCK;
+  FileDescriptor opened = root_.is_open() ? OpenWithoutLinks(file.name, kFlags)
+                                          : OpenAt(AT_FDCWD, path, kFlags);
+  if (!opened.is_open()) {
+    ThrowSystemError(errno, "cannot open " + path);
+  }
+  if (!SameContent(StateOf(opened, path), file.state)) {
+    throw Error(path + " changed before it was uploaded");
+  }
+  UseDirectIo(opened, path);
+  return opened;
+}
+
+size_t FileSet::RemoveUnchanged(const std::vector<bool>& can_skip) {
+  std::vector<LocalFile> rest;
+  for (size_t i = 0; i < files_.size(); ++i) {
+    ThrowIfInterrupted();
+    LocalFile& file = files_[i];
+    const FileState current =
+        StateOf(OpenWithoutLinks(file.name, O_PATH), PathOf(file));
+    if (can_skip[i] && current == file.state) {
+      continue;
+    }
+    file.state = current;
+    rest.push_back(std::move(file));
+  }
+  const size_t removed = files_.size() - rest.size();
+  files_ = std::move(rest);
+  return removed;
 }
 
 }  // namespace verbs3

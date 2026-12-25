@@ -5,8 +5,6 @@
 #ifndef VERBS3_TRANSFER_H_
 #define VERBS3_TRANSFER_H_
 
-#include <sys/types.h>
-
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -21,9 +19,6 @@ namespace verbs3 {
 
 // size of one read or write call
 inline constexpr uint64_t kDiskChunk = 1 * kMib;
-
-// throws Error
-int OpenDirect(const std::string& path, int flags, mode_t mode = 0);
 
 struct Totals {
   uint64_t bytes = 0, parts = 0, largest = 0;

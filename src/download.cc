@@ -6,9 +6,9 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
 
 #include "engine.h"
+#include "file.h"
 #include "ops.h"
 #include "protocol.h"
 #include "range.h"
@@ -16,8 +16,6 @@
 #include "util.h"
 
 namespace verbs3 {
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -28,29 +26,27 @@ namespace {
 class DownloadSource : public Source {
  public:
   DownloadSource(const S3Url& from, const ObjectInfo& object,
-                 const fs::path& path, uint64_t part_size)
+                 const std::string& path, uint64_t part_size)
       : url_(from),
         object_(object),
         path_(path),
-        tmp_(path.string() + StrFormat(".verbs3-%d", getpid())),
+        tmp_(path + StrFormat(".verbs3-%d", getpid())),
         part_size_(part_size),
         parts_(PartCount(object.size, part_size)),
         to_write_(parts_) {
-    fd_ = OpenDirect(tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
-    if (object_.size == 0) {
-      return;
+    file_ = OpenAt(AT_FDCWD, tmp_, O_RDWR | O_CREAT | O_EXCL, 0666);
+    if (!file_.is_open()) {
+      ThrowSystemError(errno, "cannot open " + tmp_);
     }
-    // Returns the error, and doesn't set errno
-    const int error = posix_fallocate(fd_, 0, static_cast<off_t>(object_.size));
-    if (error) {
-      close(fd_);
+    try {
+      UseDirectIo(file_, tmp_);
+      Reserve();
+    } catch (const Error&) {
       unlink(tmp_.c_str());
-      ThrowSystemError(error, "cannot reserve " + HumanBytes(object_.size) +
-                                  " for " + path_.string());
+      throw;
     }
   }
   ~DownloadSource() override {
-    close(fd_);
     if (!IsComplete()) {
       unlink(tmp_.c_str());
     }
@@ -98,9 +94,9 @@ class DownloadSource : public Source {
       if (control.Cancelled()) {
         return;
       }
-      const ssize_t n =
-          pwrite(fd_, buf + put, std::min<uint64_t>(kDiskChunk, padded - put),
-                 static_cast<off_t>(t.offset + put));
+      const ssize_t n = pwrite(file_.get(), buf + put,
+                               std::min<uint64_t>(kDiskChunk, padded - put),
+                               static_cast<off_t>(t.offset + put));
       if (n < 0 && errno == EINTR) {
         continue;
       }
@@ -112,14 +108,15 @@ class DownloadSource : public Source {
     if (--to_write_) {
       return;
     }
-    if (ftruncate(fd_, static_cast<off_t>(object_.size)) || fsync(fd_)) {
-      ThrowSystemError(errno, "cannot finish " + path_.string());
+    if (ftruncate(file_.get(), static_cast<off_t>(object_.size)) ||
+        fsync(file_.get())) {
+      ThrowSystemError(errno, "cannot finish " + path_);
     }
     if (control.Cancelled()) {  // the last chance, and that took a while
       return;
     }
     if (rename(tmp_.c_str(), path_.c_str())) {
-      ThrowSystemError(errno, "cannot finish " + path_.string());
+      ThrowSystemError(errno, "cannot finish " + path_);
     }
     published_ = true;
   }
@@ -128,17 +125,31 @@ class DownloadSource : public Source {
   bool IsComplete() const override { return published_; }
 
  private:
+  // Finds out now, not in the middle, whether the disk has enough space.
+  void Reserve() {
+    if (object_.size == 0) {
+      return;
+    }
+    // Returns the error, and doesn't set errno.
+    const int error =
+        posix_fallocate(file_.get(), 0, static_cast<off_t>(object_.size));
+    if (error != 0) {
+      ThrowSystemError(error, "cannot reserve " + HumanBytes(object_.size) +
+                                  " for " + path_);
+    }
+  }
+
   ObjectRange RangeOf(const Task& t) const {
     return {t.offset, t.len, object_.size, object_.etag};
   }
 
   const S3Url url_;
   const ObjectInfo object_;  // when the download started
-  const fs::path path_;
+  const std::string path_;
   const std::string tmp_;
   const uint64_t part_size_;
   const uint32_t parts_;
-  int fd_ = -1;
+  FileDescriptor file_;
   std::atomic<uint64_t> next_{0};
   std::atomic<uint32_t> to_write_;      // parts
   std::atomic<bool> published_{false};  // the file has its final name
@@ -148,15 +159,16 @@ class DownloadSource : public Source {
 
 int DownloadOne(const Options& opt, const S3Url& from,
                 const std::string& path) {
-  if (from.key.empty() || from.key.back() == '/') {
+  if (from.key.empty() || from.key.ends_with('/')) {
     throw Error("cp downloads one object, not a prefix");
   }
-  const fs::path to = fs::is_directory(path)
-                          ? path / fs::path(from.key).filename()
-                          : fs::path(path);
-  // It gets replaced, which would be the end of a pipe or of /dev/null
-  if (fs::exists(to) && !fs::is_regular_file(to)) {
-    throw Error(to.string() + " is not a regular file");
+  const std::string to = TypeOf(path) == PathType::kDirectory
+                             ? JoinPath(path, BaseName(from.key))
+                             : path;
+  // It gets replaced, which would be the end of a pipe or of /dev/null.
+  if (const PathType type = TypeOf(to);
+      type != PathType::kMissing && type != PathType::kRegularFile) {
+    throw Error(to + " is not a regular file");
   }
   const Session s(opt);
   const double t0 = Now();

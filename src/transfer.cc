@@ -2,27 +2,13 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "transfer.h"
 
-#include <fcntl.h>
-
 #include <algorithm>
-#include <cerrno>
 
 #include "commands.h"
 #include "counters.h"
 #include "util.h"
 
 namespace verbs3 {
-
-int OpenDirect(const std::string& path, int flags, mode_t mode) {
-  int fd = open(path.c_str(), flags | O_DIRECT | O_CLOEXEC, mode);
-  if (fd < 0 && errno == EINVAL) {  // e.g. tmpfs
-    fd = open(path.c_str(), flags | O_CLOEXEC, mode);
-  }
-  if (fd < 0) {
-    ThrowSystemError(errno, "cannot open " + path);
-  }
-  return fd;
-}
 
 void Add(Totals& t, uint64_t file_size, uint64_t part_size) {
   t.bytes += file_size;
