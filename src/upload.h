@@ -9,7 +9,6 @@
 #include <functional>
 
 #include "local_files.h"
-#include "options.h"
 #include "run_stats.h"
 #include "s3_url.h"
 #include "session.h"
@@ -19,8 +18,8 @@ namespace verbs3 {
 // Uploads every file of the set. The key of an object is `to.key` with the name
 // of the file behind it. If that fails or is interrupted, aborts what is
 // unfinished, says which objects are in doubt, and throws Error or Interrupted.
-RunStats UploadFiles(const Options& options, const Session& session,
-                     const FileSet& files, const S3Url& to);
+RunStats UploadFiles(const Session& session, const FileSet& files,
+                     const S3Url& to);
 
 // Calls `ask`, which asks the store for what it has after an upload. If that
 // fails or is interrupted, throws an Error or Interrupted that says that the

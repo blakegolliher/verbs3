@@ -21,7 +21,6 @@
 #include "cancel.h"
 #include "engine.h"
 #include "file.h"
-#include "options.h"
 #include "plan.h"
 #include "progress.h"
 #include "protocol.h"
@@ -66,13 +65,14 @@ class TemporaryFile {
     }
   }
 
-  // Writes whole blocks of the disk. Returns false if cancelled before the end.
-  // Any thread can call this. Throws Error.
+  // Writes whole blocks of the disk. Returns false if `control` was cancelled
+  // before the end, and doesn't use it for anything else. Any thread can call
+  // this. Throws Error.
   bool Write(const char* data, size_t size, uint64_t offset,
              const S3Connection& control);
   // Cuts off what is behind the last byte, and gives the file its final name as
-  // soon as all of it is on the disk. Does nothing if cancelled before that.
-  // Throws Error.
+  // soon as all of it is on the disk. Does nothing if `control` was cancelled
+  // before that. Throws Error.
   void Publish(const S3Connection& control);
   bool published() const { return published_; }
 
@@ -267,24 +267,24 @@ void RequireOneVersion(const S3Url& url, const ObjectInfo& object,
 
 }  // namespace
 
-RunStats DownloadObject(const Options& options, const Session& session,
-                        const S3Url& from, const std::string& path) {
+RunStats DownloadObject(const Session& session, const S3Url& from,
+                        const std::string& path) {
   const double start = Now();
   const std::optional<ObjectInfo> object =
       HeadObject(*OpenControlConnection(session), from.bucket, from.key);
   if (!object) {
     throw Error("no such object: " + FormatS3Url(from.bucket, from.key));
   }
-  const Workload workload = DivideIntoParts(options, {object->size});
+  const Workload workload = DivideIntoParts(session.options(), {object->size});
   RequireOneVersion(from, *object, workload.part_size);
-  Engine engine(&session.s3(), EngineConfigFor(options, session, workload),
+  Engine engine(&session.s3(), EngineConfigFor(session, workload),
                 session.rdma());
-  PrintSetup(options, session, engine, Now() - start);
+  PrintSetup(session, engine, Now() - start);
 
   DownloadSource source(from, *object, path, workload.part_size);
   const Progress progress = {
       .verb = "Downloading", .total_bytes = object->size, .total_files = 1};
-  return RunTransfer(options, session, engine, source, progress);
+  return RunTransfer(session, engine, source, progress);
 }
 
 }  // namespace verbs3

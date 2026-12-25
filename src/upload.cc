@@ -24,7 +24,6 @@
 #include "engine.h"
 #include "file.h"
 #include "local_files.h"
-#include "options.h"
 #include "plan.h"
 #include "progress.h"
 #include "run_stats.h"
@@ -80,8 +79,8 @@ class FileUpload {
   // first slot that comes here does this for all. Throws Error.
   void Begin(S3Connection& control);
 
-  // Reads the part of the task. Returns false if cancelled before the end.
-  // Throws Error.
+  // Reads the part of the task. Returns false if `control` was cancelled before
+  // the end, and doesn't use it for anything else. Throws Error.
   bool Read(const Task& task, char* buffer, const S3Connection& control) const;
   // Notes that a part was read. The last one makes sure that the file didn't
   // change in the meantime, because then the object could be a mix, and closes
@@ -415,25 +414,25 @@ void UploadSource::Abort(
 
 }  // namespace
 
-RunStats UploadFiles(const Options& options, const Session& session,
-                     const FileSet& files, const S3Url& to) {
+RunStats UploadFiles(const Session& session, const FileSet& files,
+                     const S3Url& to) {
   const double start = Now();
   std::vector<uint64_t> sizes;
   sizes.reserve(files.files().size());
   for (const LocalFile& file : files.files()) {
     sizes.push_back(file.state.size);
   }
-  const Workload workload = DivideIntoParts(options, sizes);
-  Engine engine(&session.s3(), EngineConfigFor(options, session, workload),
+  const Workload workload = DivideIntoParts(session.options(), sizes);
+  Engine engine(&session.s3(), EngineConfigFor(session, workload),
                 session.rdma());
-  PrintSetup(options, session, engine, Now() - start);
+  PrintSetup(session, engine, Now() - start);
 
   UploadSource source(&files, to, workload.part_size);
   try {
     const Progress progress = {.verb = "Uploading",
                                .total_bytes = workload.bytes,
                                .total_files = sizes.size()};
-    return RunTransfer(options, session, engine, source, progress);
+    return RunTransfer(session, engine, source, progress);
   } catch (...) {
     std::printf("\n");  // Ends the line with the progress.
     source.ReportInDoubt();

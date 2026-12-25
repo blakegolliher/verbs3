@@ -83,9 +83,10 @@ class CpuSampler {
 
 // Uploads or downloads for the time that the user chose. Throws Error or
 // Interrupted.
-PhaseResult RunPhase(const Options& options, const Session& session,
-                     Engine& engine, BenchSource& source, Transport transport,
+PhaseResult RunPhase(const Session& session, Engine& engine,
+                     BenchSource& source, Transport transport,
                      Transfer direction) {
+  const Options& options = session.options();
   PhaseResult result;
   result.name = std::string(NameOf(transport)) +
                 (direction == Transfer::kUpload ? " PUT" : " GET");
@@ -98,7 +99,7 @@ PhaseResult RunPhase(const Options& options, const Session& session,
   CpuSampler cpu_sampler(&source);
   RunStats stats;
   try {
-    stats = RunTransfer(options, session, engine, source, std::nullopt,
+    stats = RunTransfer(session, engine, source, std::nullopt,
                         "this phase, with its warm-up and its end");
   } catch (...) {
     source.Cancel();  // Otherwise cpu_sampler goes on until the deadline.
@@ -112,9 +113,9 @@ PhaseResult RunPhase(const Options& options, const Session& session,
 }
 
 // Runs all phases that the user asked for. Throws Error or Interrupted.
-std::vector<PhaseResult> RunPhases(const Options& options,
-                                   const Session& session, Engine& engine,
+std::vector<PhaseResult> RunPhases(const Session& session, Engine& engine,
                                    BenchSource& source) {
+  const Options& options = session.options();
   std::vector<PhaseResult> results;
   for (const Transport transport : {Transport::kRdma, Transport::kTcp}) {
     if (!options.compare && transport != options.transport) {
@@ -122,22 +123,22 @@ std::vector<PhaseResult> RunPhases(const Options& options,
     }
     for (const Transfer direction : {Transfer::kUpload, Transfer::kDownload}) {
       results.push_back(
-          RunPhase(options, session, engine, source, transport, direction));
+          RunPhase(session, engine, source, transport, direction));
     }
   }
   return results;
 }
 
 // Prints what is going to be measured, and what the setup took.
-void PrintBenchSetup(const Options& options, const Session& session,
-                     const Engine& engine, double seconds) {
+void PrintBenchSetup(const Session& session, const Engine& engine,
+                     double seconds) {
   const BufferPlan& plan = engine.buffers();
   const size_t path_count = session.s3().paths.size();
   std::printf(
       "Endpoint: %zu path%s to the server, %d threads x %d requests, %s per "
       "request\n",
       path_count, path_count == 1 ? "" : "s", plan.threads, plan.concurrency,
-      HumanBytes(options.part_size).c_str());
+      HumanBytes(session.options().part_size).c_str());
   std::fputs(session.About().c_str(), stdout);
   std::printf(
       "Setup took %.2f s: %zu request slots, each with a connection and a "
@@ -161,11 +162,11 @@ void PrintResults(const Session& session,
 
 // Runs all phases, deletes the objects, also after a failure, and prints the
 // results. Throws Error, also if objects are left over, or Interrupted.
-void MeasureAndCleanUp(const Options& options, const Session& session,
-                       const S3Url& url, Engine& engine, BenchSource& source) {
+void MeasureAndCleanUp(const Session& session, const S3Url& url, Engine& engine,
+                       BenchSource& source) {
   std::vector<PhaseResult> results;
   try {
-    results = RunPhases(options, session, engine, source);
+    results = RunPhases(session, engine, source);
   } catch (...) {
     // The user has to know both, but this failure stays the one that counts.
     const std::string left_over = DeleteBenchObjects(engine, source, url);
@@ -195,11 +196,11 @@ int RunBench(const Options& options) {
   RequireUnversionedBucket(*OpenControlConnection(session), url.bucket,
                            BenchSource::PrefixOf(url, setup.seed));
   EngineConfig config;
-  config.buffers = session.Plan(options, options.part_size);
+  config.buffers = session.Plan(options.part_size);
   config.verbose = options.verbose;
   Engine engine(&session.s3(), config, session.rdma());
   engine.OpenConnections(url.bucket);
-  PrintBenchSetup(options, session, engine, Now() - start);
+  PrintBenchSetup(session, engine, Now() - start);
 
   setup.slot_count = engine.slots();
   setup.object_size = options.part_size;
@@ -207,7 +208,7 @@ int RunBench(const Options& options) {
                             kMinTotalBytes / options.part_size);
   BenchSource source(url, setup);
   engine.FillBuffersWithRandomData();
-  MeasureAndCleanUp(options, session, url, engine, source);
+  MeasureAndCleanUp(session, url, engine, source);
   return 0;
 }
 

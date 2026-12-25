@@ -129,7 +129,7 @@ int RunSync(const Options& options) {
     return 0;
   }
 
-  const RunStats stats = UploadFiles(options, session, files, to);
+  const RunStats stats = UploadFiles(session, files, to);
   size_t wrong = 0;
   VerifyUpload([&] { wrong = CountWrongObjects(files, *connection, to); });
   PrintResult("Uploaded", stats, options.transport, file_count);

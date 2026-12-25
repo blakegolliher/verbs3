@@ -21,6 +21,20 @@
 namespace verbs3 {
 namespace {
 
+// Returns what is wrong with the object, or an empty string if it has this
+// size.
+std::string StoredSizeProblem(const std::optional<ObjectInfo>& object,
+                              uint64_t size) {
+  if (!object) {
+    return "does not exist";
+  }
+  if (object->size != size) {
+    return "has " + std::to_string(object->size) + " bytes instead of " +
+           std::to_string(size);
+  }
+  return "";
+}
+
 // Throws Error unless the object that was uploaded is there with this size.
 void CheckStoredSize(const Session& session, const S3Url& url, uint64_t size) {
   std::optional<ObjectInfo> object;
@@ -29,13 +43,9 @@ void CheckStoredSize(const Session& session, const S3Url& url, uint64_t size) {
   });
   // The store has answered. So a wrong size is a failure of the upload, and not
   // a check that couldn't take place.
-  const std::string problem =
-      !object                ? " does not exist"
-      : object->size != size ? " has " + std::to_string(object->size) +
-                                   " bytes instead of " + std::to_string(size)
-                             : "";
+  const std::string problem = StoredSizeProblem(object, size);
   if (!problem.empty()) {
-    throw Error(FormatS3Url(url.bucket, url.key) + problem +
+    throw Error(FormatS3Url(url.bucket, url.key) + " " + problem +
                 ", although the server confirmed the upload");
   }
 }
@@ -57,7 +67,7 @@ void Upload(const Options& options, const std::string& path, S3Url to) {
   }
   const Session session(options);
   const FileSet files = FileSet::OfFile(path);
-  const RunStats stats = UploadFiles(options, session, files, to);
+  const RunStats stats = UploadFiles(session, files, to);
   CheckStoredSize(session, to, files.files().front().state.size);
   PrintResult("Uploaded", stats, options.transport, /*file_count=*/1);
 }
@@ -78,7 +88,7 @@ void Download(const Options& options, const S3Url& from,
     throw Error(path + " is not a regular file");
   }
   const Session session(options);
-  const RunStats stats = DownloadObject(options, session, from, path);
+  const RunStats stats = DownloadObject(session, from, path);
   PrintResult("Downloaded", stats, options.transport, /*file_count=*/1);
 }
 

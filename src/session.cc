@@ -72,7 +72,8 @@ std::string TextOf(const std::optional<int>& number) {
 }  // namespace
 
 Session::Session(const Options& options)
-    : s3_(LoadS3Config(options.endpoints, options.profile, options.region)) {
+    : options_(options),
+      s3_(LoadS3Config(options.endpoints, options.profile, options.region)) {
   s3_.insecure = options.insecure;
   s3_.verbose = options.verbose;
   const bool uses_rdma = options.UsesRdma();
@@ -81,7 +82,7 @@ Session::Session(const Options& options)
     RequireRdmaLibraries();
   }
   try {
-    ChooseNics(options);
+    ChooseNics();
   } catch (const Error&) {
     if (uses_rdma || !options.nics.empty()) {
       throw;
@@ -100,18 +101,18 @@ Session::Session(const Options& options)
   }
 }
 
-void Session::ChooseNics(const Options& options) {
-  const std::vector<Nic> available = RoceNics(options.sysfs);
-  if (options.nics.empty()) {
+void Session::ChooseNics() {
+  const std::vector<Nic> available = RoceNics(options_.sysfs);
+  if (options_.nics.empty()) {
     Routes routes = FollowRoutes(s3_.paths, available, LocalAddressFor);
     nics_ = std::move(routes.nics);
     s3_.paths = std::move(routes.paths);
   } else {
-    nics_ = NicsNamed(options.nics, available);
+    nics_ = NicsNamed(options_.nics, available);
     s3_.paths = PathsThrough(nics_, s3_.paths);
   }
   for (Nic& nic : nics_) {
-    nic = WithDetails(nic, options.sysfs);
+    nic = WithDetails(nic, options_.sysfs);
   }
 }
 
@@ -135,13 +136,12 @@ std::string Session::About() const {
   return text;
 }
 
-BufferPlan Session::Plan(const Options& options, uint64_t request_size,
-                         uint64_t requests) const {
+BufferPlan Session::Plan(uint64_t request_size, uint64_t requests) const {
   Job job;
   job.request_size = request_size;
   job.requests = requests;
-  job.threads = options.threads;
-  job.concurrency = options.concurrency;
+  job.threads = options_.threads;
+  job.concurrency = options_.concurrency;
   job.registrations = rdma_ ? nics_.size() : 0;
   return PlanBuffers(job, CurrentMemoryLimits());
 }

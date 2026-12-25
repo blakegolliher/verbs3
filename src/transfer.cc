@@ -46,13 +46,12 @@ Workload DivideIntoParts(const Options& options,
   return workload;
 }
 
-EngineConfig EngineConfigFor(const Options& options, const Session& session,
-                             const Workload& workload) {
+EngineConfig EngineConfigFor(const Session& session, const Workload& workload) {
   const uint64_t largest_part =
       std::min(workload.part_size, workload.largest_file);
   EngineConfig config;
-  config.buffers = session.Plan(options, largest_part, workload.parts);
-  config.verbose = options.verbose;
+  config.buffers = session.Plan(largest_part, workload.parts);
+  config.verbose = session.options().verbose;
   return config;
 }
 
@@ -62,10 +61,10 @@ std::unique_ptr<S3Connection> OpenControlConnection(const Session& session) {
   return connection;
 }
 
-RunStats RunTransfer(const Options& options, const Session& session,
-                     Engine& engine, Source& source,
+RunStats RunTransfer(const Session& session, Engine& engine, Source& source,
                      const std::optional<Progress>& progress,
                      const std::string& period) {
+  const Options& options = session.options();
   if (options.verbose == 0) {
     return engine.Run(source, progress);
   }
@@ -80,10 +79,9 @@ RunStats RunTransfer(const Options& options, const Session& session,
   return stats;
 }
 
-void PrintSetup(const Options& options, const Session& session,
-                const Engine& engine, double seconds) {
+void PrintSetup(const Session& session, const Engine& engine, double seconds) {
   const BufferPlan& plan = engine.buffers();
-  if (options.verbose > 0) {
+  if (session.options().verbose > 0) {
     std::fputs(session.About().c_str(), stdout);
   }
   std::printf(

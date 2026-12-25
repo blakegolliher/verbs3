@@ -26,6 +26,7 @@ class Session {
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
+  const Options& options() const { return options_; }
   const S3Config& s3() const { return s3_; }
   // Empty if TCP was asked for and the route uses no RDMA NIC. Otherwise
   // Path::nic is an index of this.
@@ -37,14 +38,14 @@ class Session {
   std::string About() const;
   // Returns the buffers for this many requests of up to this size, with all
   // that the user chose. Throws Error.
-  BufferPlan Plan(const Options& options, uint64_t request_size,
-                  uint64_t requests = UINT64_MAX) const;
+  BufferPlan Plan(uint64_t request_size, uint64_t requests = UINT64_MAX) const;
 
  private:
   // Decides which NICs to use, and which one each path goes through. Throws
   // Error.
-  void ChooseNics(const Options& options);
+  void ChooseNics();
 
+  const Options options_;
   S3Config s3_;
   std::vector<Nic> nics_;
   std::unique_ptr<Rdma> rdma_;

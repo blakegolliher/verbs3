@@ -58,12 +58,37 @@ void FailBetween(Call call, int first, int last) {
 }  // namespace
 
 const char* NameOf(Call call) {
-  static constexpr const char* kNames[] = {
-      "none",         "mmap",        "mmap to reserve", "thread start",
-      "operator new", "multi_init",  "easy_init",       "easy_setopt",
-      "slist_append", "multi_add",   "multi_remove",    "multi_perform",
-      "multi_poll",   "multi_wakeup"};
-  return kNames[static_cast<int>(call)];
+  switch (call) {
+    case Call::kNone:
+      return "none";
+    case Call::kMap:
+      return "mmap";
+    case Call::kReserve:
+      return "mmap to reserve";
+    case Call::kStartThread:
+      return "thread start";
+    case Call::kAllocate:
+      return "operator new";
+    case Call::kMultiInit:
+      return "multi_init";
+    case Call::kEasyInit:
+      return "easy_init";
+    case Call::kSetOption:
+      return "easy_setopt";
+    case Call::kAppendHeader:
+      return "slist_append";
+    case Call::kAdd:
+      return "multi_add";
+    case Call::kRemove:
+      return "multi_remove";
+    case Call::kPerform:
+      return "multi_perform";
+    case Call::kPoll:
+      return "multi_poll";
+    case Call::kWakeup:
+      return "multi_wakeup";
+  }
+  return "unknown";
 }
 
 void FailNth(Call call, int n) { FailBetween(call, n, n); }
