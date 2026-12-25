@@ -19,8 +19,9 @@
 #   bench      The benchmark, and Ctrl-C while it runs.
 #
 # Every run uses a new prefix below the given one, and deletes it at the end.
-# The bucket must not keep old versions. Needs AWS_PROFILE and AWS_ENDPOINT_URL
-# (or the other AWS_* variables), and the aws command.
+# The bucket must not keep old versions. Needs AWS_PROFILE (or the other AWS_*
+# variables), the aws command, and http://<host>[:<port>] of one server in
+# AWS_ENDPOINT_URL. For the group tls, the same host has HTTPS at port 443.
 #
 # Exit code:
 #   0    Every check of every group ran and passed, and nothing is left.
@@ -32,8 +33,11 @@ set -uo pipefail
 
 readonly ALL_GROUPS=(sizes big sync interrupt errors retries notoken tls bench)
 readonly NEEDED_TOOLS=(
-  aws openssl python3 cmp diff find split ip getent
+  aws openssl python3 cmp diff find split ip getent setsid timeout
 )
+# Comes before every verbs3, because one that hangs has to be a failure. Without
+# --foreground, Ctrl-C wouldn't reach it. A signal for timeout goes on to verbs3.
+readonly TIME_LIMIT=(timeout --foreground --kill-after=60 900)
 readonly INDENT='          '
 readonly MIB=$((1 << 20))
 readonly GIB=$((1 << 30))
@@ -52,6 +56,9 @@ server_port=""
 verbs3_pid=""
 exit_code=0
 seconds=0
+# The groups in which a check passed, and the number of checks that failed.
+passed_groups=()
+failures=0
 # 1 as soon as all groups have run.
 completed=0
 
@@ -64,6 +71,7 @@ die() {
 
 # Reads the command line. Ends the script if it makes no sense.
 # Globals:
+#   ALL_GROUPS
 #   VERBS3, PARENT, SCRATCH, SELECTED: set to what the user asked for
 # Arguments:
 #   Those of the script.
@@ -88,14 +96,17 @@ parse_arguments() {
 
 # Ends the script if a command or a variable is missing.
 # Globals:
-#   AWS_ENDPOINT_URL
+#   NEEDED_TOOLS, AWS_ENDPOINT_URL
 #   AWS_ENDPOINT_URL_S3: set to the same
+#   HOST: set to the name or address of the server
 check_environment() {
   local tool
   for tool in "${NEEDED_TOOLS[@]}"; do
     command -v "${tool}" > /dev/null || die "the command '${tool}' is missing"
   done
-  [[ -n "${AWS_ENDPOINT_URL:-}" ]] || die "set AWS_ENDPOINT_URL"
+  [[ "${AWS_ENDPOINT_URL:-}" =~ ^http://([^/:,]+)(:[0-9]+)?$ ]] \
+    || die "set AWS_ENDPOINT_URL to http://<host>[:<port>]"
+  readonly HOST="${BASH_REMATCH[1]}"
   # verbs3 prefers this one, and must use the same server as the aws command.
   export AWS_ENDPOINT_URL_S3="${AWS_ENDPOINT_URL}"
 }
@@ -133,7 +144,7 @@ run_aws() {
 #   Writes the number to stdout, or nothing if the store doesn't answer.
 count_objects() {
   run_aws s3api list-objects-v2 --bucket "${BUCKET}" \
-    --prefix "${PREFIX}/$1" --query KeyCount --no-paginate
+    --prefix "${PREFIX}/$1" --query KeyCount --no-paginate --output text
 }
 
 # Counts the multipart uploads of this run that are neither complete nor
@@ -165,21 +176,27 @@ count_versions() {
 # Makes sure that nothing can be left behind unnoticed, or else ends the script.
 # Globals:
 #   BUCKET, BASE
-#   VERSIONING: set to the status of the bucket, or to "unknown"
+#   VERSIONING: set to "None" if the bucket has no versioning, or to "unknown"
 check_bucket() {
-  VERSIONING="$(run_aws s3api get-bucket-versioning --bucket "${BUCKET}" \
-    --query Status --output text)" || VERSIONING=unknown
-  readonly VERSIONING
-  [[ "${VERSIONING}" != Enabled && "${VERSIONING}" != Suspended ]] \
-    || die "versioning of the bucket is ${VERSIONING}, so deleting the test" \
-      "objects would leave versions or markers behind"
-  if [[ "${VERSIONING}" == unknown ]]; then
-    echo "warning: can't find out whether the bucket keeps old versions of" \
-      "objects, so the versions are counted at the end"
-    [[ "$(count_versions)" == 0 ]] \
-      || die "can't list them either, so it would stay unknown whether the" \
-        "tests leave any behind"
-  fi
+  local status
+  status="$(run_aws s3api get-bucket-versioning --bucket "${BUCKET}" \
+    --query Status --output text)" || status=""
+  case "${status}" in
+    None) readonly VERSIONING=None ;;
+    Enabled | Suspended)
+      die "versioning of the bucket is ${status}, so deleting the test" \
+        "objects would leave versions or markers behind"
+      ;;
+    *)
+      # Whatever this is, it doesn't say that there is no versioning.
+      readonly VERSIONING=unknown
+      echo "warning: can't find out whether the bucket keeps old versions of" \
+        "objects, so the versions are counted at the end" >&2
+      [[ "$(count_versions)" == 0 ]] \
+        || die "can't list them either, so it would stay unknown whether the" \
+          "tests leave any behind"
+      ;;
+  esac
   [[ "$(count_objects "")" == 0 ]] \
     || die "can't list ${BASE}/, or it isn't empty"
 }
@@ -218,7 +235,7 @@ delete_objects() {
 
 # Cleans up, says how the run ended, and exits. Every exit leads to here.
 # Globals:
-#   SELECTED, RESULTS, WORK, BASE, completed
+#   SELECTED, WORK, BASE, passed_groups, failures, completed
 finish() {
   local code=$?
   # A child has this handler too, until its program starts.
@@ -231,16 +248,14 @@ finish() {
   delete_objects || problems+=("something may be left below ${BASE}/")
   local name
   for name in "${SELECTED[@]}"; do
-    grep -q "^${name} ok " "${RESULTS}" \
+    [[ " ${passed_groups[*]} " == *" ${name} "* ]] \
       || problems+=("no check passed in the group ${name}")
   done
   ((completed)) || problems+=("the tests did not run to the end")
   if ((${#problems[@]} != 0)); then
     printf '  FAIL  %s\n' "${problems[@]}"
   fi
-  if ((code == 0)) \
-    && { ((${#problems[@]} != 0)) \
-      || grep -q '^[a-z]* FAIL ' "${RESULTS}"; }; then
+  if ((code == 0 && ${#problems[@]} + failures != 0)); then
     code=1
   fi
   rm -rf "${WORK}"
@@ -257,14 +272,10 @@ finish() {
 # Globals:
 #   SCRATCH
 #   WORK: set to the directory
-#   RESULTS: set to a file with one line for each check, which is "<group> ok
-#   <what>" or "<group> FAIL <what>"
 start_work() {
   WORK="$(mktemp -d "${SCRATCH}/verbs3-store-XXXXXX")" \
     || die "can't create a directory in ${SCRATCH}"
   readonly WORK
-  readonly RESULTS="${WORK}/results"
-  : > "${RESULTS}"
   trap finish EXIT
   # A second signal must not end the cleanup.
   trap 'trap "" INT TERM; exit 130' INT TERM
@@ -282,24 +293,27 @@ at_most() {
   (($1 <= $2))
 }
 
-# Records a check that passed.
+# Records a check that passed. Must not run in a subshell, because then the
+# result would be lost. The same goes for fail and everything that calls them.
 # Globals:
-#   group, RESULTS
+#   group
+#   passed_groups: gets one more element
 # Arguments:
 #   What it proves.
 pass() {
   echo "  ok    $1"
-  echo "${group} ok $1" >> "${RESULTS}"
+  passed_groups+=("${group}")
 }
 
 # Records a check that failed, and shows the end of what verbs3 printed.
 # Globals:
-#   group, dir, RESULTS
+#   dir, INDENT
+#   failures: one more
 # Arguments:
 #   What the check would prove.
 fail() {
   echo "  FAIL  $1"
-  echo "${group} FAIL $1" >> "${RESULTS}"
+  failures=$((failures + 1))
   if [[ -f "${dir}/out" ]]; then
     tail -n 5 "${dir}/out" | sed "s/^/${INDENT}/"
   fi
@@ -321,23 +335,25 @@ check() {
 
 # Runs verbs3. Its output goes to a file.
 # Globals:
-#   VERBS3, dir
+#   VERBS3, TIME_LIMIT, dir
 # Arguments:
 #   Those of verbs3.
 # Returns:
-#   The exit code of verbs3.
+#   The exit code of verbs3, or 124 if it took too long.
 run_verbs3() {
-  "${VERBS3}" "$@" > "${dir}/out" 2>&1
+  "${TIME_LIMIT[@]}" "${VERBS3}" "$@" > "${dir}/out" 2>&1
 }
 
-# Runs verbs3 in the background. Its output goes to a file.
+# Runs verbs3 in the background. Its output goes to a file. It is in a session
+# of its own, so that a Ctrl-C for the script doesn't reach it. Otherwise the
+# signal of stop_jobs would be the second one, which ends it without a cleanup.
 # Globals:
-#   VERBS3, dir
+#   VERBS3, TIME_LIMIT, dir
 #   verbs3_pid: set to its process
 # Arguments:
 #   Those of verbs3.
 start_verbs3() {
-  "${VERBS3}" "$@" > "${dir}/out" 2>&1 &
+  setsid "${TIME_LIMIT[@]}" "${VERBS3}" "$@" > "${dir}/out" 2>&1 &
   verbs3_pid=$!
 }
 
@@ -356,7 +372,7 @@ interrupt() {
 
 # Shows some of what verbs3 printed.
 # Globals:
-#   dir
+#   dir, INDENT
 # Arguments:
 #   An extended regular expression that matches the lines.
 # Outputs:
@@ -406,7 +422,8 @@ create_file() {
 #   BASE, dir
 # Arguments:
 #   The file.
-#   The key, below the prefix of this run.
+#   The key, below the prefix of this run. The transports get appended, because
+#     with the object of an earlier upload, one that stores nothing would pass.
 #   The transport of the upload.
 #   The transport of the download.
 #   More options of verbs3.
@@ -414,7 +431,7 @@ create_file() {
 #   0 if both succeeded and the data is the same.
 round_trip() {
   local file="$1"
-  local url="${BASE}/$2"
+  local url="${BASE}/$2-$3-$4"
   local up="$3"
   local down="$4"
   shift 4
@@ -435,7 +452,8 @@ round_trip() {
 start_server() {
   local log="$1"
   shift
-  "$@" > "${log}" 2>&1 &
+  # Like verbs3, it has to go on after Ctrl-C.
+  setsid "$@" > "${log}" 2>&1 &
   server_pid=$!
   local i
   for ((i = 0; i < 100; ++i)); do
@@ -476,19 +494,20 @@ wait_for() {
 # Finds the local address that leads to the endpoint. verbs3 picks the NIC with
 # this address if a server listens on it.
 # Globals:
-#   AWS_ENDPOINT_URL
+#   HOST
 # Outputs:
 #   Writes the address to stdout.
 rdma_ip() {
-  local host="${AWS_ENDPOINT_URL#*://}"
   local server_ip
-  server_ip="$(getent ahostsv4 "${host%%[:/]*}" | awk 'NR == 1 { print $1 }')"
+  server_ip="$(getent ahostsv4 "${HOST}" | awk 'NR == 1 { print $1 }')"
   ip -4 -o route get "${server_ip}" | sed 's/.* src \([^ ]*\).*/\1/'
 }
 
 # ---- The groups -------------------------------------------------------------
 
 # Copies files whose sizes are around those of a page and of a part.
+# Globals:
+#   MIB, dir
 test_sizes() {
   local part=$((5 * MIB))
   local size
@@ -510,6 +529,8 @@ test_sizes() {
 }
 
 # Copies one large file.
+# Globals:
+#   GIB, BASE, dir
 test_big() {
   create_file $((10 * GIB)) "${dir}/f"
   check "10 GiB up over RDMA" run_verbs3 cp "${dir}/f" "${BASE}/big/f"
@@ -547,6 +568,8 @@ create_tree() {
 }
 
 # Copies a directory, and then what has changed in it.
+# Globals:
+#   BASE, dir
 test_sync() {
   local tree="${dir}/tree"
   create_tree "${tree}"
@@ -573,6 +596,8 @@ test_sync() {
     run_verbs3 sync "${tree}" "${BASE}/tree/" --skip-unchanged
   check "--skip-unchanged uploads only the changed file" \
     grep -q 'in 1 file ' "${dir}/out"
+  check "  and the new content is there" \
+    is_stored "${tree}/many/faaaa" "${BASE}/tree/many/faaaa"
 }
 
 # Returns whether a download has begun to write its file.
@@ -590,6 +615,8 @@ has_only_the_old_file() {
 }
 
 # Interrupts copies. They must leave nothing behind, and no damage.
+# Globals:
+#   GIB, BASE, dir, exit_code, seconds
 test_interrupt() {
   create_file $((3 * GIB)) "${dir}/f"
   sync "${dir}/f"
@@ -625,12 +652,14 @@ ${exit_code})" equals "${exit_code}" 130
 }
 
 # Makes mistakes that users make. Every message has to name the reason.
+# Globals:
+#   HOST, BASE, dir
 test_errors() {
   create_file 1000 "${dir}/f"
   check_failure "no-such-host.invalid: " "unknown host" \
     cp "${dir}/f" "${BASE}/e" --endpoint http://no-such-host.invalid
   check_failure "Failed to connect" "closed port" \
-    cp "${dir}/f" "${BASE}/e" --endpoint "${AWS_ENDPOINT_URL}:9"
+    cp "${dir}/f" "${BASE}/e" --endpoint "http://${HOST}:9"
   check_failure "no credentials for profile" "missing profile" \
     cp "${dir}/f" "${BASE}/e" --profile no-such-profile
   check_failure "NoSuchBucket" "missing bucket" \
@@ -641,34 +670,34 @@ test_errors() {
     cp "${dir}" "${BASE}/e"
   check_failure "at least 5 MiB" "part size too small" \
     cp "${dir}/f" "${BASE}/e" --part-size 1M
-  check_failure "memory" "more buffers than memory" \
+  check_failure "Use fewer --threads" "more buffers than memory" \
     bench "${BASE}/" --threads 64 --concurrency 64 --part-size 1G
-  (
-    unset AWS_PROFILE
-    export AWS_ACCESS_KEY_ID=AKIAWRONG
-    export AWS_SECRET_ACCESS_KEY=wrong
+  # An empty profile is as good as none.
+  AWS_PROFILE="" AWS_ACCESS_KEY_ID=AKIAWRONG AWS_SECRET_ACCESS_KEY=wrong \
     check_failure "HTTP 403" "wrong credentials" cp "${dir}/f" "${BASE}/e"
-  )
 }
 
 # Returns whether the store has the content of a file, by a download that
 # doesn't need the proxy.
 # Globals:
-#   VERBS3, dir
+#   VERBS3, TIME_LIMIT, dir
 # Arguments:
 #   The file.
 #   The URL of the object.
 is_stored() {
   local file="$1"
   local url="$2"
-  "${VERBS3}" cp "${url}" "${dir}/direct" > /dev/null 2>&1 \
+  rm -f "${dir}/direct"
+  "${TIME_LIMIT[@]}" "${VERBS3}" cp "${url}" "${dir}/direct" \
+    > /dev/null 2>&1 \
     && cmp -s "${file}" "${dir}/direct"
 }
 
 # Uses a proxy that drops answers, cuts connections and sends errors. The data
 # still moves directly between the server and this host.
 # Globals:
-#   HERE, AWS_ENDPOINT_URL
+#   HERE, INDENT, MIB, AWS_ENDPOINT_URL, BASE, dir
+#   server_port, exit_code, seconds
 test_retries() {
   local ip
   ip="$(rdma_ip)"
@@ -676,19 +705,21 @@ test_retries() {
     python3 "${HERE}/flaky_proxy.py" "${AWS_ENDPOINT_URL}" "${ip}"
   local -a options=(--part-size 5M --endpoint "http://${ip}:${server_port}")
   create_file $((600 * MIB)) "${dir}/f"
-  local i
+  local i url
   for i in 1 2 3; do
+    url="${BASE}/retry/f${i}"
+    rm -f "${dir}/back"
     check "upload ${i} through the flaky proxy" \
-      run_verbs3 cp "${dir}/f" "${BASE}/retry/f" "${options[@]}"
+      run_verbs3 cp "${dir}/f" "${url}" "${options[@]}"
     show retried
-    check "  stored data is identical" is_stored "${dir}/f" "${BASE}/retry/f"
+    check "  stored data is identical" is_stored "${dir}/f" "${url}"
     check "download ${i} through the flaky proxy" \
-      run_verbs3 cp "${BASE}/retry/f" "${dir}/back" "${options[@]}"
+      run_verbs3 cp "${url}" "${dir}/back" "${options[@]}"
     show retried
     check "  downloaded data is identical" cmp -s "${dir}/f" "${dir}/back"
   done
   check "the proxy ends without an error" stop_server
-  tail -n 1 "${dir}/proxy.log" | sed "s/^/${INDENT}/"
+  grep '^{' "${dir}/proxy.log" | tail -n 1 | sed "s/^/${INDENT}/"
   local fault
   for fault in drop early 503; do
     check "  it did inject: ${fault}" \
@@ -712,7 +743,7 @@ test_retries() {
 # Uses a server that ignores the token, stores an empty object and answers 200.
 # It runs on this host, so the bucket isn't used.
 # Globals:
-#   HERE
+#   HERE, dir, server_port
 test_notoken() {
   local ip
   ip="$(rdma_ip)"
@@ -735,6 +766,8 @@ has_benchmark_objects() {
 }
 
 # Runs benchmarks, which have to delete their objects.
+# Globals:
+#   BASE, dir, exit_code
 test_bench() {
   # With one request at a time, the TCP PUT phase writes fewer objects than the
   # RDMA PUT phase before it.
@@ -751,9 +784,9 @@ test_bench() {
 
 # Copies over HTTPS. Without a trusted certificate, that needs --insecure.
 # Globals:
-#   AWS_ENDPOINT_URL
+#   HOST, BASE, dir
 test_tls() {
-  local -a options=(--endpoint "https://${AWS_ENDPOINT_URL#*://}")
+  local -a options=(--endpoint "https://${HOST}")
   local how=""
   create_file 20000000 "${dir}/f"
   if run_verbs3 cp "${dir}/f" "${BASE}/tls/f" "${options[@]}"; then
@@ -770,6 +803,14 @@ test_tls() {
   check "HTTPS, TCP${how}" round_trip "${dir}/f" tls/f tcp tcp "${options[@]}"
 }
 
+# Runs the groups that the user asked for. What is left to do at the end is in
+# finish().
+# Globals:
+#   SELECTED, WORK
+#   group, dir: set for each group
+#   completed: set to 1 after the last one
+# Arguments:
+#   Those of the script.
 main() {
   parse_arguments "$@"
   check_environment

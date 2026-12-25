@@ -30,8 +30,22 @@ path_of() {
     *) echo "$1" ;;
   esac
 }
-[[ "$1" == cp ]] || exit 1
 to=$(path_of "$3")
+if [[ "$1" == sync ]]; then
+  mkdir -p "$to"
+  if [[ "$*" == *--skip-unchanged* ]]; then
+    cp "$2/many/faaaa" "$to/many/faaaa"
+    echo "Uploaded 4.0 KiB in 1 file in 0.1 s"
+    exit
+  fi
+  cp -r "$2/." "$to"
+  rm "$to/link"
+  rmdir "$to/empty-dir"
+  echo "Skipped: link (symlink)"
+  echo "Skipped: empty-dir (empty directory)"
+  exit
+fi
+[[ "$1" == cp ]] || exit 1
 mkdir -p "$(dirname "$to")"
 if ! cp "$(path_of "$2")" "$to" 2> /dev/null; then
   echo "verbs3: failed"
@@ -54,6 +68,7 @@ case "$1 $2" in
     ;;
   "s3api list-objects-v2") find "$STORE/$4/$6" -type f 2> /dev/null | wc -l ;;
   "s3api list-multipart-uploads") echo 0 ;;
+  "s3 cp") cp -r "$STORE/${5#s3://}" "$6" ;;
   "s3 rm") rm -rf "$STORE/${5#s3://}" ;;
   *) exit 99 ;;
 esac
@@ -152,7 +167,7 @@ class ScriptTest(unittest.TestCase):
         self.output = done.stdout
         return done.returncode
 
-    def stop_script(self, started, number, script, *args):
+    def stop_script(self, started, number, script, *args, at_terminal=False):
         """Runs a script and stops it.
 
         Args:
@@ -160,6 +175,8 @@ class ScriptTest(unittest.TestCase):
             number: The number of the signal.
             script: The path of the script.
             *args: The arguments of the script.
+            at_terminal: Whether all processes of its group get the signal, as
+                after Ctrl-C.
 
         Returns:
             Its exit code.
@@ -168,11 +185,15 @@ class ScriptTest(unittest.TestCase):
                               env=self.env,
                               stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT,
+                              start_new_session=True,
                               text=True) as process:
             try:
                 self.assertTrue(
                     fake_s3.wait_until(lambda: started in self.called()))
-                process.send_signal(number)
+                if at_terminal:
+                    os.killpg(process.pid, number)
+                else:
+                    process.send_signal(number)
                 self.output = process.communicate(timeout=20)[0]
             except subprocess.TimeoutExpired as error:
                 self.fail("still runs 20 s after the signal, and said: "
@@ -260,13 +281,17 @@ class StoreScript(ScriptTest):
         (self.bin / "verbs3").chmod(0o644)
         self.assert_failed(self.store_sh("sizes"), 2, "not a program")
         self.stub("verbs3", FAKE_VERBS3)
-        del self.env["AWS_ENDPOINT_URL"]
-        self.assert_failed(self.store_sh("sizes"), 2, "AWS_ENDPOINT_URL")
-        self.assert_nothing_was_written()
+        for url in ("", "store.example", "https://store.example",
+                    "http://a,http://b", "http://store.example/path"):
+            with self.subTest(url=url):
+                self.env["AWS_ENDPOINT_URL"] = url
+                self.assert_failed(self.store_sh("sizes"), 2,
+                                   "set AWS_ENDPOINT_URL to http://")
+                self.assert_nothing_was_written()
 
     def test_missing_tool(self):
         for tool in ("bash", "dirname", "openssl", "python3", "sha256sum",
-                     "cmp", "diff", "find", "split"):
+                     "cmp", "diff", "find", "split", "setsid", "timeout"):
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.env["PATH"] = str(self.bin)
         (self.bin / "aws").unlink()
@@ -282,9 +307,13 @@ class StoreScript(ScriptTest):
 
     def test_versioning_that_nobody_may_ask_for(self):
         """Tests that the versions themselves show whether something is left."""
-        self.env["VERSIONING"] = "denied"
-        self.assert_failed(self.store_sh("sizes"), 2, "can't list them either")
-        self.assert_nothing_was_written()
+        # An answer that nobody knows says as little as none.
+        for answer in ("denied", " ", "Weird"):
+            with self.subTest(answer=answer):
+                self.env["VERSIONING"] = answer
+                self.assert_failed(self.store_sh("sizes"), 2,
+                                   "can't list them either")
+                self.assert_nothing_was_written()
         self.env["VERSIONS"] = "0"
         self.assertEqual(self.store_sh("sizes"), 0, self.output)
         self.assertRegex(self.output, "warning: can't find out whether")
@@ -312,6 +341,34 @@ class StoreScript(ScriptTest):
         self.assertIn("stopped", self.called())
         self.assert_only_the_sentinel_is_left()
 
+    def test_ctrl_c_at_a_terminal(self):
+        """Tests the signal that every program of the terminal gets.
+
+        verbs3 may only get one. A second one ends it before it has cleaned up.
+        """
+        # Not in bash, which can't handle a signal that was ignored at its
+        # start. Those that a script runs in the background ignore SIGINT.
+        self.program(self.bin / "verbs3", BENCH_WITH_SIGNALS)
+        code = self.stop_script("started",
+                                signal.SIGINT,
+                                ROOT / "tests/store.sh",
+                                self.bin / "verbs3",
+                                self.PARENT,
+                                self.directory,
+                                "bench",
+                                at_terminal=True)
+        self.assertEqual(code, 130, self.output)
+        self.assertEqual(self.called().count("signal"), 1, self.called())
+        self.assert_only_the_sentinel_is_left()
+
+    def test_program_that_hangs(self):
+        # Ends it after a second instead of 15 minutes.
+        self.stub("timeout",
+                  f'exec {shutil.which("timeout")} --foreground 1 "${{@:4}}"')
+        self.stub("verbs3", "sleep 20")
+        self.assert_failed(self.store_sh("errors"), 1,
+                           "missing object: exit code 124 instead of 1")
+
     def test_store_that_cannot_be_listed(self):
         self.stub("aws", "exit 255")
         self.assert_failed(self.store_sh("sizes"), 2, "can't list")
@@ -324,6 +381,46 @@ class StoreScript(ScriptTest):
         self.assert_failed(self.store_sh("sizes"), 1, "(?m)^FAILED: sizes$")
         self.assertIn("FAIL  4096 bytes, up RDMA, down TCP", self.output)
         self.assert_only_the_sentinel_is_left()
+
+    def test_upload_that_stores_nothing(self):
+        """Tests that no check relies on the object of an earlier one."""
+        for lost in ("--transport rdma", "--transport tcp"):
+            with self.subTest(lost=lost):
+                self.stub(
+                    "verbs3",
+                    FAKE_VERBS3.replace(
+                        "to=", 'if [[ "$1 $3" == "cp s3://"* && '
+                        f'"$*" == *"{lost}"* ]]; then\n'
+                        "  echo Uploaded\n  exit\nfi\nto=", 1))
+                self.assert_failed(self.store_sh("sizes"), 1,
+                                   "(?m)^FAILED: sizes$")
+                self.assertRegex(
+                    self.output,
+                    "FAIL  4096 bytes, up " + lost.split()[1].upper())
+
+    def test_sync(self):
+        self.assertEqual(self.store_sh("sync"), 0, self.output)
+        self.assertEqual(self.output.count("  ok    "), 7)
+        self.stub(
+            "verbs3",
+            FAKE_VERBS3.replace('    cp "$2/many/faaaa" "$to/many/faaaa"\n',
+                                ""))
+        self.assert_failed(self.store_sh("sync"), 1,
+                           "FAIL    and the new content is there")
+
+    def test_https(self):
+        self.env["AWS_ENDPOINT_URL"] = "http://store.example:9000"
+        self.assertEqual(self.store_sh("tls"), 0, self.output)
+        self.assertIn("--endpoint https://store.example ", self.called())
+        self.stub(
+            "verbs3", '[[ "$*" == *--insecure* ]] || '
+            "{ echo 'verbs3: bad certificate'; exit 1; }\n" +
+            FAKE_VERBS3.partition("\n")[2])
+        self.assertEqual(self.store_sh("tls"), 0, self.output)
+        self.assertIn("ok    HTTPS, RDMA --insecure", self.output)
+        self.stub("verbs3", "echo 'verbs3: something else'; exit 1")
+        self.assert_failed(self.store_sh("tls"), 1,
+                           "FAIL  untrusted certificate is refused")
 
     def test_crash_is_not_an_expected_failure(self):
         self.stub("verbs3", "echo 'verbs3: no such object'; kill -SEGV $$")
