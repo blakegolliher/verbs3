@@ -140,6 +140,7 @@ set(TESTS
   cancel_test
   check_test
   counters_test
+  cpu_usage_test
   engine_failure_test
   engine_lifecycle_test
   engine_test
@@ -149,10 +150,12 @@ set(TESTS
   memory_limits_test
   options_test
   plan_test
+  progress_test
   protocol_test
   range_test
   rdma_commands_test
   rdma_test
+  request_log_test
   route_test
   s3_config_test
   s3_test

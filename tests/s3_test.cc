@@ -183,31 +183,42 @@ TEST(HeaderNamesHaveNoCase) {
   EXPECT_EQ(response.Header("x-amz-mixed"), "");
 }
 
+// A response to a request for 4096 bytes by RDMA.
+struct ReplyCase {
+  const char* description;
+  Direction direction;
+  int status;
+  // Of the headers for RDMA. Empty if there is no such header.
+  const char* reply;
+  const char* bytes;
+  bool is_accepted;
+  CURLcode curl = CURLE_OK;
+};
+
+constexpr Direction kUpload = Direction::kUpload;
+constexpr Direction kDownload = Direction::kDownload;
+constexpr ReplyCase kReplyCases[] = {
+    {"GET confirmed", kDownload, 200, "200", "4096", true},
+    {"GET without a byte count", kDownload, 200, "200", "", false},
+    {"GET with too few bytes", kDownload, 200, "200", "4095", false},
+    {"PUT without a byte count", kUpload, 200, "200", "", true},
+    {"PUT with too few bytes", kUpload, 200, "200", "0", false},
+    {"token ignored", kUpload, 200, "", "", false},
+    {"declined behind HTTP 200", kUpload, 200, "501", "", false},
+    {"HTTP error", kDownload, 500, "200", "4096", false},
+    {"GET with a byte count that is no number", kDownload, 200, "200",
+     "4096 bytes", false},
+    {"PUT with a byte count that is no number", kUpload, 200, "200", "all",
+     false},
+    {"connection broken after the headers", kDownload, 200, "200", "4096",
+     false, CURLE_RECV_ERROR},
+};
+
 TEST(RdmaNeedsAConfirmation) {
-  struct Case {
-    const char* description;
-    Direction direction;
-    int status;
-    // Of the headers for RDMA. Empty if there is no such header.
-    const char* reply;
-    const char* bytes;
-    bool is_accepted;
-  };
-  constexpr Direction kUpload = Direction::kUpload;
-  constexpr Direction kDownload = Direction::kDownload;
-  const Case cases[] = {
-      {"GET confirmed", kDownload, 200, "200", "4096", true},
-      {"GET without a byte count", kDownload, 200, "200", "", false},
-      {"GET with too few bytes", kDownload, 200, "200", "4095", false},
-      {"PUT without a byte count", kUpload, 200, "200", "", true},
-      {"PUT with too few bytes", kUpload, 200, "200", "0", false},
-      {"token ignored", kUpload, 200, "", "", false},
-      {"declined behind HTTP 200", kUpload, 200, "501", "", false},
-      {"HTTP error", kDownload, 500, "200", "4096", false},
-  };
-  for (const Case& test_case : cases) {
+  for (const ReplyCase& test_case : kReplyCases) {
     S3Response response;
     response.status = test_case.status;
+    response.curl = test_case.curl;
     if (*test_case.reply != '\0') {
       response.headers["x-amz-rdma-reply"] = test_case.reply;
     }
@@ -219,6 +230,48 @@ TEST(RdmaNeedsAConfirmation) {
     const std::string description = test_case.description;
     EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
               description + (test_case.is_accepted ? ": yes" : ": no"));
+  }
+}
+
+TEST(EveryFailureHasOneReadableLine) {
+  constexpr char kDenied[] =
+      "<Error><Code>AccessDenied</Code><Message>No.</Message></Error>";
+  const struct {
+    int status;
+    CURLcode curl;
+    const char* curl_error;
+    const char* body;
+    std::string text;
+  } cases[] = {
+      {204, CURLE_OK, "", "", ""},
+      // The answer to a HEAD never has a body.
+      {403, CURLE_OK, "", "", "HTTP 403: wrong credentials or no permission"},
+      {403, CURLE_OK, "", kDenied, "HTTP 403, AccessDenied: No."},
+      {404, CURLE_OK, "", "", "HTTP 404: not found"},
+      {412, CURLE_OK, "", "",
+       "HTTP 412 (the object changed while it was being downloaded)"},
+      {500, CURLE_OK, "", "no XML", "HTTP 500"},
+      {0, CURLE_OK, "", "", "server 10.0.0.1: no response"},
+      {0, CURLE_COULDNT_CONNECT, "", "",
+       std::string("server 10.0.0.1: ") +
+           curl_easy_strerror(CURLE_COULDNT_CONNECT)},
+      {200, CURLE_PARTIAL_FILE, "the end is missing", "",
+       "server 10.0.0.1: the end is missing"},
+      // A server must not be able to control the terminal, or to add lines.
+      {200, CURLE_RECV_ERROR, "a\x1b[2Jb\r\nc\x7f", "",
+       "server 10.0.0.1: a [2Jb  c "},
+      {500, CURLE_OK, "",
+       "<Error><Code>Bad</Code><Message>one\ntwo</Message></Error>",
+       "HTTP 500, Bad: one two"},
+  };
+  for (const auto& test_case : cases) {
+    S3Response response;
+    response.status = test_case.status;
+    response.curl = test_case.curl;
+    response.curl_error = test_case.curl_error;
+    response.body = test_case.body;
+    response.server_ip = "10.0.0.1";
+    EXPECT_EQ(response.ErrorText(), test_case.text);
   }
 }
 
