@@ -15,17 +15,47 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y g++ cmake libcurl4-openssl-dev libssl-dev libibverbs-dev python3-botocore
-      - run: cmake -S . -B build && cmake --build build -j"$(nproc)"
+      - run: cmake -S . -B build -DCMAKE_COMPILE_WARNING_AS_ERROR=ON && cmake --build build -j"$(nproc)"
       # --no-tests: an empty list of tests is a failure. A skipped test is one too, see tests/cli/run.py.
       - run: ctest --test-dir build --no-tests=error --output-on-failure -j"$(nproc)"
       # They need a NIC and a bucket, so they are only compiled here.
       - run: cmake --build build -j"$(nproc)" --target faults_test revoked_test soak_test
       - run: shellcheck -S warning tests/*.sh packaging/*.sh scripts/*.sh
 
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y python3-venv
+      # The version that .clang-format is for. Another one can format a few places differently.
+      - run: python3 -m venv /tmp/venv && /tmp/venv/bin/pip install clang-format==22.1.8
+      - run: PATH=/tmp/venv/bin:$PATH scripts/format.sh --check
+
+  # The threads, buffers and callbacks, with the checks of the compiler. Address and thread checks can't be combined.
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ["address,undefined", "thread"]
+    env:
+      TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y g++ cmake libcurl4-openssl-dev libssl-dev libibverbs-dev python3-botocore
+      - run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-O1 -g -fno-omit-frame-pointer -fno-sanitize-recover=all -fsanitize=${{ matrix.sanitizer }}"
+          && cmake --build build -j"$(nproc)"
+      # setarch: the thread checks of GCC 13 don't work with as much address randomization as newer kernels do
+      - run: setarch -R ctest --test-dir build --no-tests=error --output-on-failure -j"$(nproc)"
+
   archive:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: test
+    needs: [test, format, sanitizers]
     permissions:
       contents: write # to create the draft release
     steps:
