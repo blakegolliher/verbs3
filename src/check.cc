@@ -92,6 +92,8 @@ int RunCheck(const Options& options) {
     summary.objects_left += result.object_left ? 1 : 0;
   }
   PrintSummary(summary);
+  // The last path may just have been complete.
+  ThrowIfInterrupted();
   return summary.failed > 0 || summary.objects_left > 0 ? 1 : 0;
 }
 

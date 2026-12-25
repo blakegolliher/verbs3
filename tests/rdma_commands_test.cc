@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "bench.h"
+#include "cancel.h"
 #include "check.h"
 #include "cp.h"
 #include "file.h"
@@ -360,6 +361,20 @@ TEST(CheckSaysWhatItFound) {
     EXPECT_CONTAINS(output, test_case.verdict);
     EXPECT_EQ(fixture.store().objects().size(), test_case.objects_left);
   }
+}
+
+// Even if everything works, the user has to see that somebody interrupted it.
+TEST(CheckEndsWithCtrlC) {
+  Fixture fixture;
+  fixture.store().set_faults([](const StoreRequest& request) {
+    if (request.method == "DELETE") {
+      interrupted = true;
+    }
+    return Fault();
+  });
+  EXPECT_ERROR(RunCheck(fixture.MakeOptions({"s3://bucket/x/"})),
+               "interrupted");
+  EXPECT(fixture.store().objects().empty());
 }
 
 // ---- bench ----

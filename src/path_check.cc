@@ -35,6 +35,11 @@ constexpr size_t kSize = kMib;
 // What a buffer has in it before a download.
 constexpr char kPattern = '\xa5';
 
+// Returns true if the server refused a request only because it has too many.
+bool IsBusy(const S3Response& response) {
+  return response.status == 429 || response.status == 503;
+}
+
 // How long deleting the test object may take.
 constexpr double kDeleteSeconds = 30;
 
@@ -88,18 +93,26 @@ class PathCheck {
 
   // ---- Requests ----
 
-  // Sends the request that fills or reads the buffer. Returns the buffer if the
-  // server says that it did so. Otherwise returns null, and has retired the
-  // buffer, because the server may still use it then.
-  std::unique_ptr<TransferBuffer> MoveByRdma(
-      Transfer direction, std::unique_ptr<TransferBuffer> buffer);
+  // Moves the test object from or to a new buffer, and adds the step. Returns
+  // the buffer if the server says that it did so, otherwise null. Throws Error
+  // or Interrupted.
+  std::unique_ptr<TransferBuffer> MoveByRdma(Transfer direction);
+  // Returns a buffer with what it needs before the request.
+  std::unique_ptr<TransferBuffer> MakeBuffer(Transfer direction) const;
   // Returns a request for the test object.
   S3Request MakeRequest(const std::string& method,
                         const Payload& payload) const;
-  // Returns the response, which can be a failure. Throws Interrupted.
+  // These return the response, which can be a failure. They throw Error if
+  // there is not even a request, or Interrupted. Send() sends it once, and the
+  // other one until the answer is clear, but not too often. That one is only
+  // for requests without RDMA, where asking again does no harm.
   S3Response Send(const S3Request& request);
-  // Notes what the answer to the upload says about the object.
-  void NoteUpload(const S3Response& response);
+  S3Response SendUntilClear(const S3Request& request);
+  // Tells the user that this answer led to nothing, and waits a while.
+  void WaitBeforeRetry(const S3Request& request, const S3Response& response,
+                       int attempt);
+  // Does the same as Send(), and notes what an upload means for the object.
+  S3Response SendAndNote(const S3Request& request, Transfer direction);
   // Checks that the NIC moved about kSize bytes in this direction.
   void CheckCounters(Transfer direction,
                      const std::vector<PortCounters>& before);
@@ -164,14 +177,8 @@ CheckResult PathCheck::Run() {
 // ---- The steps --------------------------------------------------------------
 
 bool PathCheck::UploadByRdma() {
-  auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
-  std::memcpy(buffer->data(), data_.data(), kSize);
   const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
-  // Both stay true if there is never an answer.
-  maybe_stored_ = true;
-  is_unclear_ = true;
-  buffer = MoveByRdma(Transfer::kUpload, std::move(buffer));
-  const bool has_moved = buffer != nullptr;
+  const bool has_moved = MoveByRdma(Transfer::kUpload) != nullptr;
   if (has_moved) {
     CheckCounters(Transfer::kUpload, before);
   }
@@ -183,7 +190,7 @@ bool PathCheck::UploadByRdma() {
 }
 
 void PathCheck::CheckStoredSize() {
-  const S3Response response = Send(MakeRequest("HEAD", NoPayload{}));
+  const S3Response response = SendUntilClear(MakeRequest("HEAD", NoPayload{}));
   const std::string length = response.Header("content-length");
   AddStep(response.HttpSucceeded() && length == std::to_string(kSize),
           "HEAD shows the full size",
@@ -191,10 +198,8 @@ void PathCheck::CheckStoredSize() {
 }
 
 void PathCheck::DownloadByRdma() {
-  auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
-  std::memset(buffer->data(), kPattern, kSize);
   const std::vector<PortCounters> before = ReadCounters(nics_, target_.sysfs);
-  buffer = MoveByRdma(Transfer::kDownload, std::move(buffer));
+  std::unique_ptr<TransferBuffer> buffer = MoveByRdma(Transfer::kDownload);
   if (!buffer) {
     return;
   }
@@ -210,7 +215,7 @@ void PathCheck::DownloadByHttp() {
   std::vector<char> buffer(kSize, kPattern);
   const S3Request request =
       MakeRequest("GET", HttpDownload{buffer.data(), kSize});
-  const std::string problem = PayloadProblem(request, Send(request));
+  const std::string problem = PayloadProblem(request, SendUntilClear(request));
   if (problem.empty()) {
     CheckData(step, buffer.data());
   } else {
@@ -239,6 +244,10 @@ bool PathCheck::DeleteTestObject() noexcept {
     if (is_unclear_) {
       connection.Pause(kLateUploadSeconds);
       problem = DeleteObject(connection, bucket, key_, version_);
+      std::printf(
+          "  note  the upload got no clear answer. If the server still stores "
+          "it later, the test object s3://%s/%s stays\n",
+          bucket.c_str(), key_.c_str());
     }
   } catch (const std::exception& e) {
     problem = e.what();
@@ -299,50 +308,93 @@ S3Request PathCheck::MakeRequest(const std::string& method,
   return request;
 }
 
-std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(
-    Transfer direction, std::unique_ptr<TransferBuffer> buffer) {
-  const std::string token = buffer->Token(kSize, connection_.path().nic);
-  LogToken(token, direction);
-  const S3Request request =
-      MakeRequest(MethodOf(direction), RdmaTransfer{token, kSize});
-  std::string problem;
-  try {
-    const S3Response response = Send(request);
-    problem = PayloadProblem(request, response);
-    if (direction == Transfer::kUpload) {
-      NoteUpload(response);
+std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(Transfer direction) {
+  for (int attempt = 1;; ++attempt) {
+    std::unique_ptr<TransferBuffer> buffer = MakeBuffer(direction);
+    const std::string token = buffer->Token(kSize, connection_.path().nic);
+    LogToken(token, direction);
+    const S3Request request =
+        MakeRequest(MethodOf(direction), RdmaTransfer{token, kSize});
+    S3Response response;
+    std::string problem;
+    try {
+      response = SendAndNote(request, direction);
+      problem = PayloadProblem(request, response);
+    } catch (...) {
+      TransferBuffer::Retire(std::move(buffer));
+      throw;
     }
-  } catch (...) {
+    // A server that is just busy says nothing about RDMA. Every other failure
+    // counts: it is no proof if RDMA works only now and then.
+    const bool can_help = IsBusy(response) && attempt < kMaxAttempts;
+    // This comes first, because Retire() can fail, too.
+    if (!can_help) {
+      AddStep(problem.empty(), request.method + " 1 MiB over RDMA", problem);
+    }
+    if (problem.empty()) {
+      return buffer;
+    }
+    // The server may still use it.
     TransferBuffer::Retire(std::move(buffer));
-    throw;
+    if (!can_help) {
+      return nullptr;
+    }
+    WaitBeforeRetry(request, response, attempt);
   }
-  // This comes first, because Retire() can fail, too.
-  AddStep(problem.empty(), request.method + " 1 MiB over RDMA", problem);
-  if (!problem.empty()) {
-    TransferBuffer::Retire(std::move(buffer));
+}
+
+std::unique_ptr<TransferBuffer> PathCheck::MakeBuffer(
+    Transfer direction) const {
+  auto buffer = std::make_unique<TransferBuffer>(kHugePageSize, target_.rdma);
+  if (direction == Transfer::kUpload) {
+    std::memcpy(buffer->data(), data_.data(), kSize);
+  } else {
+    std::memset(buffer->data(), kPattern, kSize);
   }
   return buffer;
 }
 
-void PathCheck::NoteUpload(const S3Response& response) {
+S3Response PathCheck::SendAndNote(const S3Request& request,
+                                  Transfer direction) {
+  if (direction == Transfer::kDownload) {
+    return Send(request);
+  }
+  // Both stay true if there is never an answer.
+  maybe_stored_ = true;
+  is_unclear_ = true;
+  S3Response response = Send(request);
   is_unclear_ = Classify(response) == Answer::kUnclear;
   is_stored_ = response.HttpSucceeded();
   version_ = CreatedVersion(response);
+  return response;
 }
 
 S3Response PathCheck::Send(const S3Request& request) {
   S3Response response = connection_.Run(request);
-  // The server can close the connection right when a request goes out. Asking
-  // again does no harm if RDMA isn't involved.
-  if (Classify(response) == Answer::kUnclear && !connection_.Cancelled() &&
-      !UsesRdma(request)) {
-    response = connection_.Run(request);
-  }
   LogResponse(request, response);
   if (connection_.Cancelled() && !response.HttpSucceeded()) {
     throw Interrupted();
   }
   return response;
+}
+
+S3Response PathCheck::SendUntilClear(const S3Request& request) {
+  for (int attempt = 1;; ++attempt) {
+    S3Response response = Send(request);
+    const Answer answer = Classify(response);
+    const bool can_help =
+        answer == Answer::kUnclear || answer == Answer::kTransientError;
+    if (!can_help || attempt == kMaxAttempts) {
+      return response;
+    }
+    WaitBeforeRetry(request, response, attempt);
+  }
+}
+
+void PathCheck::WaitBeforeRetry(const S3Request& request,
+                                const S3Response& response, int attempt) {
+  PrintStep("note", request.method, response.ErrorText() + ": asking again");
+  connection_.Pause(RetryDelay(attempt));
 }
 
 // ---- What the user gets to see ----------------------------------------------

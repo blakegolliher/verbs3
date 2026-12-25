@@ -526,6 +526,10 @@ class Bench(InterruptTest):
             "closed the connection without an answer")
         self.assertGreaterEqual(len(lost), 4)
         self.assertEqual(self.store.objects, {})
+        # It could still finish one of them.
+        self.assertRegex(
+            result.err, "no clear answer.*later.*names start with "
+            "s3://bucket/x/verbs3-bench-[0-9a-f]{16}/")
 
 
 class FailedCleanup(InterruptTest):

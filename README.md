@@ -249,7 +249,9 @@ that has another one. That is an address and not a cable: with routing by policy
 decides which port packets really take. The port counters show it (`-v`).
 
 `cp` and `sync` also check the size of the stored object afterwards. `check` compares every byte, once
-over RDMA and once over plain HTTP, and looks at the NIC's counters.
+over RDMA and once over plain HTTP, and looks at the NIC's counters. If the server says that it is busy (HTTP 429 or
+503), `check` asks again. Every other failure of an RDMA request counts at once, because it is no proof if RDMA works
+only now and then.
 
 ## Reading `-v`
 

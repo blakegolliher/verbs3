@@ -268,14 +268,15 @@ class UnknownStatus(VersioningTest):
     def test_lost_answers_in_an_unversioned_bucket(self):
         """Tests answers without a version ID, although some answers got lost.
 
-        They mean that the bucket keeps no versions, so there is nothing to
-        report.
+        They mean that the bucket keeps no versions. Nothing is left, unless the
+        server stores one of the lost uploads later.
         """
         history = self.history()
         self.lose_answers(1, 1)
         result = self.bench("--concurrency", 1)
         self.assert_succeeded(result)
-        self.assertEqual(result.err, "")
+        self.assertRegex(result.err, "^verbs3: 2 uploads got no clear answer")
+        self.assertNotIn("version", result.err)
         self.assertEqual(self.store.versions, history)
         self.assertEqual(list(self.store.objects), ["x/mine"])
 

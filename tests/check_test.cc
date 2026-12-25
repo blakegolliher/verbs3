@@ -102,6 +102,51 @@ TEST(LostAnswerToAHarmlessRequestIsNoFailure) {
   }
 }
 
+// That says nothing about RDMA.
+TEST(BusyServerIsAskedAgain) {
+  for (const char* method : {"PUT", "HEAD", "GET"}) {
+    Fixture fixture;
+    std::atomic<int> count = 0;
+    fixture.store().set_faults([&](const StoreRequest& request) {
+      Fault busy;
+      // Every other request, so that both downloads get one.
+      if (request.method == method && count++ % 2 == 0) {
+        busy.apply = false;
+        busy.reply = EmptyReply(503);
+        busy.reply->body = "<Error><Code>SlowDown</Code></Error>";
+      }
+      return busy;
+    });
+    CheckResult result;
+    const std::string output =
+        testing::OutputOf([&] { result = fixture.Check(); });
+    EXPECT_EQ(result.failed, 0);
+    EXPECT(count > 1);
+    EXPECT_CONTAINS(output, "HTTP 503");
+    EXPECT_CONTAINS(output, "asking again");
+    EXPECT(fixture.store().objects().empty());
+    EXPECT_EQ(fixture.nic().live_registrations(), 0U);
+  }
+}
+
+// It is no proof if RDMA works only now and then.
+TEST(FailedRdmaGetsNoSecondChance) {
+  for (const char* method : {"PUT", "GET"}) {
+    Fixture fixture;
+    std::atomic<int> count = 0;
+    fixture.store().set_faults([&](const StoreRequest& request) {
+      Fault broken;
+      if (request.method == method && count++ == 0) {
+        broken.apply = false;
+        broken.reply = EmptyReply(500);
+        broken.reply->body = "<Error><Code>InternalError</Code></Error>";
+      }
+      return broken;
+    });
+    EXPECT_EQ(fixture.Check().failed, 1);
+  }
+}
+
 // The server can finish an upload after its connection is gone, and also after
 // the object was deleted.
 TEST(ObjectThatAppearsLateIsDeletedToo) {
@@ -118,7 +163,11 @@ TEST(ObjectThatAppearsLateIsDeletedToo) {
     }
     return fault;
   });
-  EXPECT_EQ(fixture.Check().failed, 1);
+  CheckResult result;
+  const std::string output =
+      testing::OutputOf([&] { result = fixture.Check(); });
+  EXPECT_EQ(result.failed, 1);
+  EXPECT_CONTAINS(output, "If the server still stores it later");
   EXPECT(has_appeared);
   EXPECT(fixture.store().objects().empty());
 }

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <exception>
 #include <functional>
 #include <mutex>
@@ -171,6 +172,11 @@ std::string DeleteBenchObjects(Engine& engine, const BenchSource& bench,
     return Version{.key = bench.KeyOf(bench.in_doubt()[index]), .id = ""};
   };
   const std::string late_problem = DeleteAll(engine, targets);
+  std::fprintf(stderr,
+               "verbs3: %zu upload%s got no clear answer. If the server stores "
+               "an object later than now, it stays. Then look for %s\n",
+               targets.count, targets.count == 1 ? "" : "s",
+               targets.description.c_str());
   return FirstNonEmpty({problem, late_problem});
 }
 
