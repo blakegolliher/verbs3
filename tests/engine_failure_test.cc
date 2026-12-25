@@ -120,6 +120,8 @@ class Fixture {
     engine_config_.buffers.request_size = kSize;
     engine_config_.retry_delay = [](int /*failures*/) { return 0.001; };
   }
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
 
   FakeNic& nic() { return nic_; }
   const FakeNic& nic() const { return nic_; }

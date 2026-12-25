@@ -301,14 +301,14 @@ constexpr OptionInfo kOptions[] = {
 
 // Returns the element of kOptions with this name. Throws Error if there is
 // none.
-const OptionInfo* FindOption(const std::string& name) {
-  const OptionInfo* const found = std::find_if(
+const OptionInfo& FindOption(const std::string& name) {
+  const auto* const found = std::find_if(
       std::begin(kOptions), std::end(kOptions),
       [&name](const OptionInfo& option) { return name == option.name; });
   if (found == std::end(kOptions)) {
     throw Error("unknown option " + name);
   }
-  return found;
+  return *found;
 }
 
 // ---- Reading the arguments --------------------------------------------------
@@ -341,14 +341,14 @@ bool IsOption(const std::string& argument) {
 
 // Reads one option, with its value if it has one, and stores it. Returns its
 // element of kOptions. Throws Error.
-const OptionInfo* ReadOption(ArgumentReader& arguments, Options& options) {
+const OptionInfo& ReadOption(ArgumentReader& arguments, Options& options) {
   const std::string& argument = arguments.Take();
   const size_t equals =
       argument.starts_with("--") ? argument.find('=') : std::string::npos;
   const bool is_value_attached = equals != std::string::npos;
   const std::string name = argument.substr(0, equals);
-  const OptionInfo* const option = FindOption(name);
-  if (is_value_attached && !option->has_value) {
+  const OptionInfo& option = FindOption(name);
+  if (is_value_attached && !option.has_value) {
     throw Error(
         name + " takes no value: it is on if it is there, and off if it isn't");
   }
@@ -356,15 +356,15 @@ const OptionInfo* ReadOption(ArgumentReader& arguments, Options& options) {
   std::string value;
   if (is_value_attached) {
     value = argument.substr(equals + 1);
-  } else if (option->has_value && !arguments.IsAtEnd() &&
+  } else if (option.has_value && !arguments.IsAtEnd() &&
              !arguments.Peek().starts_with("--")) {
     value = arguments.Take();
   }
-  if (option->has_value && value.empty()) {
+  if (option.has_value && value.empty()) {
     throw Error(name + " needs a value");
   }
   try {
-    option->store(options, value);
+    option.store(options, value);
   } catch (const Error& e) {
     throw Error(name + ": " + e.what());
   }
@@ -456,7 +456,7 @@ Options ParseArguments(const std::vector<std::string>& arguments) {
       options.command = *question;
       return options;
     }
-    given.push_back(ReadOption(reader, options));
+    given.push_back(&ReadOption(reader, options));
   }
 
   if (words.empty()) {

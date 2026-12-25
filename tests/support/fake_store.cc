@@ -292,20 +292,21 @@ void FakeStore::Accept() {
     if (!connection.is_open()) {
       return;
     }
-    char client[INET_ADDRSTRLEN] = "";
-    inet_ntop(AF_INET, &peer.sin_addr, client, sizeof(client));
+    char address[INET_ADDRSTRLEN] = "";
+    inet_ntop(AF_INET, &peer.sin_addr, address, sizeof(address));
+    const std::string client = address;
     const int on = 1;
     setsockopt(connection.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
 
     const std::lock_guard lock(mutex_);
     connections_.push_back(std::move(connection));
-    threads_.emplace_back(
-        [this, index = connections_.size() - 1, client = std::string(client)] {
-          if (on_thread_start_ != nullptr) {
-            on_thread_start_();
-          }
-          Serve(index, client);
-        });
+    const size_t index = connections_.size() - 1;
+    threads_.emplace_back([this, index, client] {
+      if (on_thread_start_ != nullptr) {
+        on_thread_start_();
+      }
+      Serve(index, client);
+    });
   }
 }
 

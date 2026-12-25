@@ -23,6 +23,8 @@ class OwnedObjects {
   // them would only hide them. The configuration must outlive this.
   OwnedObjects(const S3Config* config, const S3Url& parent,
                const std::string& test);
+  OwnedObjects(const OwnedObjects&) = delete;
+  OwnedObjects& operator=(const OwnedObjects&) = delete;
 
   // Records `name` as this run's own and returns its key. Call it before the
   // write is sent: a write that gets no answer may have stored something, too.

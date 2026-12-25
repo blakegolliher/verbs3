@@ -48,7 +48,7 @@ class FakeNic::Registration : public RdmaBuffer {
   ~Registration() override { End(); }
 
   void Revoke() override;
-  std::string Token(uint64_t offset, uint64_t size, size_t nic) override;
+  std::string Token(uint64_t offset, uint64_t size, size_t nic) const override;
 
  private:
   // Ends the access, if that didn't happen yet.
@@ -90,7 +90,7 @@ void FakeNic::Registration::Revoke() {
 }
 
 std::string FakeNic::Registration::Token(uint64_t offset, uint64_t size,
-                                         size_t nic) {
+                                         size_t nic) const {
   if (size == 0 || size > size_ || offset > size_ - size || nic >= kNicCount) {
     throw Error("no token for such a range or NIC");
   }

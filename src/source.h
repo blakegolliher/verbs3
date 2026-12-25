@@ -60,6 +60,8 @@ enum class FinishAction {
 // and IsComplete().
 class Source {
  public:
+  Source(const Source&) = delete;
+  Source& operator=(const Source&) = delete;
   virtual ~Source() = default;
 
   // Returns false if no task has a payload. Such work can be done even if
@@ -111,6 +113,9 @@ class Source {
   virtual size_t files_done() const { return 0; }
   // Returns true if everything was transferred and finished.
   virtual bool IsComplete() const { return false; }
+
+ protected:
+  Source() = default;
 };
 
 }  // namespace verbs3

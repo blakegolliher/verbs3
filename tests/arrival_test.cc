@@ -28,6 +28,8 @@ class Download {
       received_[i] = static_cast<char>(stamped_[i] ^ 1);
     }
   }
+  Download(const Download&) = delete;
+  Download& operator=(const Download&) = delete;
 
   // Returns true if the stamps say that data is missing when these bytes don't
   // arrive.

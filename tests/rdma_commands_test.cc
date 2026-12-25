@@ -99,6 +99,8 @@ class Fixture {
     system_.AddGid("mlx5_0", 1, 3, "127.0.0.1", "ens0");
     system_.AddGid("mlx5_1", 1, 3, "127.0.0.2", "ens1");
   }
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
 
   FakeNic& nic() { return nic_; }
   FakeStore& store() { return store_; }
@@ -239,6 +241,8 @@ TEST(EmptyFilesNeedNoRdma) {
 class SecondPartFails {
  public:
   explicit SecondPartFails(const Fault& fault) : fault_(fault) {}
+  SecondPartFails(const SecondPartFails&) = default;
+  SecondPartFails& operator=(const SecondPartFails&) = default;
 
   Fault operator()(const StoreRequest& request) {
     if (!MovesData(request) || !IsForSecondPart(request)) {

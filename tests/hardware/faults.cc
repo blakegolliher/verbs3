@@ -44,6 +44,10 @@ const char* MethodOf(Transfer direction) {
 // functions.
 class Sabotage {
  public:
+  Sabotage() = default;
+  Sabotage(const Sabotage&) = delete;
+  Sabotage& operator=(const Sabotage&) = delete;
+
   // Counts a request that uses this buffer and this NIC. Returns true if its
   // token has to be a bad one. Every NIC has its own share of them.
   bool Next(const char* buffer, size_t nic) {
@@ -55,6 +59,10 @@ class Sabotage {
     latest_is_bad_[buffer] = is_bad;
     return is_bad;
   }
+
+  // Returns the number of the next fault, so that the kinds of faults take
+  // turns, whichever buffer has them.
+  size_t NumberOfFault() { return next_fault_++; }
 
   // Has to be called when the engine has accepted the latest request of this
   // buffer.
@@ -96,6 +104,8 @@ class Sabotage {
     int total = 0;
     int bad = 0;
   };
+
+  std::atomic<size_t> next_fault_{0};
 
   // Guards everything below.
   mutable std::mutex mutex_;
@@ -139,7 +149,7 @@ class FaultyBuffer : public RdmaBuffer {
     }
   }
 
-  std::string Token(uint64_t offset, uint64_t size, size_t nic) override {
+  std::string Token(uint64_t offset, uint64_t size, size_t nic) const override {
     return sabotage_.Next(buffer_, nic) ? BadToken(size, nic)
                                         : good_->Token(offset, size, nic);
   }
@@ -153,8 +163,7 @@ class FaultyBuffer : public RdmaBuffer {
 
   // Returns a token for memory that isn't registered, or only its beginning is.
   std::string BadToken(uint64_t claimed_size, size_t nic) const {
-    static std::atomic<size_t> next_kind{0};
-    const size_t kind = next_kind++ % (partial_.size() + 1);
+    const size_t kind = sabotage_.NumberOfFault() % (partial_.size() + 1);
     std::string token = revoked_[nic];
     if (kind < partial_.size()) {
       const Part& part = partial_[kind];

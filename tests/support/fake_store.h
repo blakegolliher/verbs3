@@ -173,6 +173,8 @@ class ClosedPort {
  public:
   // Throws Error.
   ClosedPort();
+  ClosedPort(const ClosedPort&) = delete;
+  ClosedPort& operator=(const ClosedPort&) = delete;
 
   // Returns what S3Connection and Engine need to try it.
   S3Config Config() const;

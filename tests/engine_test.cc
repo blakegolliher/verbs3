@@ -135,6 +135,8 @@ class LateServer {
   // The NIC must outlive this.
   LateServer(Transfer transfer, FakeNic* nic)
       : transfer_(transfer), nic_(*nic) {}
+  LateServer(const LateServer&) = delete;
+  LateServer& operator=(const LateServer&) = delete;
 
   Fault Serve(const StoreRequest& request) {
     const std::lock_guard lock(mutex_);

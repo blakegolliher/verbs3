@@ -18,6 +18,8 @@ class FakeHome {
  public:
   // Throws Error.
   FakeHome();
+  FakeHome(const FakeHome&) = delete;
+  FakeHome& operator=(const FakeHome&) = delete;
 
   // Sets an environment variable.
   void Set(const char* name, const std::string& value) const;

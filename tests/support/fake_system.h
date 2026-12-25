@@ -14,6 +14,10 @@ namespace verbs3 {
 // A directory with what sysfs says about the NICs of a machine.
 class FakeSystem {
  public:
+  FakeSystem() = default;
+  FakeSystem(const FakeSystem&) = delete;
+  FakeSystem& operator=(const FakeSystem&) = delete;
+
   // Fills one place of the GID table of a port, and describes the port as one
   // of a common NIC. `gid` is an IPv4 address or a complete GID.
   void AddGid(const std::string& device, int port, int index,

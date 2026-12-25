@@ -17,6 +17,8 @@ namespace verbs3::testing {
 class Registration {
  public:
   Registration(const char* name, void (*function)());
+  Registration(const Registration&) = delete;
+  Registration& operator=(const Registration&) = delete;
 };
 
 // Counts one check, and prints `what` if it failed. Any thread can call it.

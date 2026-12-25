@@ -43,6 +43,8 @@ class RevokedTest {
         rdma_(*target->rdma),
         owned_(*owned),
         path_index_(path_index) {}
+  RevokedTest(const RevokedTest&) = delete;
+  RevokedTest& operator=(const RevokedTest&) = delete;
 
   // Returns true if everything passed. Throws Error, or Interrupted.
   bool Run();

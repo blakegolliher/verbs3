@@ -73,6 +73,8 @@ class Lab {
       store_.Put(key, data);
     }
   }
+  Lab(const Lab&) = delete;
+  Lab& operator=(const Lab&) = delete;
 
   FakeNic& nic() { return nic_; }
   FakeStore& store() { return store_; }

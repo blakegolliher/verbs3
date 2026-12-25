@@ -26,6 +26,8 @@ namespace {
 class Fixture {
  public:
   Fixture() : store_(&nic_), config_(store_.Config()), nics_(1) {}
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
 
   FakeNic& nic() { return nic_; }
   FakeStore& store() { return store_; }

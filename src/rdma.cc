@@ -312,7 +312,8 @@ class VerbsBuffer : public RdmaBuffer {
   VerbsBuffer(const VerbsBuffer&) = delete;
   VerbsBuffer& operator=(const VerbsBuffer&) = delete;
 
-  std::string Token(uint64_t offset, uint64_t size, size_t nic_index) override {
+  std::string Token(uint64_t offset, uint64_t size,
+                    size_t nic_index) const override {
     const bool is_inside = offset <= size_ && size <= size_ - offset;
     if (nic_index >= regions_.size() || size == 0 || size > kMaxTokenBytes ||
         !is_inside) {

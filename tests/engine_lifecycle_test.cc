@@ -290,8 +290,10 @@ std::vector<Cancellation> Cancellations() {
 // Cancels one run, and checks that it ends soon and says why.
 void ExpectInterruption(const Cancellation& cancellation, Engine& engine,
                         FakeStore& store) {
-  store.set_faults([fault = cancellation.fault](
-                       const StoreRequest& /*request*/) { return fault; });
+  // The cancellation outlives the store.
+  store.set_faults([&cancellation](const StoreRequest& /*request*/) {
+    return cancellation.fault;
+  });
   StrictSource source(cancellation.transfer, /*tasks=*/1000, engine.slots(),
                       cancellation.endless_step);
   const InterruptWhen interrupt([&] {

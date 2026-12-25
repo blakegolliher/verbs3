@@ -44,6 +44,8 @@ class Fixture {
     home_.SetKeys();
     directory().Write("file", data_);
   }
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
 
   const TemporaryDirectory& directory() const { return home_.directory(); }
   FakeStore& store() { return store_; }

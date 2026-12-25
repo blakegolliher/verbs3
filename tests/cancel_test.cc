@@ -52,6 +52,8 @@ class CancelSoon {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
           *flag = true;
         }) {}
+  CancelSoon(const CancelSoon&) = delete;
+  CancelSoon& operator=(const CancelSoon&) = delete;
 
  private:
   std::jthread thread_;

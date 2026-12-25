@@ -41,6 +41,8 @@ class Bench {
       : source_({.bucket = "bucket", .key = "x/"}, MakeSetup(capacity)) {
     fake_time = 100;
   }
+  Bench(const Bench&) = delete;
+  Bench& operator=(const Bench&) = delete;
 
   BenchSource& source() { return source_; }
 
