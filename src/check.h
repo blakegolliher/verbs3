@@ -13,19 +13,21 @@
 namespace verbs3 {
 
 struct CheckTarget {
-    const S3Config& s3;
-    const std::vector<Nic>& nics;
-    Rdma& rdma;
-    S3Url parent; // the test object gets a random name below this
-    int verbose = 0;
-    std::string sysfs = "/sys"; // where the counters of the NICs are
+  const S3Config& s3;
+  const std::vector<Nic>& nics;
+  Rdma& rdma;
+  S3Url parent;  // the test object gets a random name below this
+  int verbose = 0;
+  std::string sysfs = "/sys";  // where the counters of the NICs are
 };
 struct CheckResult {
-    int failed = 0;
-    int unknown = 0; // steps that could not be done. So far, only a NIC without counters is a reason for that.
+  int failed = 0;
+  // steps that could not be done. So far, only a NIC without counters is a
+  // reason for that.
+  int unknown = 0;
 };
-// Uploads, checks and downloads one object over one path, and deletes it again. Prints every step. Throws Error if there
-// is no way to go on, and Interrupted.
+// Uploads, checks and downloads one object over one path, and deletes it again.
+// Prints every step. Throws Error if there is no way to go on, and Interrupted.
 CheckResult CheckPath(const CheckTarget& target, size_t path);
 
-} // namespace verbs3
+}  // namespace verbs3

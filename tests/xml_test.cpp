@@ -16,9 +16,9 @@ std::string Value(const std::string& document, const char* child) {
 TEST(ElementsAreFoundWhateverTheirPrefix) {
   EXPECT_EQ(Value("<A><Code>NoSuchKey</Code></A>", "Code"), "NoSuchKey");
   EXPECT_EQ(Value("<A xmlns='u'><Code>x</Code></A>", "Code"), "x");
-  EXPECT_EQ(Value("<s:A xmlns:s=\"u\" a = 'b>' ><s:Code >x</s:Code ></s:A>",
-                  "Code"),
-            "x");
+  EXPECT_EQ(
+      Value("<s:A xmlns:s=\"u\" a = 'b>' ><s:Code >x</s:Code ></s:A>", "Code"),
+      "x");
   EXPECT_EQ(Value("<A><KeyCount>1</KeyCount><Key>k</Key></A>", "Key"), "k");
   EXPECT_EQ(Value("<A><B><Code>inner</Code></B></A>", "Code"), "");
   EXPECT_EQ(Value("<A><Code/><Code>second</Code></A>", "Code"), "");
@@ -43,14 +43,38 @@ TEST(TextIsDecoded) {
 }
 
 TEST(BrokenDocumentsHaveNoRoot) {
-  for (const char* text :
-       {"", " ", "text", "<", "<A", "<A>", "<A><B></A>", "<A></B>", "<A></A",
-        "<A/", "<A></A><B/>", "<A/>text", "x<A/>", "< A/>", "<A></ A>",
-        "<A b/>", "<A b=c/>", "<A b='c/>", "<A b='c'd='e'/>", "<A><!-- </A>",
-        "<?xml <A/>", "<A><![CDATA[</A>", "<A>&unknown;</A>", "<A>&lt</A>",
-        "<A>&#;</A>", "<A>&#0;</A>", "<A>&#xD800;</A>", "<A>&#x110000;</A>",
-        "<A>&#99999999999;</A>", "<A>&#12x;</A>", "<!DOCTYPE A><A/>",
-        "<a:A></b:A>"}) {
+  for (const char* text : {"",
+                           " ",
+                           "text",
+                           "<",
+                           "<A",
+                           "<A>",
+                           "<A><B></A>",
+                           "<A></B>",
+                           "<A></A",
+                           "<A/",
+                           "<A></A><B/>",
+                           "<A/>text",
+                           "x<A/>",
+                           "< A/>",
+                           "<A></ A>",
+                           "<A b/>",
+                           "<A b=c/>",
+                           "<A b='c/>",
+                           "<A b='c'd='e'/>",
+                           "<A><!-- </A>",
+                           "<?xml <A/>",
+                           "<A><![CDATA[</A>",
+                           "<A>&unknown;</A>",
+                           "<A>&lt</A>",
+                           "<A>&#;</A>",
+                           "<A>&#0;</A>",
+                           "<A>&#xD800;</A>",
+                           "<A>&#x110000;</A>",
+                           "<A>&#99999999999;</A>",
+                           "<A>&#12x;</A>",
+                           "<!DOCTYPE A><A/>",
+                           "<a:A></b:A>"}) {
     if (ParseXml(text)) {
       EXPECT_EQ(std::string(text), "refused");
     } else {

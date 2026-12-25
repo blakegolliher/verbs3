@@ -65,7 +65,8 @@ TEST(EveryGapOfAPacketIsNoticed) {
 // W06.02: the distance to the last sample depends on the size of the download.
 TEST(EveryGapIsNoticedInDownloadsOfAnySize) {
   size_t unnoticed = 0;
-  for (size_t size = 1024; size <= 3 * 1024 + 64; size += size % 1024 < 64 ? 1 : 7) {
+  for (size_t size = 1024; size <= 3 * 1024 + 64;
+       size += size % 1024 < 64 ? 1 : 7) {
     unnoticed += Download(size).CountUnnoticedGaps(1024);
   }
   for (const size_t misalignment : {1, 7, 8, 63}) {
@@ -77,8 +78,9 @@ TEST(EveryGapIsNoticedInDownloadsOfAnySize) {
 }
 
 TEST(CompleteAndEmptyDownloadsAreToldApart) {
-  for (const size_t size : {1, 2, 7, 8, 9, 15, 16, 17, 23, 24, 1007, 1008, 1015,
-                            1016, 1023, 1024, 1025, 4095, 4096, 4097, 100001}) {
+  for (const size_t size :
+       {1,    2,    7,    8,    9,    15,   16,   17,   23,   24,    1007,
+        1008, 1015, 1016, 1023, 1024, 1025, 4095, 4096, 4097, 100001}) {
     EXPECT(!Download(size).Notices(0, 0));
     EXPECT(Download(size).Notices(0, size));
   }
@@ -116,7 +118,8 @@ TEST(RandomDataIsNotMistakenForMissingData) {
       const uint64_t seed = StampBuffer(buffer.data(), buffer.size());
       std::memcpy(buffer.data(), data.data(), start);
       std::memcpy(&buffer[0] + end, &data[0] + end, data.size() - end);
-      missed += UnchangedStamps(buffer.data(), buffer.size(), seed) == 0 ? 1 : 0;
+      missed +=
+          UnchangedStamps(buffer.data(), buffer.size(), seed) == 0 ? 1 : 0;
     }
   }
   EXPECT_EQ(missed, 0u);

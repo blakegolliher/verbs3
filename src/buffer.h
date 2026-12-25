@@ -15,54 +15,67 @@ namespace verbs3 {
 
 inline constexpr size_t kHugePage = 2 * 1024 * 1024;
 
-// Zeroed memory of its own, of huge pages if there are any. The size must be a multiple of kHugePage.
+// Zeroed memory of its own, of huge pages if there are any. The size must be a
+// multiple of kHugePage.
 class Mapping {
-public:
-    explicit Mapping(size_t size); // throws Error
-    ~Mapping();
-    Mapping(const Mapping&) = delete;
-    Mapping& operator=(const Mapping&) = delete;
+ public:
+  explicit Mapping(size_t size);  // throws Error
+  ~Mapping();
+  Mapping(const Mapping&) = delete;
+  Mapping& operator=(const Mapping&) = delete;
 
-    char* data() const { return start_; }
-    size_t size() const { return length_; }
-    bool HasHugePages() const { return huge_; }
+  char* data() const { return start_; }
+  size_t size() const { return length_; }
+  bool HasHugePages() const { return huge_; }
 
-    // Gives the memory back but keeps the addresses until the program ends: nothing else gets them, and every access
-    // fails. Throws Error if that isn't possible, and changes nothing then.
-    void ReserveAddresses();
+  // Gives the memory back but keeps the addresses until the program ends:
+  // nothing else gets them, and every access fails. Throws Error if that isn't
+  // possible, and changes nothing then.
+  void ReserveAddresses();
 
-private:
-    char* start_ = nullptr; // null: only the addresses are left, or nothing
-    const size_t length_;
-    bool huge_ = true;
+ private:
+  char* start_ = nullptr;  // null: only the addresses are left, or nothing
+  const size_t length_;
+  bool huge_ = true;
 };
 
-// A server that got a token may read or write the buffer until its registration ends, also long after the client gave
-// up on the request. So there are two ways to end a buffer:
+// A server that got a token may read or write the buffer until its registration
+// ends, also long after the client gave up on the request. So there are two
+// ways to end a buffer:
 // - The destructor is for a buffer that no server can still use.
-// - Retire() is for the buffer of a failed or abandoned RDMA request. Ending the registration alone isn't enough: the
-//   NIC may give the same key to the next one, and the system the same address to the next buffer. Then the old token
-//   would be valid again, for somebody else's data. So the addresses stay reserved.
+// - Retire() is for the buffer of a failed or abandoned RDMA request. Ending
+//   the registration alone isn't enough: the NIC may give the same key to the
+//   next one, and the system the same address to the next buffer. Then the old
+//   token would be valid again, for somebody else's data. So the addresses stay
+//   reserved.
 class TransferBuffer {
-public:
-    TransferBuffer(size_t size, Rdma* rdma); // null: only for HTTP. Throws Error.
+ public:
+  // null: only for HTTP. Throws Error.
+  TransferBuffer(size_t size, Rdma* rdma);
 
-    // How much of a buffer each NIC registers: all of it, or as much as a token can describe
-    static size_t RegisteredBytes(size_t size) { return std::min<size_t>(size, kMaxTokenBytes); }
+  // How much of a buffer each NIC registers: all of it, or as much as a token
+  // can describe
+  static size_t RegisteredBytes(size_t size) {
+    return std::min<size_t>(size, kMaxTokenBytes);
+  }
 
-    char* data() const { return memory_.data(); }
-    bool HasHugePages() const { return memory_.HasHugePages(); }
-    std::string Token(size_t size, size_t nic) const { return registration_->Token(0, size, nic); }
+  char* data() const { return memory_.data(); }
+  bool HasHugePages() const { return memory_.HasHugePages(); }
+  std::string Token(size_t size, size_t nic) const {
+    return registration_->Token(0, size, nic);
+  }
 
-    // Throws Error if a late access can't be ruled out. The buffer then stays as it is until the program ends.
-    static void Retire(std::unique_ptr<TransferBuffer> buffer);
+  // Throws Error if a late access can't be ruled out. The buffer then stays as
+  // it is until the program ends.
+  static void Retire(std::unique_ptr<TransferBuffer> buffer);
 
-private:
-    static void Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept;
+ private:
+  static void Abandon(std::unique_ptr<TransferBuffer> buffer) noexcept;
 
-    Mapping memory_;
-    std::unique_ptr<RdmaBuffer> registration_; // below the memory, so that it ends first
-    TransferBuffer* next_abandoned_ = nullptr;
+  Mapping memory_;
+  // below the memory, so that it ends first
+  std::unique_ptr<RdmaBuffer> registration_;
+  TransferBuffer* next_abandoned_ = nullptr;
 };
 
-} // namespace verbs3
+}  // namespace verbs3

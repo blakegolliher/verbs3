@@ -10,39 +10,46 @@
 
 namespace verbs3 {
 
-// Everything that changes when somebody changes a file or puts another one in its place
+// Everything that changes when somebody changes a file or puts another one in
+// its place
 struct FileState {
-    uint64_t size = 0;
-    timespec modified{};
-    timespec changed{}; // unlike the time above, nobody can set this one
-    uint64_t device = 0, inode = 0;
+  uint64_t size = 0;
+  timespec modified{};
+  timespec changed{};  // unlike the time above, nobody can set this one
+  uint64_t device = 0, inode = 0;
 
-    bool SameContent(const FileState& other) const; // as far as size and time can tell
-    bool operator==(const FileState& other) const;
+  // as far as size and time can tell
+  bool SameContent(const FileState& other) const;
+  bool operator==(const FileState& other) const;
 };
-FileState StateOf(const std::string& path); // follows symlinks. Throws Error, like the next one.
+// follows symlinks. Throws Error, like the next one.
+FileState StateOf(const std::string& path);
 FileState StateOf(int fd, const std::string& path);
 
-// Small, because a directory can have millions of them, and most of them may be skipped
+// Small, because a directory can have millions of them, and most of them may be
+// skipped
 struct LocalFile {
-    std::string name;
-    FileState state; // when somebody looked last
+  std::string name;
+  FileState state;  // when somebody looked last
 };
 
-// Where the files come from and go to: from `directory` + name to the key `to.key` + name
+// Where the files come from and go to: from `directory` + name to the key
+// `to.key` + name
 struct FileSet {
-    std::string directory;
-    std::vector<LocalFile> files; // sorted by name
+  std::string directory;
+  std::vector<LocalFile> files;  // sorted by name
 
-    std::string PathOf(const LocalFile& f) const { return directory + f.name; }
-    LocalFile* Find(const std::string& name); // null: there is none
+  std::string PathOf(const LocalFile& f) const { return directory + f.name; }
+  LocalFile* Find(const std::string& name);  // null: there is none
 };
 
 struct Directory {
-    FileSet content;
-    std::vector<std::string> skipped; // everything that isn't a regular file, with the reason
+  FileSet content;
+  // everything that isn't a regular file, with the reason
+  std::vector<std::string> skipped;
 };
-// Reads the whole tree, without following symlinks. Throws Error or Interrupted.
+// Reads the whole tree, without following symlinks. Throws Error or
+// Interrupted.
 Directory ReadDirectory(const std::string& path);
 
-} // namespace verbs3
+}  // namespace verbs3

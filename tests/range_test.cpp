@@ -11,14 +11,32 @@ namespace {
 TEST(ContentRangesMustBeCompleteAndPossible) {
   EXPECT(ParseContentRange("bytes 0-0/1") == (ContentRange{0, 0, 1}));
   EXPECT(ParseContentRange("bytes 5-9/10") == (ContentRange{5, 9, 10}));
-  EXPECT(ParseContentRange("bytes 0-18446744073709551614/18446744073709551615") ==
-         (ContentRange{0, UINT64_MAX - 1, UINT64_MAX}));
+  EXPECT(
+      ParseContentRange("bytes 0-18446744073709551614/18446744073709551615") ==
+      (ContentRange{0, UINT64_MAX - 1, UINT64_MAX}));
   for (const char* text :
-       {"", "bytes", "bytes ", "bytes 5-9", "bytes 5-9/", "bytes 5-9/*",
-        "bytes */10", "bytes -9/10", "bytes 5-/10", "bytes 9-5/10",
-        "bytes 5-10/10", "bytes  5-9/10", "bytes 5 - 9/10", "bytes 5-9/10 ",
-        "bytes 5-9/10x", "bytes +5-9/10", "bytes=5-9/10", "items 5-9/10",
-        "5-9/10", "bytes 5/9-10", "bytes 5-9-9/10", "bytes 5-9/10/10",
+       {"",
+        "bytes",
+        "bytes ",
+        "bytes 5-9",
+        "bytes 5-9/",
+        "bytes 5-9/*",
+        "bytes */10",
+        "bytes -9/10",
+        "bytes 5-/10",
+        "bytes 9-5/10",
+        "bytes 5-10/10",
+        "bytes  5-9/10",
+        "bytes 5 - 9/10",
+        "bytes 5-9/10 ",
+        "bytes 5-9/10x",
+        "bytes +5-9/10",
+        "bytes=5-9/10",
+        "items 5-9/10",
+        "5-9/10",
+        "bytes 5/9-10",
+        "bytes 5-9-9/10",
+        "bytes 5-9/10/10",
         "bytes 0-18446744073709551616/18446744073709551617"}) {
     EXPECT(!ParseContentRange(text));
   }
@@ -26,7 +44,8 @@ TEST(ContentRangesMustBeCompleteAndPossible) {
 
 class RangeReply {
  public:
-  RangeReply(long status, const std::string& interval, const std::string& etag) {
+  RangeReply(long status, const std::string& interval,
+             const std::string& etag) {
     response_.status = status;
     if (!interval.empty()) {
       response_.headers["content-range"] = interval;

@@ -11,4 +11,4 @@ int RunCp(const Options& opt);
 int RunSync(const Options& opt);
 int RunBench(const Options& opt);
 
-} // namespace verbs3
+}  // namespace verbs3

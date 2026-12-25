@@ -6,9 +6,10 @@
 namespace verbs3 {
 
 struct S3Url {
-    std::string bucket, key;
+  std::string bucket, key;
 };
-S3Url ParseS3Url(const std::string& url);    // throws Error
-S3Url ParseS3Prefix(const std::string& url); // the same, but the key is empty or ends with '/'
+S3Url ParseS3Url(const std::string& url);  // throws Error
+// the same, but the key is empty or ends with '/'
+S3Url ParseS3Prefix(const std::string& url);
 
-} // namespace verbs3
+}  // namespace verbs3

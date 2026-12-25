@@ -369,7 +369,7 @@ StoreReply FakeStore::Get(const StoreRequest& request, const Fault& fault) {
     reply.body = data.substr(first, last - first + 1);
     reply.headers["Content-Range"] =
         StrFormat("bytes %llu-%llu/%zu", first, first + reply.body.size() - 1,
-             data.size());
+                  data.size());
   }
   const auto token = request.headers.find("x-amz-rdma-token");
   TokenInfo info;

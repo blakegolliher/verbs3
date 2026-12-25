@@ -57,7 +57,7 @@ void AddTwoNics(FakeSystem& system) {
 
 std::string Identity(const Nic& nic) {
   return StrFormat("%s/%d/%d %s %s", nic.ibdev.c_str(), nic.port, nic.gid_index,
-              nic.netdev.c_str(), nic.ipv4.c_str());
+                   nic.netdev.c_str(), nic.ipv4.c_str());
 }
 
 // ---- Which NICs there are ----

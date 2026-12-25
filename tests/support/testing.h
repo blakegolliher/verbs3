@@ -43,18 +43,17 @@ std::string ErrorOf(const std::function<void()>& function);
 
 #define EXPECT(condition) \
   ::verbs3::testing::Report((condition), __FILE__, __LINE__, #condition)
-#define EXPECT_EQ(got, want)                                             \
-  ::verbs3::testing::ExpectEqual((got), (want), __FILE__, __LINE__,      \
+#define EXPECT_EQ(got, want)                                        \
+  ::verbs3::testing::ExpectEqual((got), (want), __FILE__, __LINE__, \
                                  #got " == " #want)
 // Passes if evaluating the statement throws an Error that contains `part`.
-#define EXPECT_ERROR(statement, part)                                        \
-  do {                                                                       \
-    const std::string message_ =                                             \
-        ::verbs3::testing::ErrorOf([&] { statement; });                      \
-    ::verbs3::testing::Report(message_.find(part) != std::string::npos &&    \
-                                  !message_.empty(),                         \
-                              __FILE__, __LINE__,                            \
-                              #statement " fails with '" +                   \
-                                  std::string(part) + "', got: '" +          \
-                                  message_ + "'");                           \
+#define EXPECT_ERROR(statement, part)                                  \
+  do {                                                                 \
+    const std::string message_ =                                       \
+        ::verbs3::testing::ErrorOf([&] { statement; });                \
+    ::verbs3::testing::Report(                                         \
+        message_.find(part) != std::string::npos && !message_.empty(), \
+        __FILE__, __LINE__,                                            \
+        #statement " fails with '" + std::string(part) + "', got: '" + \
+            message_ + "'");                                           \
   } while (false)

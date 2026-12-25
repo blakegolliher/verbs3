@@ -8,15 +8,18 @@
 
 namespace verbs3 {
 
-// The part of XML that S3 uses: elements and text. Attributes are skipped. Namespace prefixes are too, because no
-// answer of S3 has two elements that differ only in them.
+// The part of XML that S3 uses: elements and text. Attributes are skipped.
+// Namespace prefixes are too, because no answer of S3 has two elements that
+// differ only in them.
 struct XmlElement {
-    std::string name; // without the prefix
-    std::string text; // directly in this element, with entities resolved
-    std::vector<XmlElement> children;
+  std::string name;  // without the prefix
+  std::string text;  // directly in this element, with entities resolved
+  std::vector<XmlElement> children;
 
-    const XmlElement* Child(std::string_view child_name) const; // the first one, or null
-    std::string Value(std::string_view child_name) const;       // its text without spaces around it, or ""
+  // the first one, or null
+  const XmlElement* Child(std::string_view child_name) const;
+  // its text without spaces around it, or ""
+  std::string Value(std::string_view child_name) const;
 };
 
 // The root element. Empty unless the whole document is there and well-formed.
@@ -24,4 +27,4 @@ std::optional<XmlElement> ParseXml(std::string_view document);
 
 std::string XmlEscape(std::string_view text);
 
-} // namespace verbs3
+}  // namespace verbs3
