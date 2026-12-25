@@ -59,6 +59,7 @@ class ConnectionSource : public Source {
     }
     task.request.method = "HEAD";
     task.request.bucket = bucket_;
+    // Runs open what is missing, so more isn't worth it.
     task.max_attempts = 2;
     return true;
   }

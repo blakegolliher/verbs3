@@ -37,7 +37,8 @@ namespace {
 
 constexpr uint64_t kPart = 128 * kMib;
 constexpr uint64_t kPage = 4 * kKib;
-constexpr MemoryLimits kPlenty = {1024 * kGib, UINT64_MAX};
+constexpr MemoryLimits kPlenty = {.available = 1024 * kGib,
+                                  .lockable = UINT64_MAX};
 
 // ---- Parts ----
 
@@ -183,31 +184,40 @@ TEST(AutomaticPlansShrinkToTheLockedMemory) {
   BufferDemand demand = MakeDemand(4 * kKib);
   demand.registrations = 1;
   // One buffer per thread stays free, for the one that replaces a failed one.
-  EXPECT_EQ(Shape(demand, {kGib, 8 * kMib}), "1x2");
-  EXPECT_EQ(Shape(demand, {kGib, 3 * kMib}), "1x1");
-  EXPECT_EQ(Shape(demand, {1024 * kGib, 64 * kMib}), "8x2");
-  EXPECT_CONTAINS(PlanBuffers(demand, {kGib, 8 * kMib}).limit, "ulimit -l");
+  EXPECT_EQ(Shape(demand, {.available = kGib, .lockable = 8 * kMib}), "1x2");
+  EXPECT_EQ(Shape(demand, {.available = kGib, .lockable = 3 * kMib}), "1x1");
+  EXPECT_EQ(Shape(demand, {.available = 1024 * kGib, .lockable = 64 * kMib}),
+            "8x2");
+  EXPECT_CONTAINS(
+      PlanBuffers(demand, {.available = kGib, .lockable = 8 * kMib}).limit,
+      "ulimit -l");
   demand.registrations = 2;  // Every NIC locks the memory once more.
-  EXPECT_EQ(Shape(demand, {kGib, 13 * kMib}), "1x2");
-  EXPECT_EQ(Shape(demand, {kGib, 5 * kMib}), "1x1");
+  EXPECT_EQ(Shape(demand, {.available = kGib, .lockable = 13 * kMib}), "1x2");
+  EXPECT_EQ(Shape(demand, {.available = kGib, .lockable = 5 * kMib}), "1x1");
   demand.registrations = 0;  // TCP needs no locked memory.
-  EXPECT_EQ(Shape(demand, {1024 * kGib, 0}), "8x32");
+  EXPECT_EQ(Shape(demand, {.available = 1024 * kGib, .lockable = 0}), "8x32");
 }
 
 TEST(AutomaticPlansUseHalfOfTheMemory) {
   const BufferDemand demand = MakeDemand(kPart);
-  EXPECT_EQ(Shape(demand, {16 * kGib, UINT64_MAX}), "8x8");
-  EXPECT_EQ(Shape(demand, {8 * kGib, UINT64_MAX}), "8x4");
-  EXPECT_EQ(Shape(demand, {kGib, UINT64_MAX}), "3x1");
-  EXPECT_EQ(Shape(demand, {150 * kMib, UINT64_MAX}), "1x1");
-  EXPECT_CONTAINS(PlanBuffers(demand, {8 * kGib, UINT64_MAX}).limit, "memory");
+  EXPECT_EQ(Shape(demand, {.available = 16 * kGib, .lockable = UINT64_MAX}),
+            "8x8");
+  EXPECT_EQ(Shape(demand, {.available = 8 * kGib, .lockable = UINT64_MAX}),
+            "8x4");
+  EXPECT_EQ(Shape(demand, {.available = kGib, .lockable = UINT64_MAX}), "3x1");
+  EXPECT_EQ(Shape(demand, {.available = 150 * kMib, .lockable = UINT64_MAX}),
+            "1x1");
+  EXPECT_CONTAINS(
+      PlanBuffers(demand, {.available = 8 * kGib, .lockable = UINT64_MAX})
+          .limit,
+      "memory");
 }
 
 TEST(WhatTheUserChoseIsKeptOrRefused) {
   BufferDemand demand = MakeDemand(4 * kKib);
   demand.registrations = 1;
   demand.threads = 2;
-  const MemoryLimits tight = {kGib, 8 * kMib};
+  const MemoryLimits tight = {.available = kGib, .lockable = 8 * kMib};
   EXPECT_EQ(Shape(demand, tight), "2x1");
   demand.threads = 3;
   EXPECT_EQ(Shape(demand, tight), "3x1");
@@ -233,11 +243,16 @@ TEST(WhatTheUserChoseIsKeptOrRefused) {
 
 TEST(NothingFitsIntoNoMemory) {
   BufferDemand demand = MakeDemand(1);
-  EXPECT_ERROR(PlanBuffers(demand, {0, UINT64_MAX}), "of memory is available");
-  EXPECT_ERROR(PlanBuffers(demand, {2 * kMib, UINT64_MAX}), "is available");
+  EXPECT_ERROR(PlanBuffers(demand, {.available = 0, .lockable = UINT64_MAX}),
+               "of memory is available");
+  EXPECT_ERROR(
+      PlanBuffers(demand, {.available = 2 * kMib, .lockable = UINT64_MAX}),
+      "is available");
   demand.registrations = 1;
-  EXPECT_ERROR(PlanBuffers(demand, {kGib, 0}), "ulimit -l");
-  EXPECT_ERROR(PlanBuffers(demand, {kGib, 2 * kMib}), "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(demand, {.available = kGib, .lockable = 0}),
+               "ulimit -l");
+  EXPECT_ERROR(PlanBuffers(demand, {.available = kGib, .lockable = 2 * kMib}),
+               "ulimit -l");
 }
 
 // Returns many jobs with every combination of these properties.
@@ -399,7 +414,7 @@ class FailingSource : public Source {
 
 // Runs FailingSource in both directions with a plan for one limit of the locked
 // memory, on a NIC that enforces another one.
-void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
+void RunWithFailures(uint64_t planned_limit, uint64_t real_limit) {
   std::mutex mutex;
   std::map<std::string, int> attempts;
   FakeNic nic;
@@ -417,8 +432,9 @@ void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
   demand.threads = 3;
   demand.registrations = 1;
   EngineConfig config;
-  config.buffer_plan = PlanBuffers(demand, {kGib, planned_limit});
-  config.retry_delay = [](int) { return 0.001; };
+  config.buffer_plan =
+      PlanBuffers(demand, {.available = kGib, .lockable = planned_limit});
+  config.retry_delay = testing::RetryAlmostAtOnce;
   const S3Config s3 = store.Config();
   Engine engine(&s3, config, &nic);
   EXPECT_EQ(engine.slots(), config.buffer_plan.slots());
@@ -431,9 +447,9 @@ void RunFailingJobs(uint64_t planned_limit, uint64_t real_limit) {
 TEST(ReplacingFailedBuffersStaysWithinThePlan) {
   // 9 buffers: 6 are used, and each of the 3 threads can replace one.
   constexpr uint64_t kLimit = 19 * kMib;
-  RunFailingJobs(kLimit, kLimit);
+  RunWithFailures(kLimit, kLimit);
   // The control: with the last 3 missing, a retry finds no memory.
-  EXPECT_ERROR(RunFailingJobs(kLimit, 12 * kMib), "locked");
+  EXPECT_ERROR(RunWithFailures(kLimit, 12 * kMib), "locked");
 }
 
 }  // namespace

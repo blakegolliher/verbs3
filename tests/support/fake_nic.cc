@@ -33,8 +33,8 @@ bool IsTimeToFail(std::atomic<int>& remaining) {
 }
 
 // Returns the IPv4 address of the NIC with this index.
-std::string AddressOfNic(size_t nic) {
-  return "127.0.0." + std::to_string(nic + 1);
+std::string AddressOfNic(size_t nic_index) {
+  return "127.0.0." + std::to_string(nic_index + 1);
 }
 
 }  // namespace
@@ -48,7 +48,8 @@ class FakeNic::Registration : public RdmaBuffer {
   ~Registration() override { End(); }
 
   void Revoke() override;
-  std::string Token(uint64_t offset, uint64_t size, size_t nic) const override;
+  std::string Token(uint64_t offset, uint64_t size,
+                    size_t nic_index) const override;
 
  private:
   // Ends the access, if that didn't happen yet.
@@ -90,8 +91,9 @@ void FakeNic::Registration::Revoke() {
 }
 
 std::string FakeNic::Registration::Token(uint64_t offset, uint64_t size,
-                                         size_t nic) const {
-  if (size == 0 || size > size_ || offset > size_ - size || nic >= kNicCount) {
+                                         size_t nic_index) const {
+  if (size == 0 || size > size_ || offset > size_ - size ||
+      nic_index >= kNicCount) {
     throw Error("no token for such a range or NIC");
   }
   {
@@ -106,7 +108,7 @@ std::string FakeNic::Registration::Token(uint64_t offset, uint64_t size,
   token.size = static_cast<uint32_t>(size);
   token.rkey = key_;
   token.dct_number = 7;
-  token.gid = GidOf(AddressOfNic(nic));
+  token.gid = GidOf(AddressOfNic(nic_index));
   return FormatToken(token);
 }
 

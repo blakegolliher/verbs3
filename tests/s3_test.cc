@@ -152,7 +152,7 @@ TEST(SentRequestIsUnclearAlsoIfItsAddressIsGone) {
   EXPECT(Classify(response) == Answer::kPermanentError);
   response.sent = true;
   EXPECT(Classify(response) == Answer::kUnclear);
-  EXPECT(!Retryable(response, /*used_rdma=*/true));
+  EXPECT(!IsRetryable(response, /*used_rdma=*/true));
 }
 
 // What never left can't have had an effect.

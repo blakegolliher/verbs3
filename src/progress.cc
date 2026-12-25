@@ -16,8 +16,8 @@ namespace verbs3 {
 namespace {
 
 // The seconds between two lines, on a terminal and elsewhere.
-constexpr double kTerminalInterval = 0.25;
-constexpr double kFileInterval = 5;
+constexpr double kTerminalIntervalSeconds = 0.25;
+constexpr double kOtherIntervalSeconds = 5;
 
 // Moves to the start of the line and deletes it.
 constexpr char kStartOver[] = "\r\033[K";
@@ -34,7 +34,8 @@ ProgressLine::ProgressLine(const std::optional<TransferTotals>& totals,
 
 void ProgressLine::Update(uint64_t bytes, size_t files) {
   const double now = Now();
-  const double interval = on_terminal_ ? kTerminalInterval : kFileInterval;
+  const double interval =
+      on_terminal_ ? kTerminalIntervalSeconds : kOtherIntervalSeconds;
   if (!has_totals_ || now - shown_at_ < interval) {
     return;
   }

@@ -116,7 +116,7 @@ const PortCounters* FindPort(const std::vector<PortCounters>& ports,
                              const std::string& name) {
   const auto found = std::find_if(
       ports.begin(), ports.end(),
-      [&name](const PortCounters& port) { return port.port == name; });
+      [&name](const PortCounters& port) { return port.name == name; });
   return found == ports.end() ? nullptr : &*found;
 }
 
@@ -167,8 +167,8 @@ std::vector<PortChanges> ChangesBetween(
     const std::vector<PortCounters>& after) {
   std::vector<PortChanges> changes;
   for (const PortCounters& earlier : before) {
-    const PortCounters* const later = FindPort(after, earlier.port);
-    PortChanges port{earlier.port, {}};
+    const PortCounters* const later = FindPort(after, earlier.name);
+    PortChanges port{earlier.name, {}};
     for (const CounterFile& file : kFiles) {
       const std::optional<uint64_t> old_value = ValueOf(&earlier, file.name);
       const std::optional<uint64_t> new_value = ValueOf(later, file.name);
@@ -191,7 +191,7 @@ std::string CounterText(const std::vector<PortChanges>& changes,
                         const std::string& period) {
   std::string text;
   for (const PortChanges& port : changes) {
-    text += "NIC counters of " + port.port + " for " + period +
+    text += "NIC counters of " + port.name + " for " + period +
             " (whole port, so other traffic counts too):\n";
     if (port.increases.empty()) {
       text += "  none: this NIC doesn't have them\n";

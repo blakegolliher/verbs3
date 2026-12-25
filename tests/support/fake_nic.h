@@ -58,8 +58,8 @@ class FakeNic : public Rdma {
   // How much memory can be registered at the same time, like with `ulimit -l`.
   void set_lock_limit(uint64_t bytes) { lock_limit_ = bytes; }
   // Through this NIC, the server can use any address, whatever is registered.
-  void set_unprotected_nic(size_t nic) {
-    unprotected_nic_ = static_cast<int>(nic);
+  void set_unprotected_nic(size_t nic_index) {
+    unprotected_nic_ = static_cast<int>(nic_index);
   }
 
  private:

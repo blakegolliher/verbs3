@@ -52,6 +52,9 @@ std::string ErrorOf(const std::function<void()>& function);
 // Returns what `function` prints on stdout.
 std::string OutputOf(const std::function<void()>& function);
 
+// For EngineConfig::retry_delay, in tests that don't want to wait.
+inline double RetryAlmostAtOnce(int /*failures*/) { return 0.001; }
+
 // What a test program returns if a test was skipped and none failed.
 inline constexpr int kSkippedExitCode = 77;
 

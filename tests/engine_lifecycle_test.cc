@@ -45,7 +45,8 @@ void WaitUntil(const std::function<bool()>& condition) {
   }
 }
 
-double RetryAlmostAtOnce(int /*failures*/) { return 0.001; }
+using testing::RetryAlmostAtOnce;
+
 double NeverRetry(int /*failures*/) { return kForever; }
 
 // What a slot is busy with.

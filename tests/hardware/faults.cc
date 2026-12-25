@@ -50,9 +50,10 @@ class Sabotage {
 
   // Counts a request that uses this buffer and this NIC. Returns true if its
   // token has to be a bad one. Every NIC has its own share of them.
-  bool Next(const char* buffer, size_t nic) {
+  bool Next(const char* buffer, size_t nic_index) {
     const std::lock_guard lock(mutex_);
-    Requests& requests = requests_[nic];
+    Requests& requests = requests_[nic_index];
+    // Not the first one, so that some requests succeed before.
     const bool is_bad = requests.total % kRequestsPerFault == 2;
     ++requests.total;
     requests.bad += is_bad ? 1 : 0;
@@ -149,9 +150,11 @@ class FaultyBuffer : public RdmaBuffer {
     }
   }
 
-  std::string Token(uint64_t offset, uint64_t size, size_t nic) const override {
-    return sabotage_.Next(buffer_, nic) ? BadToken(size, nic)
-                                        : good_->Token(offset, size, nic);
+  std::string Token(uint64_t offset, uint64_t size,
+                    size_t nic_index) const override {
+    return sabotage_.Next(buffer_, nic_index)
+               ? BadToken(size, nic_index)
+               : good_->Token(offset, size, nic_index);
   }
 
  private:
@@ -162,12 +165,12 @@ class FaultyBuffer : public RdmaBuffer {
   };
 
   // Returns a token for memory that isn't registered, or only its beginning is.
-  std::string BadToken(uint64_t claimed_size, size_t nic) const {
+  std::string BadToken(uint64_t claimed_size, size_t nic_index) const {
     const size_t kind = sabotage_.NumberOfFault() % (partial_.size() + 1);
-    std::string token = revoked_[nic];
+    std::string token = revoked_[nic_index];
     if (kind < partial_.size()) {
       const Part& part = partial_[kind];
-      token = part.registration->Token(/*offset=*/0, part.size, nic);
+      token = part.registration->Token(/*offset=*/0, part.size, nic_index);
     }
     TokenInfo claim = ParseToken(token).value();
     claim.size = static_cast<uint32_t>(claimed_size);
@@ -198,7 +201,7 @@ class FaultyRdma : public Rdma {
                                           static_cast<char*>(data), size,
                                           payload_, nic_count_);
   }
-  int Mtu(size_t nic) const override { return real_.Mtu(nic); }
+  int Mtu(size_t nic_index) const override { return real_.Mtu(nic_index); }
   std::string Describe() const override { return "faulty " + real_.Describe(); }
 
  private:

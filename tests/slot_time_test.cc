@@ -25,8 +25,8 @@ namespace verbs3 {
 namespace {
 
 // The same time twice.
-constexpr double kDelay = 0.06;
 constexpr auto kSleep = std::chrono::milliseconds(60);
+constexpr double kDelaySeconds = std::chrono::duration<double>(kSleep).count();
 constexpr size_t kTasks = 4;
 
 using FillFunction = std::function<void(S3Connection&)>;
@@ -106,7 +106,7 @@ TEST(ReadingFilesIsCounted) {
   setting.on_fill = [](S3Connection& /*control*/) {
     std::this_thread::sleep_for(kSleep);
   };
-  ExpectOnly(Run(setting), &SlotSeconds::files, kTasks * kDelay);
+  ExpectOnly(Run(setting), &SlotSeconds::files, kTasks * kDelaySeconds);
 }
 
 TEST(ControlRequestsAreCounted) {
@@ -117,7 +117,8 @@ TEST(ControlRequestsAreCounted) {
     request.bucket = "bucket";
     request.key = "control";
     control.Run(request);
-    control.Pause(kDelay / 2);  // Between two attempts of such a request.
+    control.Pause(kDelaySeconds /
+                  2);  // Between two attempts of such a request.
   };
   setting.faults = [](const StoreRequest& request) {
     Fault fault;
@@ -126,7 +127,7 @@ TEST(ControlRequestsAreCounted) {
     }
     return fault;
   };
-  ExpectOnly(Run(setting), &SlotSeconds::control, kTasks * kDelay);
+  ExpectOnly(Run(setting), &SlotSeconds::control, kTasks * kDelaySeconds);
 }
 
 TEST(DataRequestsAreCounted) {
@@ -136,13 +137,13 @@ TEST(DataRequestsAreCounted) {
     fault.delay = kSleep;
     return fault;
   };
-  ExpectOnly(Run(setting), &SlotSeconds::data, kTasks * kDelay);
+  ExpectOnly(Run(setting), &SlotSeconds::data, kTasks * kDelaySeconds);
 }
 
 TEST(PausesBeforeAnotherAttemptAreCounted) {
   Setting setting;
   setting.tasks = 1;
-  setting.retry_delay = [](int /*failures*/) { return kDelay; };
+  setting.retry_delay = [](int /*failures*/) { return kDelaySeconds; };
   const auto failures = std::make_shared<std::atomic<int>>(3);
   setting.faults = [failures](const StoreRequest& /*request*/) {
     Fault fault;
@@ -152,7 +153,7 @@ TEST(PausesBeforeAnotherAttemptAreCounted) {
     return fault;
   };
   const RunStats stats = Run(setting);
-  ExpectOnly(stats, &SlotSeconds::backoff, 3 * kDelay);
+  ExpectOnly(stats, &SlotSeconds::backoff, 3 * kDelaySeconds);
   EXPECT_EQ(stats.retries.requests, 1U);
   EXPECT_EQ(stats.retries.retries, 3U);
 }
@@ -163,18 +164,18 @@ TEST(WaitingForAnIoThreadIsCounted) {
   // on a busy machine.
   constexpr int kSlots = 32;
   constexpr int kWaitingSlots = kSlots / 2;
-  static constexpr double kRead = 0.4;
+  static constexpr double kReadSeconds = 0.4;
   Setting setting;
   setting.slots = kSlots;
   setting.tasks = kSlots;
   setting.on_fill = [](S3Connection& /*control*/) {
-    std::this_thread::sleep_for(std::chrono::duration<double>(kRead));
+    std::this_thread::sleep_for(std::chrono::duration<double>(kReadSeconds));
   };
   const RunStats stats = Run(setting);
   EXPECT_EQ(stats.slots, 32U);
-  EXPECT_GE(stats.slot_seconds.queue, kWaitingSlots * kRead * 0.9);
-  EXPECT_GE(stats.slot_seconds.files, kSlots * kRead);
-  EXPECT_LT(stats.slot_seconds.data, kWaitingSlots * kRead);
+  EXPECT_GE(stats.slot_seconds.queue, kWaitingSlots * kReadSeconds * 0.9);
+  EXPECT_GE(stats.slot_seconds.files, kSlots * kReadSeconds);
+  EXPECT_LT(stats.slot_seconds.data, kWaitingSlots * kReadSeconds);
 }
 
 TEST(RunsDoNotAddUp) {
@@ -185,9 +186,9 @@ TEST(RunsDoNotAddUp) {
   Engine engine(&s3, config, nullptr);
   Uploads slow(
       [](S3Connection& /*control*/) { std::this_thread::sleep_for(kSleep); });
-  EXPECT_GE(engine.Run(slow).slot_seconds.files, kTasks * kDelay);
+  EXPECT_GE(engine.Run(slow).slot_seconds.files, kTasks * kDelaySeconds);
   Uploads fast([](S3Connection& /*control*/) {});
-  EXPECT_LT(engine.Run(fast).slot_seconds.files, kDelay);
+  EXPECT_LT(engine.Run(fast).slot_seconds.files, kDelaySeconds);
 }
 
 TEST(TextHasItsUnitAndDenominator) {

@@ -36,7 +36,7 @@ Answer Classify(const S3Response& response);
 
 // Returns true if a data request that failed is worth another attempt. It isn't
 // if the server declines RDMA.
-bool Retryable(const S3Response& response, bool used_rdma);
+bool IsRetryable(const S3Response& response, bool used_rdma);
 
 // What a server says about an object without sending it.
 struct ObjectInfo {

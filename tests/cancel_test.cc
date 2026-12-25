@@ -171,7 +171,7 @@ TEST(RetriesAndRetriedRequestsAreCountedSeparately) {
   const S3Config config = store.Config();
   EngineConfig engine_config;
   engine_config.buffer_plan.request_size = 10;
-  engine_config.retry_delay = [](int /*failures*/) { return 0.001; };
+  engine_config.retry_delay = testing::RetryAlmostAtOnce;
   Engine engine(&config, engine_config, nullptr);
   SingleObject source;
   const RunStats stats = engine.Run(source);

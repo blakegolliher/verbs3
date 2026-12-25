@@ -13,7 +13,7 @@
 namespace verbs3 {
 namespace {
 
-constexpr const char* kUrl = "http://127.0.0.1:9000";
+constexpr char kUrl[] = "http://127.0.0.1:9000";
 
 // Writes the file with the keys.
 void WriteKeys(const FakeHome& home, const std::string& content) {
@@ -27,7 +27,7 @@ void WriteSettings(const FakeHome& home, const std::string& content) {
 
 // Returns what a user gets who gives no profile and no region.
 S3Config LoadWithoutOptions(const std::string& endpoints) {
-  return LoadS3Config(endpoints, /*profile=*/"", /*region=*/"");
+  return LoadS3Config(endpoints, /*profile_option=*/"", /*region=*/"");
 }
 
 // Returns "access key/secret key/session token".
@@ -145,7 +145,7 @@ TEST(NearestRegionWins) {
   const FakeHome home;
   WriteKeys(home, "[default]\naws_access_key_id=a\naws_secret_access_key=s\n");
   const auto expect_region = [](const char* option, const char* region) {
-    EXPECT_EQ(LoadS3Config(kUrl, /*profile=*/"", option).region, region);
+    EXPECT_EQ(LoadS3Config(kUrl, /*profile_option=*/"", option).region, region);
   };
   expect_region("", "us-east-1");
   WriteSettings(home, "[default]\nregion = of-the-file\n");
@@ -168,7 +168,7 @@ TEST(NearestCertificatesWin) {
 
 // ---- Keys ----
 
-constexpr const char* kTwoProfiles =
+constexpr char kTwoProfiles[] =
     "[default]\n"
     "aws_access_key_id = default-access\n"
     "aws_secret_access_key = default-secret\n"

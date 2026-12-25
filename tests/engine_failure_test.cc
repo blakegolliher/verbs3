@@ -40,8 +40,8 @@ constexpr int kThreads = 2;
 constexpr int kConcurrency = 3;
 constexpr size_t kObjects = 12;
 constexpr size_t kSize = 100000;
-// In seconds. No failure may delay the end of a run longer than this.
-constexpr double kSoon = 8;
+// No failure may delay the end of a run longer than this.
+constexpr double kMaxRunSeconds = 8;
 
 // Returns the contents of the object with this number. No two are the same.
 std::string DataOf(size_t object) {
@@ -118,7 +118,7 @@ class Fixture {
     engine_config_.buffer_plan.threads = kThreads;
     engine_config_.buffer_plan.concurrency = kConcurrency;
     engine_config_.buffer_plan.request_size = kSize;
-    engine_config_.retry_delay = [](int /*failures*/) { return 0.001; };
+    engine_config_.retry_delay = testing::RetryAlmostAtOnce;
   }
   Fixture(const Fixture&) = delete;
   Fixture& operator=(const Fixture&) = delete;
@@ -201,7 +201,7 @@ std::string RunWithFailures(Transport transport, const std::string& what,
     error = e.what();
   }
   StopFailing();
-  EXPECT_OR_SAY(Now() - start < kSoon, what + " took too long");
+  EXPECT_OR_SAY(Now() - start < kMaxRunSeconds, what + " took too long");
   fixture.DestroyEngine();
   ExpectNothingLeft(fixture, what);
   return error;

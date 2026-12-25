@@ -93,7 +93,7 @@ int HardwareTestMain(const char* name, const std::function<bool()>& test) {
   if (interrupted) {
     return kInterruptedExitCode;
   }
-  return has_passed ? 0 : 1;
+  return has_passed ? 0 : kFailureExitCode;
 }
 
 }  // namespace verbs3

@@ -59,7 +59,7 @@ class SharedNic : public Rdma {
                                              uint64_t size) override {
     return fake_nic->RegisterBuffer(data, size);
   }
-  int Mtu(size_t nic) const override { return fake_nic->Mtu(nic); }
+  int Mtu(size_t nic_index) const override { return fake_nic->Mtu(nic_index); }
   std::string Describe() const override { return fake_nic->Describe(); }
 };
 

@@ -19,7 +19,7 @@ namespace verbs3 {
 // What the counters of a port said at some moment.
 struct PortCounters {
   // Such as "mlx5_0 port 1".
-  std::string port;
+  std::string name;
   // By the name of the counter. Has only those that this NIC has.
   std::map<std::string, uint64_t> values;
 };
@@ -32,8 +32,8 @@ std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics,
 
 // How much the counters of a port increased.
 struct PortChanges {
-  // The same as PortCounters::port.
-  std::string port;
+  // The same as PortCounters::name.
+  std::string name;
   // By the name of the counter. Amounts of data are in bytes. Nothing means
   // unknown, because the counter was reset, or it was there only once. Counters
   // of 32 bits start again at 0 after their last number. That is taken into

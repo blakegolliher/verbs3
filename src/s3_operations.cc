@@ -262,7 +262,7 @@ Answer Classify(const S3Response& response) {
                                              : Answer::kPermanentError;
 }
 
-bool Retryable(const S3Response& response, bool used_rdma) {
+bool IsRetryable(const S3Response& response, bool used_rdma) {
   switch (response.curl) {
     case CURLE_INTERFACE_FAILED:
     case CURLE_ABORTED_BY_CALLBACK:  // It was cancelled.

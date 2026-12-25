@@ -178,7 +178,7 @@ TEST(LateRdmaReachesNoOtherObject) {
       {"1", "the first"}, {"2", "the second"}, {"3", "the third"}};
   EngineConfig one_slot = MakeSmallConfig();
   one_slot.buffer_plan.concurrency = 1;
-  one_slot.retry_delay = [](int /*failures*/) { return 0.001; };
+  one_slot.retry_delay = testing::RetryAlmostAtOnce;
   for (const Direction direction : {Direction::kUpload, Direction::kDownload}) {
     FakeNic nic;
     LateServer server(direction, &nic);

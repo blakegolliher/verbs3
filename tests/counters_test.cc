@@ -92,11 +92,11 @@ TEST(PortsStayApart) {
   const auto after = ReadCounters(system.Nics(), system.root());
   const auto changes = ChangesBetween(before, after);
   EXPECT_EQ(changes.size(), 3U);
-  EXPECT_EQ(changes.at(0).port, "mlx5_0 port 1");
+  EXPECT_EQ(changes.at(0).name, "mlx5_0 port 1");
   EXPECT_EQ(changes.at(0).increases.at("rx_write_requests").value(), 1U);
-  EXPECT_EQ(changes.at(1).port, "mlx5_0 port 2");
+  EXPECT_EQ(changes.at(1).name, "mlx5_0 port 2");
   EXPECT(!changes.at(1).increases.at("rx_write_requests").has_value());
-  EXPECT_EQ(changes.at(2).port, "mlx5_1 port 1");
+  EXPECT_EQ(changes.at(2).name, "mlx5_1 port 1");
   EXPECT_EQ(changes.at(2).increases.at("rx_write_requests").value(), 33U);
   // One port isn't there any more.
   const auto fewer = ChangesBetween(before, {after.at(0), after.at(2)});
@@ -106,13 +106,13 @@ TEST(PortsStayApart) {
 
 TEST(TextSaysWhatItKnows) {
   PortChanges first;
-  first.port = "mlx5_0 port 1";
+  first.name = "mlx5_0 port 1";
   first.increases = {
       {"port_rcv_data", 3 * kMib}, {"rx_write_requests", 3},
       {"out_of_sequence", 2},      {"np_cnp_sent", 1},
       {"rp_cnp_handled", 0},       {"rx_read_requests", std::nullopt}};
   PortChanges second;
-  second.port = "mlx5_1 port 1";
+  second.name = "mlx5_1 port 1";
   const std::string text = CounterText({first, second}, "this run");
   for (const char* line :
        {"NIC counters of mlx5_0 port 1 for this run", "+3.0 MiB", "+3\n",

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// Whether the answer to a download is about the bytes that it asked for.
 #include "range.h"
 
 #include <cstdint>
 #include <string>
-#include <utility>
 
 #include "protocol.h"
 #include "s3_message.h"
@@ -88,13 +89,18 @@ TEST(RangesOverRdmaNeedTheSameEvidence) {
     const char* interval;
     const char* etag;
   };
+  // How the range arrived.
+  struct Way {
+    int status;
+    Transport transport;
+  };
   for (const auto& [interval, etag] :
        {Case{"", "\"a\""}, Case{"bytes 0-4/20", "\"a\""},
         Case{"bytes 5-10/20", "\"a\""}, Case{"bytes 5-9/21", "\"a\""},
         Case{"bytes 5-9/20", ""}, Case{"bytes 5-9/20", "\"b\""}}) {
     for (const auto& [status, transport] :
-         {std::pair(200, Transport::kRdma), std::pair(206, Transport::kRdma),
-          std::pair(206, Transport::kTcp)}) {
+         {Way{200, Transport::kRdma}, Way{206, Transport::kRdma},
+          Way{206, Transport::kTcp}}) {
       EXPECT(!RangeProblem(WantedRange(), Response(status, interval, etag),
                            transport)
                   .empty());

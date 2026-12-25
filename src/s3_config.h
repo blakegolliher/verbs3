@@ -55,7 +55,8 @@ struct S3Config {
 // Returns the configuration that these command-line options lead to. Each is
 // empty if the user didn't give it. What they leave open comes from the
 // environment and the files of the AWS CLI. Throws Error.
-S3Config LoadS3Config(const std::string& endpoints, const std::string& profile,
+S3Config LoadS3Config(const std::string& endpoints,
+                      const std::string& profile_option,
                       const std::string& region);
 
 }  // namespace verbs3

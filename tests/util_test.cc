@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+//
+// What counts as a number in the answers of a server.
 #include "util.h"
 
 #include <cstdint>
@@ -10,7 +12,7 @@
 namespace verbs3 {
 namespace {
 
-TEST(ByteCountsAreDecimalDigitsAndNothingElse) {
+TEST(NumbersAreDecimalDigitsAndNothingElse) {
   EXPECT(ParseUint64("0") == 0U);
   EXPECT(ParseUint64("0042") == 42U);
   EXPECT(ParseUint64("18446744073709551615") == UINT64_MAX);
