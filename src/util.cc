@@ -53,6 +53,29 @@ std::optional<uint64_t> ParseByteCount(std::string_view s) {
   return n;
 }
 
+std::optional<int> ParseInt(std::string_view text, int min, int max) {
+  int number = 0;
+  const char* const end = text.data() + text.size();
+  const auto [stop, error] = std::from_chars(text.data(), end, number);
+  if (error != std::errc() || stop != end || number < min || number > max) {
+    return std::nullopt;
+  }
+  return number;
+}
+
+std::vector<std::string> Split(const std::string& text, char separator) {
+  std::vector<std::string> parts;
+  size_t start = 0;
+  while (true) {
+    const size_t end = std::min(text.find(separator, start), text.size());
+    parts.push_back(Trim(text.substr(start, end - start)));
+    if (end == text.size()) {
+      return parts;
+    }
+    start = end + 1;
+  }
+}
+
 std::string ToLower(std::string s) {
   for (char& c : s) {
     c = static_cast<char>(tolower(static_cast<unsigned char>(c)));

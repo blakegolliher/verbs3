@@ -15,19 +15,27 @@
 #include <utility>
 
 #include "util.h"
+#include "verbs_loader.h"
 
 namespace verbs3 {
 
 namespace {
 
-// Owns an object of the library. The result of the release function is ignored,
-// as nothing could be done about it.
-template <auto release>
+// Releases an object of the library with the function that this member of
+// VerbsFunctions points to. The result is ignored, as nothing could be done
+// about it.
+template <auto VerbsFunctions::* kRelease>
 struct Releaser {
-  void operator()(auto* object) const { release(object); }
+  void operator()(auto* object) const noexcept { (Verbs().*kRelease)(object); }
 };
-template <class T, auto release>
-using Owned = std::unique_ptr<T, Releaser<release>>;
+template <typename T, auto VerbsFunctions::* kRelease>
+using Owned = std::unique_ptr<T, Releaser<kRelease>>;
+
+using Domain = Owned<ibv_pd, &VerbsFunctions::dealloc_pd>;
+using CompletionQueue = Owned<ibv_cq, &VerbsFunctions::destroy_cq>;
+using ReceiveQueue = Owned<ibv_srq, &VerbsFunctions::destroy_srq>;
+using QueuePair = Owned<ibv_qp, &VerbsFunctions::destroy_qp>;
+using Region = Owned<ibv_mr, &VerbsFunctions::dereg_mr>;
 
 Error NicError(const Nic& nic, const std::string& what, int err = 0) {
   return Error("RDMA NIC " + nic.ibdev + ": " + what +
@@ -48,34 +56,30 @@ auto* Require(const Nic& nic, const std::string& failure, auto function) {
 
 ibv_context* OpenDevice(const Nic& nic) {
   int count = 0;
-  const Owned<ibv_device*, ibv_free_device_list> list(
+  const Owned<ibv_device*, &VerbsFunctions::free_device_list> list(
       Require(nic, "could not list the RDMA devices",
-              [&] { return ibv_get_device_list(&count); }));
+              [&] { return Verbs().get_device_list(&count); }));
   ibv_device** end = list.get() + count;
   ibv_device** device = std::find_if(list.get(), end, [&](auto* d) {
-    return nic.ibdev == ibv_get_device_name(d);
+    return nic.ibdev == Verbs().get_device_name(d);
   });
   if (device == end) {
     throw NicError(nic, "there is no such RDMA device");
   }
-  if (!mlx5dv_is_supported(*device)) {
+  if (!Verbs().is_supported(*device)) {
     throw NicError(nic,
                    "not supported by mlx5. S3 over RDMA takes an "
                    "NVIDIA/Mellanox ConnectX");
   }
   return Require(nic, "could not open the device",
-                 [&] { return ibv_open_device(*device); });
+                 [&] { return Verbs().open_device(*device); });
 }
-
-using Domain = Owned<ibv_pd, ibv_dealloc_pd>;
-using CompletionQueue = Owned<ibv_cq, ibv_destroy_cq>;
-using ReceiveQueue = Owned<ibv_srq, ibv_destroy_srq>;
-using QueuePair = Owned<ibv_qp, ibv_destroy_qp>;
 
 ibv_port_attr QueryPort(const Nic& nic, ibv_context* context) {
   ibv_port_attr port{};
   if (const int err =
-          ibv_query_port(context, static_cast<uint8_t>(nic.port), &port)) {
+          Verbs().query_port(context, static_cast<uint8_t>(nic.port),
+                             reinterpret_cast<_compat_ibv_port_attr*>(&port))) {
     throw NicError(nic, StrFormat("could not query port %d", nic.port), err);
   }
   return port;
@@ -87,8 +91,8 @@ ibv_gid QueryGid(const Nic& nic, ibv_context* context) {
   ibv_gid gid{};
   errno = 0;
   // An unused entry of the table can be read, it is all zeros
-  if (ibv_query_gid(context, static_cast<uint8_t>(nic.port), nic.gid_index,
-                    &gid) != 0 ||
+  if (Verbs().query_gid(context, static_cast<uint8_t>(nic.port), nic.gid_index,
+                        &gid) != 0 ||
       gid.global.interface_id == 0) {
     throw NicError(
         nic,
@@ -122,7 +126,7 @@ QueuePair CreateTarget(const Nic& nic, ibv_context* context, ibv_pd* pd,
   dc_attr.dc_init_attr.dct_access_key = dc_key;
   return QueuePair(
       Require(nic, std::string("could not create") + kDcTarget,
-              [&] { return mlx5dv_create_qp(context, &attr, &dc_attr); }));
+              [&] { return Verbs().create_qp(context, &attr, &dc_attr); }));
 }
 
 // The steps are those of an RC queue pair, without what describes its only
@@ -146,7 +150,7 @@ void ActivateTarget(const Nic& nic, ibv_qp* target, ibv_mtu port_mtu,
   };
   for (const auto& [state, mask] : steps) {
     attr.qp_state = state;
-    if (const int err = ibv_modify_qp(target, &attr, IBV_QP_STATE | mask)) {
+    if (const int err = Verbs().modify_qp(target, &attr, IBV_QP_STATE | mask)) {
       throw NicError(nic, std::string("could not activate") + kDcTarget, err);
     }
   }
@@ -157,10 +161,11 @@ struct Device {
 
   Nic nic;
   int traffic_class;
+  int mtu = 0;
   uint16_t lid = 0;
   ibv_gid gid{};
   // Each of these uses earlier ones, and they are released in reverse order
-  Owned<ibv_context, ibv_close_device> context;
+  Owned<ibv_context, &VerbsFunctions::close_device> context;
   Domain pd;
   CompletionQueue cq;
   ReceiveQueue srq;
@@ -169,25 +174,26 @@ struct Device {
 
 Device::Device(const Nic& n, const RdmaSettings& settings)
     : nic(n),
-      traffic_class(n.traffic_class >= 0 ? n.traffic_class
-                                         : std::max(settings.traffic_class, 0)),
+      traffic_class(
+          n.traffic_class.value_or(std::max(settings.traffic_class, 0))),
       context(OpenDevice(n)) {
   const ibv_port_attr port = QueryPort(nic, context.get());
+  mtu = 128 << port.active_mtu;  // IBV_MTU_256 is 1.
   lid = port.lid;
   gid = QueryGid(nic, context.get());
   pd.reset(Require(nic, "could not allocate a protection domain",
-                   [&] { return ibv_alloc_pd(context.get()); }));
+                   [&] { return Verbs().alloc_pd(context.get()); }));
 
   // The target needs both queues to exist, but RDMA reads and writes don't use
   // them. So they are minimal.
   cq.reset(Require(nic, "could not create a completion queue", [&] {
-    return ibv_create_cq(context.get(), 1, nullptr, nullptr, 0);
+    return Verbs().create_cq(context.get(), 1, nullptr, nullptr, 0);
   }));
   ibv_srq_init_attr srq_attr{};
   srq_attr.attr.max_wr = 1;
   srq_attr.attr.max_sge = 1;
   srq.reset(Require(nic, "could not create a receive queue",
-                    [&] { return ibv_create_srq(pd.get(), &srq_attr); }));
+                    [&] { return Verbs().create_srq(pd.get(), &srq_attr); }));
 
   target = CreateTarget(nic, context.get(), pd.get(), cq.get(), srq.get(),
                         settings.dc_key);
@@ -206,9 +212,7 @@ class Buffer : public RdmaBuffer {
                        IBV_ACCESS_REMOTE_WRITE;
     for (const Device& d : devices) {
       errno = 0;
-      // The parentheses avoid the macro of the same name
-      Owned<ibv_mr, ibv_dereg_mr> region(
-          (ibv_reg_mr)(d.pd.get(), buf, size, access));
+      Region region(Verbs().reg_mr(d.pd.get(), buf, size, access));
       const int err = errno;
       const char* hint =
           err == ENOMEM
@@ -240,7 +244,7 @@ class Buffer : public RdmaBuffer {
 
   void Revoke() override {
     for (; !regions_.empty(); regions_.pop_back()) {
-      const int err = ibv_dereg_mr(regions_.back().get());
+      const int err = Verbs().dereg_mr(regions_.back().get());
       if (err) {
         throw NicError(devices_[regions_.size() - 1].nic,
                        "could not end the access to a buffer", err);
@@ -254,7 +258,7 @@ class Buffer : public RdmaBuffer {
   const std::vector<Device>& devices_;
   const uint64_t addr_, size_;
   // one per device, none after Revoke()
-  std::vector<Owned<ibv_mr, ibv_dereg_mr>> regions_;
+  std::vector<Region> regions_;
 };
 
 class Client : public Rdma {
@@ -271,17 +275,21 @@ class Client : public Rdma {
     return std::make_unique<Buffer>(devices_, buf, size);
   }
 
+  int Mtu(size_t nic) const override { return devices_.at(nic).mtu; }
+
   std::string Describe() const override {
     std::string text;
     for (const Device& d : devices_) {
       std::string why;
-      if (d.nic.traffic_class >= 0) {
+      if (d.nic.traffic_class) {
         why = ", set by the system";
         if (settings_.traffic_class >= 0 &&
             settings_.traffic_class != d.traffic_class) {
           why += StrFormat(", so --traffic-class %d has no effect",
                            settings_.traffic_class);
         }
+      } else if (d.nic.has_unclear_traffic_class) {
+        why = ", but the system sets one that isn't clear";
       } else if (settings_.traffic_class < 0) {
         why = ", the system sets none";
       }
@@ -300,6 +308,8 @@ class Client : public Rdma {
 };
 
 }  // namespace
+
+void RequireRdmaLibraries() { Verbs(); }
 
 std::unique_ptr<Rdma> OpenRdma(const std::vector<Nic>& nics,
                                const RdmaSettings& settings) {

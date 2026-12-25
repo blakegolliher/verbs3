@@ -110,13 +110,12 @@ uint64_t ParseSize(const std::string& text) {
 }
 
 static int ParseNumber(const std::string& text, int min, int max) {
-  const std::optional<uint64_t> number = ParseByteCount(text);  // digits only
-  if (!number || *number < static_cast<uint64_t>(min) ||
-      *number > static_cast<uint64_t>(max)) {
+  const std::optional<int> number = ParseInt(text, min, max);
+  if (!number) {
     throw Error(StrFormat("'%s' is not a whole number from %d to %d",
                           text.c_str(), min, max));
   }
-  return static_cast<int>(*number);
+  return *number;
 }
 
 static uint32_t ParseKey(const std::string& text) {

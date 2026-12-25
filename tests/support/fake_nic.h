@@ -24,6 +24,7 @@ namespace verbs3 {
 class FakeNic : public Rdma {
  public:
   std::unique_ptr<RdmaBuffer> RegisterBuffer(void* buf, uint64_t size) override;
+  int Mtu(size_t) const override { return 4096; }
   std::string Describe() const override { return "fake NIC"; }
 
   // The server's side. Moves what lies within the registration that the token

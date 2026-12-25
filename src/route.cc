@@ -72,9 +72,7 @@ static const Nic& NicNamed(const std::string& name,
 std::vector<Nic> NicsNamed(const std::string& list,
                            const std::vector<Nic>& available) {
   std::vector<Nic> nics;
-  for (size_t pos = 0; pos <= list.size();) {
-    const size_t comma = std::min(list.find(',', pos), list.size());
-    const std::string name = Trim(list.substr(pos, comma - pos));
+  for (const std::string& name : Split(list, ',')) {
     const Nic& nic = NicNamed(name, available);
     const bool again = std::any_of(nics.begin(), nics.end(), [&](const Nic& n) {
       return SamePort(n, nic) && n.ipv4 == nic.ipv4;
@@ -84,7 +82,6 @@ std::vector<Nic> NicsNamed(const std::string& list,
                   ") is there twice");
     }
     nics.push_back(nic);
-    pos = comma + 1;
   }
   return nics;
 }

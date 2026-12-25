@@ -110,7 +110,8 @@ endforeach()
 
 # Offline tests with a fake store and a fake NIC
 add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_store.cc
-  tests/support/locked_memory.cc tests/support/temporary_directory.cc tests/support/testing_main.cc)
+  tests/support/fake_system.cc tests/support/locked_memory.cc tests/support/temporary_directory.cc
+  tests/support/testing_main.cc)
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
@@ -132,6 +133,7 @@ set(TESTS
   protocol_test
   range_test
   rdma_commands_test
+  rdma_test
   route_test
   s3_test
   signing_test
@@ -155,6 +157,20 @@ foreach(t ${TESTS})
   target_link_libraries(${t} PRIVATE hardware_tests test_support)
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+# Stand-ins for the two RDMA libraries. They have the same file names, and rdma_test finds them first.
+add_library(fake_ibverbs SHARED tests/support/fake_ibverbs.cc)
+add_library(fake_mlx5 SHARED tests/support/fake_mlx5.cc)
+set_target_properties(fake_ibverbs PROPERTIES OUTPUT_NAME ibverbs)
+set_target_properties(fake_mlx5 PROPERTIES OUTPUT_NAME mlx5)
+foreach(library fake_ibverbs fake_mlx5)
+  set_target_properties(${library} PROPERTIES SOVERSION 1 LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake_libraries)
+  target_compile_options(${library} PRIVATE ${WARNINGS})
+  target_include_directories(${library} PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+  target_include_directories(${library} SYSTEM PRIVATE ${VERBS_INCLUDE})
+endforeach()
+target_link_libraries(fake_mlx5 PRIVATE fake_ibverbs)
+target_link_libraries(rdma_test PRIVATE fake_mlx5 fake_ibverbs)
 
 set_tests_properties(cancel_test route_test slot_time_test PROPERTIES RUN_SERIAL ON) # they measure short times
 

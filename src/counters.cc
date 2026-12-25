@@ -5,7 +5,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <charconv>
 
 #include "util.h"
 
@@ -39,18 +38,6 @@ constexpr CounterFile kFiles[] = {
 std::string DirectoryOf(const Nic& nic, const std::string& sysfs) {
   return sysfs + "/class/infiniband/" + nic.ibdev + "/ports/" +
          std::to_string(nic.port) + "/";
-}
-
-// Without the unit
-std::optional<uint64_t> ReadNumber(const std::string& file) {
-  const std::string text = ReadLine(file);
-  uint64_t number = 0;
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), number);
-  if (error != std::errc() || end != text.data() + text.size()) {
-    return std::nullopt;
-  }
-  return number;
 }
 
 std::optional<uint64_t> ValueOf(const PortCounters* port,
@@ -96,7 +83,8 @@ std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics,
     directories.push_back(directory);
     ports.push_back({n.ibdev + " port " + std::to_string(n.port), {}});
     lifespan = std::max(
-        lifespan, ReadNumber(directory + "hw_counters/lifespan").value_or(0));
+        lifespan, ParseByteCount(ReadLine(directory + "hw_counters/lifespan"))
+                      .value_or(0));
   }
   if (ports.empty()) {
     return ports;
@@ -108,8 +96,8 @@ std::vector<PortCounters> ReadCounters(const std::vector<Nic>& nics,
       static_cast<useconds_t>(2000 * (std::min<uint64_t>(lifespan, 1000) + 5)));
   for (size_t i = 0; i < ports.size(); i++) {
     for (const CounterFile& f : kFiles) {
-      if (const auto number =
-              ReadNumber(directories[i] + f.directory + "/" + f.name)) {
+      if (const auto number = ParseByteCount(
+              ReadLine(directories[i] + f.directory + "/" + f.name))) {
         ports[i].values[f.name] = *number;
       }
     }

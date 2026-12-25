@@ -140,6 +140,7 @@ class FaultyRdma : public Rdma {
     return std::make_unique<FaultyBuffer>(
         real_, sabotage_, static_cast<char*>(buf), size, payload_, nics_);
   }
+  int Mtu(size_t nic) const override { return real_.Mtu(nic); }
   std::string Describe() const override { return "faulty " + real_.Describe(); }
 
  private:

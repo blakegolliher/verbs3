@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace verbs3 {
 
@@ -28,6 +29,12 @@ std::string HumanBytes(uint64_t n);  // 1048576 -> "1.0 MiB"
 // A number of bytes as a server states it: nothing but decimal digits, and it
 // must fit
 std::optional<uint64_t> ParseByteCount(std::string_view s);
+// Returns the number that `text` is, or nothing if it is anything else or isn't
+// from `min` to `max`.
+std::optional<int> ParseInt(std::string_view text, int min, int max);
+// Returns what is between the separators, without the spaces around it. That is
+// at least one part, which can be empty.
+std::vector<std::string> Split(const std::string& text, char separator);
 std::string ToLower(std::string s);
 std::string Trim(const std::string& s);
 // "" if all are empty

@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace verbs3 {
 
@@ -73,6 +74,10 @@ class DirectoryReader {
   std::unique_ptr<DIR, CloseStream> stream_;
   std::string path_;
 };
+
+// Returns the names in the directory at `path`, sorted. There are none if there
+// is no such directory. Throws Error if it can't be read.
+std::vector<std::string> NamesIn(const std::string& path);
 
 enum class PathType { kMissing, kRegularFile, kDirectory, kOther };
 // Returns what is at `path`, after following symlinks. Throws Error if that is

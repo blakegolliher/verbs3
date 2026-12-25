@@ -7,10 +7,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "util.h"
 
@@ -65,6 +67,19 @@ std::optional<std::string> DirectoryReader::Next() {
       return name;
     }
   }
+}
+
+std::vector<std::string> NamesIn(const std::string& path) {
+  std::vector<std::string> names;
+  if (TypeOf(path) != PathType::kDirectory) {
+    return names;
+  }
+  DirectoryReader reader(OpenAt(AT_FDCWD, path, O_RDONLY | O_DIRECTORY), path);
+  while (const std::optional<std::string> name = reader.Next()) {
+    names.push_back(*name);
+  }
+  std::sort(names.begin(), names.end());
+  return names;
 }
 
 PathType TypeOf(const std::string& path) {

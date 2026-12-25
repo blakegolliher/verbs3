@@ -5,8 +5,9 @@
 #include <sched.h>
 
 #include <algorithm>
-#include <cstdlib>
-#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "route.h"
 #include "util.h"
@@ -19,20 +20,24 @@ static void BindToNode(int node) {
   // Such as "0-63,128-191"
   const std::string list = ReadLine("/sys/devices/system/node/node" +
                                     std::to_string(node) + "/cpulist");
-  cpu_set_t set;
-  CPU_ZERO(&set);
-  for (const char* p = list.c_str(); *p;) {
-    char* end = nullptr;
-    const unsigned long first = strtoul(p, &end, 10);
-    const unsigned long last = *end == '-' ? strtoul(end + 1, &end, 10) : first;
-    for (unsigned long cpu = first; cpu <= last && cpu < CPU_SETSIZE; cpu++) {
-      CPU_SET(cpu, &set);
+  cpu_set_t cpus;
+  CPU_ZERO(&cpus);
+  for (const std::string& range : Split(list, ',')) {
+    const std::vector<std::string> ends = Split(range, '-');
+    const std::optional<int> first = ParseInt(ends.front(), 0, CPU_SETSIZE - 1);
+    const std::optional<int> last = ParseInt(ends.back(), 0, CPU_SETSIZE - 1);
+    if (!first || !last) {
+      return;
     }
-    p = *end == ',' ? end + 1 : end + strlen(end);
+    for (int cpu = *first; cpu <= *last; ++cpu) {
+      CPU_SET(static_cast<size_t>(cpu), &cpus);
+    }
   }
-  if (CPU_COUNT(&set)) {
-    sched_setaffinity(0, sizeof(set), &set);
-  }
+  sched_setaffinity(0, sizeof(cpus), &cpus);
+}
+
+static std::string TextOf(const std::optional<int>& number) {
+  return number ? std::to_string(*number) : "unknown";
 }
 
 void Session::ChooseNics(const Options& opt) {
@@ -59,9 +64,11 @@ Session::Session(const Options& opt)
   try {
     ChooseNics(opt);
     // Before any thread starts or buffer is touched
-    if (std::all_of(nics.begin(), nics.end(),
-                    [&](const Nic& n) { return n.numa == nics[0].numa; })) {
-      BindToNode(nics[0].numa);
+    const std::optional<int> node = nics[0].numa_node;
+    if (node && std::all_of(nics.begin(), nics.end(), [&](const Nic& nic) {
+          return nic.numa_node == node;
+        })) {
+      BindToNode(*node);
     }
   } catch (const Error&) {
     if (use_rdma || !opt.nics.empty()) {
@@ -76,12 +83,17 @@ Session::Session(const Options& opt)
 
 std::string Session::About() const {
   std::string s;
-  for (const Nic& n : nics) {
-    s += StrFormat(
-        "NIC: %s port %d (%s, %s), %s, RDMA MTU %d, Ethernet MTU %d, GID index "
-        "%d, NUMA node %d\n",
-        n.ibdev.c_str(), n.port, n.netdev.c_str(), n.ipv4.c_str(),
-        n.rate.c_str(), n.active_mtu, n.net_mtu, n.gid_index, n.numa);
+  for (size_t i = 0; i < nics.size(); ++i) {
+    const Nic& nic = nics[i];
+    s += StrFormat("NIC: %s port %d (%s, %s), %s, ", nic.ibdev.c_str(),
+                   nic.port, nic.netdev.c_str(), nic.ipv4.c_str(),
+                   nic.rate.empty() ? "unknown rate" : nic.rate.c_str());
+    if (rdma) {
+      s += StrFormat("RDMA MTU %d, ", rdma->Mtu(i));
+    }
+    s += "Ethernet MTU " + TextOf(nic.ethernet_mtu) + ", GID index " +
+         std::to_string(nic.gid_index) + ", NUMA node " +
+         TextOf(nic.numa_node) + "\n";
   }
   return rdma ? s + "RDMA: " + rdma->Describe() + "\n" : s;
 }

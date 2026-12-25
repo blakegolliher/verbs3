@@ -89,9 +89,95 @@ TEST(DetailsComeFromTheChosenPort) {
   Nic nic = system.Nics().at(1);
   ReadDetails(nic, system.root());
   EXPECT_EQ(nic.rate, "200 Gb/sec (4X HDR)");
-  EXPECT_EQ(nic.net_mtu, 9000);
-  EXPECT_EQ(nic.numa, 1);
-  EXPECT_EQ(nic.traffic_class, -1);
+  EXPECT_EQ(nic.ethernet_mtu.value(), 9000);
+  EXPECT_EQ(nic.numa_node.value(), 1);
+  EXPECT(!nic.traffic_class.has_value());
+  EXPECT(!nic.has_unclear_traffic_class);
+}
+
+// Nothing that isn't a number, or that can't be right, may look like one.
+TEST(DetailsThatMakeNoSenseAreUnknown) {
+  for (const char* text : {"", "-1", "x", "1x", "0x1", "1.5", "99999999999"}) {
+    FakeSystem system;
+    AddTwoNics(system);
+    Nic nic = system.Nics().at(0);
+    system.Set("class/infiniband/mlx5_0/device/numa_node", text);
+    system.Set("class/net/ens0/mtu", text);
+    ReadDetails(nic, system.root());
+    EXPECT(!nic.numa_node.has_value());
+    EXPECT(!nic.ethernet_mtu.has_value());
+  }
+}
+
+TEST(MissingDetailsAreUnknown) {
+  FakeSystem system;
+  AddTwoNics(system);
+  Nic nic = system.Nics().at(0);
+  system.Remove("class/infiniband/mlx5_0/device/numa_node");
+  system.Remove("class/net/ens0/mtu");
+  system.Remove("class/infiniband/mlx5_0/ports/1/rate");
+  ReadDetails(nic, system.root());
+  EXPECT(!nic.numa_node.has_value());
+  EXPECT(!nic.ethernet_mtu.has_value());
+  EXPECT_EQ(nic.rate, "");
+}
+
+TEST(TheFirstNumaNodeIsAsGoodAsAnyOther) {
+  FakeSystem system;
+  AddTwoNics(system);
+  Nic nic = system.Nics().at(0);
+  system.Set("class/infiniband/mlx5_0/device/numa_node", "0");
+  ReadDetails(nic, system.root());
+  EXPECT_EQ(nic.numa_node.value_or(-1), 0);
+}
+
+TEST(TrafficClassIsSetOrNotOrUnclear) {
+  const struct {
+    const char* line;
+    std::optional<int> traffic_class;
+    bool is_unclear;
+  } cases[] = {{"", std::nullopt, false},
+               {"something else", std::nullopt, false},
+               {"Global tclass=0", 0, false},
+               {"Global tclass=106", 106, false},
+               {"Global tclass=255", 255, false},
+               {"Global tclass=256", std::nullopt, true},
+               {"Global tclass=-1", std::nullopt, true},
+               {"Global tclass=", std::nullopt, true},
+               {"Global tclass=0x6a", std::nullopt, true}};
+  for (const auto& c : cases) {
+    FakeSystem system;
+    AddTwoNics(system);
+    Nic nic = system.Nics().at(0);
+    system.Set("class/infiniband/mlx5_0/tc/1/traffic_class", c.line);
+    ReadDetails(nic, system.root());
+    EXPECT(nic.traffic_class == c.traffic_class);
+    EXPECT_EQ(nic.has_unclear_traffic_class, c.is_unclear);
+  }
+}
+
+TEST(PortsHaveNumbers) {
+  FakeSystem system;
+  AddTwoNics(system);
+  system.Set("class/infiniband/mlx5_0/ports/other/gids/0", "");
+  system.Set("class/infiniband/mlx5_0/ports/0/gids/0", "");
+  system.Set("class/infiniband/mlx5_0/ports/256/gids/0", "");
+  EXPECT_EQ(system.Nics().size(), 2u);
+}
+
+TEST(OnlyIpv4AddressesInGidsCount) {
+  FakeSystem system;
+  for (const char* gid : {"", "x", "0000:0000:0000:0000:0000:ffff:0a00",
+                          "10.0.0.7", "0000:0000:0000:0000:0000:fffe:0a00:0007",
+                          "0001:0000:0000:0000:0000:ffff:0a00:0007",
+                          "0000:0000:0000:0000:0000:ffff:0a00:00070"}) {
+    system.Set("class/infiniband/mlx5_0/ports/1/gids/0", gid);
+    system.Set("class/infiniband/mlx5_0/ports/1/gid_attrs/types/0", "RoCE v2");
+    EXPECT_EQ(system.Nics().size(), 0u);
+  }
+  system.Set("class/infiniband/mlx5_0/ports/1/gids/0",
+             "0000:0000:0000:0000:0000:ffff:0a00:0007");
+  EXPECT_EQ(system.Nics().at(0).ipv4, "10.0.0.7");
 }
 
 // ---- What the user asks for ----

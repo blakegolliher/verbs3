@@ -3,134 +3,117 @@
 #include "nic.h"
 
 #include <arpa/inet.h>
-#include <infiniband/verbs.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
-#include <filesystem>
+#include <climits>
+#include <string_view>
 
+#include "file.h"
 #include "util.h"
 
 namespace verbs3 {
+namespace {
 
-namespace fs = std::filesystem;
+// The kernel's number for a port, and the size of its GID table, have 8 bits.
+constexpr int kLastPort = 255;
+constexpr int kGidTableSize = 256;
 
-// Ask the kernel which local address it would use, without sending anything.
+std::string DirectoryOf(const std::string& sysfs, const std::string& ibdev) {
+  return sysfs + "/class/infiniband/" + ibdev;
+}
+
+// Returns the IPv4 address in a GID such as
+// "0000:0000:0000:0000:0000:ffff:c000:0205", or nothing if it is another kind.
+std::optional<std::string> AddressInGid(const std::string& gid) {
+  in6_addr address = {};
+  if (inet_pton(AF_INET6, gid.c_str(), &address) != 1 ||
+      !IN6_IS_ADDR_V4MAPPED(&address)) {
+    return std::nullopt;
+  }
+  char ipv4[INET_ADDRSTRLEN];
+  return inet_ntop(AF_INET, &address.s6_addr[12], ipv4, sizeof(ipv4));
+}
+
+// Returns what this entry of the GID table identifies, or nothing if it isn't a
+// RoCE v2 address. The table knows more than the PCI device: it also has the
+// addresses of bonds and VLANs on top of the port.
+std::optional<Nic> NicAt(const std::string& sysfs, const std::string& ibdev,
+                         int port, int gid_index) {
+  const std::string directory =
+      DirectoryOf(sysfs, ibdev) + "/ports/" + std::to_string(port);
+  const std::string entry = std::to_string(gid_index);
+  const std::optional<std::string> ipv4 =
+      AddressInGid(ReadLine(directory + "/gids/" + entry));
+  if (!ipv4 || ReadLine(directory + "/gid_attrs/types/" + entry) != "RoCE v2") {
+    return std::nullopt;
+  }
+  Nic nic;
+  nic.netdev = ReadLine(directory + "/gid_attrs/ndevs/" + entry);
+  nic.ibdev = ibdev;
+  nic.port = port;
+  nic.ipv4 = *ipv4;
+  nic.gid_index = gid_index;
+  return nic;
+}
+
+// Reads a file such as "Global tclass=106", which is empty if the system sets
+// no traffic class. The driver uses it for all RDMA traffic of the port.
+void ReadTrafficClass(const std::string& path, Nic& nic) {
+  constexpr std::string_view kName = "Global tclass=";
+  const std::string line = ReadLine(path);
+  const size_t start = line.find(kName);
+  if (start == std::string::npos) {
+    nic.traffic_class = std::nullopt;
+    nic.has_unclear_traffic_class = false;
+    return;
+  }
+  nic.traffic_class = ParseInt(line.substr(start + kName.size()), 0, 255);
+  nic.has_unclear_traffic_class = !nic.traffic_class.has_value();
+}
+
+}  // namespace
+
 std::string LocalAddressFor(const std::string& server_ip) {
-  sockaddr_in to{};
-  to.sin_family = AF_INET;
-  to.sin_port = htons(80);
-  if (inet_pton(AF_INET, server_ip.c_str(), &to.sin_addr) != 1) {
+  sockaddr_in server = {};
+  server.sin_family = AF_INET;
+  server.sin_port = htons(80);
+  if (inet_pton(AF_INET, server_ip.c_str(), &server.sin_addr) != 1) {
     throw Error("not an IPv4 address: " + server_ip);
   }
-  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  sockaddr_in me{};
-  socklen_t len = sizeof(me);
-  const bool ok =
-      fd >= 0 &&
-      connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0 &&
-      getsockname(fd, reinterpret_cast<sockaddr*>(&me), &len) == 0;
-  if (fd >= 0) {
-    close(fd);
-  }
-  if (!ok) {
+  // Connecting a UDP socket sends nothing, but it chooses the route.
+  const FileDescriptor udp(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+  sockaddr_in local = {};
+  socklen_t size = sizeof(local);
+  if (!udp.is_open() ||
+      connect(udp.get(), reinterpret_cast<const sockaddr*>(&server),
+              sizeof(server)) != 0 ||
+      getsockname(udp.get(), reinterpret_cast<sockaddr*>(&local), &size) != 0) {
     throw Error("no route to " + server_ip);
   }
-  char buf[INET_ADDRSTRLEN];
-  return inet_ntop(AF_INET, &me.sin_addr, buf, sizeof(buf));
+  char address[INET_ADDRSTRLEN];
+  return inet_ntop(AF_INET, &local.sin_addr, address, sizeof(address));
 }
 
-static int ActiveMtu(const std::string& ibdev, int port) {
-  int mtu = 0, n = 0;
-  ibv_device** devs = ibv_get_device_list(&n);
-  for (int i = 0; i < n; i++) {
-    if (ibdev != ibv_get_device_name(devs[i])) {
-      continue;
-    }
-    if (ibv_context* c = ibv_open_device(devs[i])) {
-      ibv_port_attr a{};
-      if (ibv_query_port(c, static_cast<uint8_t>(port), &a) == 0) {
-        mtu = 128 << a.active_mtu;  // IBV_MTU_256 is 1
-      }
-      ibv_close_device(c);
-    }
-  }
-  if (devs) {
-    ibv_free_device_list(devs);
-  }
-  return mtu;
-}
-
-// "Global tclass=106", or empty. The driver then uses it for all RDMA traffic
-// of this port.
-static int SystemTrafficClass(const fs::path& device, int port) {
-  const std::string s =
-      ReadLine(device / "tc" / std::to_string(port) / "traffic_class");
-  const size_t eq = s.find("Global tclass=");
-  return eq == s.npos ? -1 : atoi(s.c_str() + eq + 14);
-}
-
-// Sorted, because the order of a directory means nothing. Empty if there is no
-// such directory.
-static std::vector<fs::path> EntriesOf(const fs::path& directory) {
-  std::error_code ec;
-  std::vector<fs::path> entries;
-  for (const auto& entry : fs::directory_iterator(directory, ec)) {
-    entries.push_back(entry.path());
-  }
-  std::sort(entries.begin(), entries.end());
-  return entries;
-}
-
-// The IPv4 address in a GID such as "0000:0000:0000:0000:0000:ffff:c000:0205",
-// empty if it is something else
-static std::string AddressInGid(const std::string& gid) {
-  unsigned b[4];
-  if (sscanf(gid.c_str(), "0000:0000:0000:0000:0000:ffff:%2x%2x:%2x%2x", b,
-             b + 1, b + 2, b + 3) != 4) {
-    return "";
-  }
-  return StrFormat("%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
-}
-
-std::array<uint8_t, 16> GidOf(const std::string& ipv4) {
-  std::array<uint8_t, 16> gid{};
-  gid[10] = 0xff;
-  gid[11] = 0xff;
-  if (inet_pton(AF_INET, ipv4.c_str(), &gid[12]) != 1) {
-    throw Error("not an IPv4 address: " + ipv4);
-  }
-  return gid;
-}
-
-// The GID table knows more than the PCI device: it also has the addresses of
-// bonds and VLANs on top of the port.
 std::vector<Nic> RoceNics(const std::string& sysfs) {
-  static constexpr int kGidTableSize = 256;
   std::vector<Nic> nics;
-  for (const fs::path& device :
-       EntriesOf(fs::path(sysfs) / "class/infiniband")) {
-    for (const fs::path& port : EntriesOf(device / "ports")) {
-      for (int i = 0; i < kGidTableSize; i++) {
-        const std::string index = std::to_string(i);
-        Nic nic;
-        nic.ipv4 = AddressInGid(ReadLine(port / "gids" / index));
-        if (nic.ipv4.empty() ||
-            ReadLine(port / "gid_attrs/types" / index) != "RoCE v2") {
-          continue;
-        }
-        nic.ibdev = device.filename();
-        nic.port = atoi(port.filename().c_str());
-        nic.gid_index = i;
-        nic.netdev = ReadLine(port / "gid_attrs/ndevs" / index);
-        const bool known =
-            std::any_of(nics.begin(), nics.end(), [&](const Nic& n) {
-              return n.ibdev == nic.ibdev && n.port == nic.port &&
-                     n.ipv4 == nic.ipv4 && n.netdev == nic.netdev;
+  for (const std::string& ibdev : NamesIn(DirectoryOf(sysfs, ""))) {
+    for (const std::string& name :
+         NamesIn(DirectoryOf(sysfs, ibdev) + "/ports")) {
+      const std::optional<int> port = ParseInt(name, 1, kLastPort);
+      if (!port) {
+        continue;
+      }
+      for (int i = 0; i < kGidTableSize; ++i) {
+        const std::optional<Nic> nic = NicAt(sysfs, ibdev, *port, i);
+        const bool is_new =
+            nic && std::none_of(nics.begin(), nics.end(), [&](const Nic& n) {
+              return n.ibdev == nic->ibdev && n.port == nic->port &&
+                     n.ipv4 == nic->ipv4 && n.netdev == nic->netdev;
             });
-        if (!known) {
-          nics.push_back(nic);
+        if (is_new) {
+          nics.push_back(*nic);
         }
       }
     }
@@ -139,14 +122,24 @@ std::vector<Nic> RoceNics(const std::string& sysfs) {
 }
 
 void ReadDetails(Nic& nic, const std::string& sysfs) {
-  const fs::path device = fs::path(sysfs) / "class/infiniband" / nic.ibdev;
-  const std::string numa = ReadLine(device / "device/numa_node");
-  nic.numa = numa.empty() ? -1 : atoi(numa.c_str());
-  nic.rate = ReadLine(device / "ports" / std::to_string(nic.port) / "rate");
-  nic.net_mtu = atoi(
-      ReadLine(fs::path(sysfs) / "class/net" / nic.netdev / "mtu").c_str());
-  nic.active_mtu = ActiveMtu(nic.ibdev, nic.port);
-  nic.traffic_class = SystemTrafficClass(device, nic.port);
+  const std::string device = DirectoryOf(sysfs, nic.ibdev);
+  const std::string port = std::to_string(nic.port);
+  nic.rate = ReadLine(device + "/ports/" + port + "/rate");
+  nic.ethernet_mtu = ParseInt(
+      ReadLine(sysfs + "/class/net/" + nic.netdev + "/mtu"), 1, INT_MAX);
+  // It says -1 if the machine has no such nodes, or doesn't tell.
+  nic.numa_node = ParseInt(ReadLine(device + "/device/numa_node"), 0, INT_MAX);
+  ReadTrafficClass(device + "/tc/" + port + "/traffic_class", nic);
+}
+
+std::array<uint8_t, 16> GidOf(const std::string& ipv4) {
+  std::array<uint8_t, 16> gid = {};
+  gid[10] = 0xff;
+  gid[11] = 0xff;
+  if (inet_pton(AF_INET, ipv4.c_str(), &gid[12]) != 1) {
+    throw Error("not an IPv4 address: " + ipv4);
+  }
+  return gid;
 }
 
 }  // namespace verbs3

@@ -40,6 +40,8 @@ class Rdma {
   // on every NIC
   virtual std::unique_ptr<RdmaBuffer> RegisterBuffer(void* buf,
                                                      uint64_t size) = 0;
+  // Returns the RDMA MTU of this NIC's port in bytes.
+  virtual int Mtu(size_t nic) const = 0;
   virtual std::string Describe() const = 0;
 };
 
