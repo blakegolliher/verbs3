@@ -114,15 +114,43 @@ add_library(test_support STATIC tests/support/fake_nic.cc tests/support/fake_sto
 target_compile_options(test_support PRIVATE ${WARNINGS})
 target_include_directories(test_support PUBLIC ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_support PUBLIC core)
-file(GLOB TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cc) # so that no test can be forgotten here
+set(TESTS
+  arrival_test
+  bench_test
+  cancel_test
+  check_test
+  counters_test
+  engine_failure_test
+  engine_lifecycle_test
+  engine_test
+  file_failure_test
+  hardware_model_test
+  local_files_test
+  memory_limits_test
+  options_test
+  plan_test
+  protocol_test
+  range_test
+  rdma_commands_test
+  route_test
+  s3_test
+  signing_test
+  slot_time_test
+  util_test
+  xml_test)
+# No test can be forgotten here, and none can get lost unnoticed.
+file(GLOB TEST_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/*_test.cc)
+list(TRANSFORM TEST_FILES REPLACE "^.*/([^/]+)\\.cc$" "\\1")
+if(NOT TESTS STREQUAL TEST_FILES)
+  message(FATAL_ERROR "The list of tests isn't what is in tests/:\n  ${TESTS}\n  ${TEST_FILES}")
+endif()
 if(STATIC_DEPS)
   # These replace functions at link time. A static libcurl uses some of them itself, and the old glibc of the container
   # that builds the release has other names for some. They run in every other build.
   list(FILTER TESTS EXCLUDE REGEX "_failure_test")
 endif()
-foreach(source ${TESTS})
-  get_filename_component(t ${source} NAME_WE)
-  add_executable(${t} ${source})
+foreach(t ${TESTS})
+  add_executable(${t} tests/${t}.cc)
   target_compile_options(${t} PRIVATE ${WARNINGS})
   target_link_libraries(${t} PRIVATE hardware_tests test_support)
   add_test(NAME ${t} COMMAND ${t})
@@ -151,6 +179,7 @@ if(NOT STATIC_DEPS)
   # that builds the release has no Python.
   set(Python3_FIND_UNVERSIONED_NAMES FIRST) # the python3 for which the system installs botocore
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  # run.py has the list of what has to be there, and checks it.
   file(GLOB CLI_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/cli/test_*.py)
   foreach(source ${CLI_TESTS})
     get_filename_component(t ${source} NAME_WE)

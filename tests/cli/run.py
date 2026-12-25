@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-"""Runs the command-line tests, several at the same time. Fails also if a test
-is skipped or none is found.
+"""Runs the command-line tests, several at the same time.
+
+A test that is skipped, that succeeds although it is expected to fail, or that
+isn't there is a failure too.
 
 Usage: VERBS3=build/verbs3 python3 tests/cli/run.py [module, class or test ...]
 """
@@ -13,6 +15,34 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+DIRECTORY = Path(__file__).resolve().parent
+
+# Everything that has to be here. This way no test can get lost unnoticed, and
+# none can be forgotten.
+MODULES = [
+    "test_bench",
+    "test_download",
+    "test_interrupt",
+    "test_multipart",
+    "test_options",
+    "test_permissions",
+    "test_plan",
+    "test_runner",
+    "test_scripts",
+    "test_signing",
+    "test_sync",
+    "test_versioning",
+]
+
+
+def wrong_modules():
+    """Returns what is wrong with the list above, one text for each module."""
+    found = {path.stem for path in DIRECTORY.glob("test_*.py")}
+    missing = [name for name in MODULES if name not in found]
+    forgotten = sorted(found - set(MODULES))
+    return ([f"{name}.py is missing" for name in missing] +
+            [f"{name}.py is not in the list of run.py" for name in forgotten])
+
 
 def tests_in(suite):
     for item in suite:
@@ -22,32 +52,74 @@ def tests_in(suite):
             yield item
 
 
-def run(test):
-    """Returns the problems of this test, and prints one line."""
+def owner_of_fixture(test):
+    """Returns the name of the module or class whose fixture this test needs.
+
+    If there is no such fixture, returns the name of the test itself.
+    """
+    test_class = type(test)
+    module = sys.modules[test_class.__module__]
+    if hasattr(module, "setUpModule") or hasattr(module, "tearDownModule"):
+        return module.__name__
+    for name in ("setUpClass", "tearDownClass"):
+        method = getattr(test_class, name).__func__
+        if method is not getattr(unittest.TestCase, name).__func__:
+            return f"{module.__name__}.{test_class.__qualname__}"
+    return test.id()
+
+
+def groups_of(tests):
+    """Returns the tests in lists that can run at the same time, by name.
+
+    Tests with a common fixture are in the same list, so that it is set up and
+    torn down once.
+    """
+    groups = {}
+    for test in tests:
+        groups.setdefault(owner_of_fixture(test), []).append(test)
+    return groups
+
+
+def run(name, tests):
+    """Runs these tests in order, prints one line, and returns the problems."""
+    count = len(tests)
     result = unittest.TestResult()
     start = time.monotonic()
-    test.run(result)
-    problems = [text for _, text in result.failures + result.errors]
-    problems += [f"skipped: {reason}" for _, reason in result.skipped]
-    if result.testsRun != 1:
-        problems.append("the test did not run")
+    # The suite takes care of the fixtures. Calling the tests wouldn't.
+    unittest.TestSuite(tests).run(result)
+    problems = [
+        f"{test.id()}\n{text}" for test, text in result.failures + result.errors
+    ]
+    problems += [
+        f"{test.id()}\nskipped: {reason}" for test, reason in result.skipped
+    ]
+    problems += [
+        f"{test.id()}\nsucceeded, but is expected to fail"
+        for test in result.unexpectedSuccesses
+    ]
+    if result.testsRun != count:
+        problems.append(f"{name}\n{result.testsRun} of {count} tests ran")
     outcome = "FAIL" if problems else "ok  "
-    print(f"{outcome}  {test.id()} ({time.monotonic() - start:.1f} s)", flush=True)
-    return [f"{test.id()}\n{text}" for text in problems]
+    print(f"{outcome}  {name} ({time.monotonic() - start:.1f} s)", flush=True)
+    return problems
 
 
 def main(names):
+    problems = wrong_modules()
     loader = unittest.defaultTestLoader
-    here = str(Path(__file__).parent)
-    tests = list(tests_in(loader.loadTestsFromNames(names) if names else loader.discover(here)))
+    tests = list(tests_in(loader.loadTestsFromNames(names or MODULES)))
+    if not tests:
+        problems.append("there are no tests")
+    groups = groups_of(tests)
     # They mostly wait, and each has a store and a directory of its own.
     with ThreadPoolExecutor(min(8, 2 * (os.cpu_count() or 1))) as pool:
-        problems = [problem for found in pool.map(run, tests) for problem in found]
+        for found in pool.map(run, groups.keys(), groups.values()):
+            problems += found
     for problem in problems:
         print(f"\n{problem}")
     print(f"{len(tests)} tests, {len(problems)} problems")
-    sys.exit(0 if tests and not problems else 1)
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
