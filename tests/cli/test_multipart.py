@@ -210,6 +210,13 @@ class Completion(MultipartTest):
                                  "asking again can't help")
                 self.assert_aborted()
 
+    def test_error_without_a_reason(self):
+        self.answer_commits(fake_s3.Reply(body=b"<Error/>"))
+        self.assert_upload_failed(
+            self.upload(), "cannot complete.*key: an error without a code")
+        self.assertEqual(len(self.store.commits()), 1)
+        self.assert_aborted()
+
     def test_permanent_error_with_an_error_status(self):
         self.answer_commits(fake_s3.error(400, "EntityTooSmall", "too small"))
         self.assert_upload_failed(self.upload(),
@@ -404,6 +411,18 @@ class LostAnswers(MultipartTest):
         self.assert_unknown(self.upload())
         self.assertEqual(self.store.objects["key"].data, DATA)
         self.assertEqual(len(self.store.commits()), 2)
+
+    def test_answer_lost_and_then_an_error_without_a_reason(self):
+        """Tests that a missing reason doesn't pass for a success."""
+        for body in (b"<Error/>", b"<Error></Error>",
+                     b"<Error><Code/><Message/></Error>"):
+            with self.subTest(body=body):
+                self.reset()
+                self.answer_commits(fake_s3.NO_ANSWER, fake_s3.Reply(body=body))
+                result = self.upload()
+                self.assert_unknown(result)
+                self.assertIn("an error without a code", result.err)
+                self.assertEqual(self.store.objects["key"].data, OLD)
 
     def test_answer_lost_and_upload_gone_without_a_commit(self):
 

@@ -178,10 +178,11 @@ std::string CompletionDocument(const std::vector<std::string>& etags) {
   return xml + "</CompleteMultipartUpload>";
 }
 
-// Returns why it is unknown whether the upload was completed, or an empty
-// string if it certainly was. Throws Error if it certainly wasn't.
-std::string CompletionDoubt(const Operation& operation,
-                            const std::string& bucket, const std::string& key) {
+// Returns why it is unknown whether the upload was completed, or nothing if it
+// certainly was. Throws Error if it certainly wasn't.
+std::optional<std::string> CompletionDoubt(const Operation& operation,
+                                           const std::string& bucket,
+                                           const std::string& key) {
   if (operation.answer != Answer::kSuccess) {
     // If the upload is gone, that can be the work of an earlier attempt. An
     // object with this name proves nothing: it can be older, even if it has the
@@ -203,7 +204,10 @@ std::string CompletionDoubt(const Operation& operation,
   if (!other && !IsAccessPoint(bucket)) {
     other = Contradiction(operation.document, "Bucket", bucket);
   }
-  return other ? "the server's answer is about '" + *other + "' instead" : "";
+  if (other) {
+    return "the server's answer is about '" + *other + "' instead";
+  }
+  return std::nullopt;
 }
 
 // Asks for one page of a listing. Throws Error that doesn't say what the
@@ -399,11 +403,12 @@ void CompleteUpload(S3Connection& connection, const std::string& bucket,
   request.payload = HttpUpload{document.data(), document.size()};
   const Operation operation =
       Perform(connection, request, "CompleteMultipartUploadResult");
-  const std::string doubt = CompletionDoubt(operation, bucket, key);
-  if (!doubt.empty()) {
+  const std::optional<std::string> doubt =
+      CompletionDoubt(operation, bucket, key);
+  if (doubt) {
     throw OutcomeUnknown("it is unknown whether the multipart upload of " +
                          FormatS3Url(bucket, key) +
-                         " was completed: " + doubt +
+                         " was completed: " + *doubt +
                          ". Check the object before you use it or upload it "
                          "again. The upload ID is " +
                          id);

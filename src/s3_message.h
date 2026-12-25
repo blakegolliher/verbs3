@@ -70,7 +70,7 @@ struct ServerError {
   std::string code;
   std::string message;
 
-  // Returns both for the user.
+  // Returns both for the user, and never an empty string.
   std::string Text() const;
 };
 

@@ -30,7 +30,8 @@ bool UsesRdma(const S3Request& request) {
 }
 
 std::string ServerError::Text() const {
-  return message.empty() ? code : code + ": " + message;
+  const std::string name = code.empty() ? "an error without a code" : code;
+  return message.empty() ? name : name + ": " + message;
 }
 
 std::optional<ServerError> ParseServerError(const std::string& body) {
