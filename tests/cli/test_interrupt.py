@@ -424,6 +424,7 @@ class Bench(InterruptTest):
                 return None
             self.store.perform(request)
             deleted.set()
+            # If it never comes, the test below notices that.
             fake_s3.wait_until(lambda: late[0] in self.store.objects)
             return fake_s3.Reply(204)
 

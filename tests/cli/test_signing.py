@@ -50,7 +50,7 @@ class Signatures(cli_test.CliTest):
 
     def verify(self, request):
         """Records what is wrong with a request, and refuses it then."""
-        _, _, value = request.headers["authorization"].partition(" ")
+        algorithm, _, value = request.headers["authorization"].partition(" ")
         fields = dict(field.strip().split("=", 1) for field in value.split(","))
         signed = fields["SignedHeaders"].split(";")
         host = request.headers["host"]
@@ -67,14 +67,20 @@ class Signatures(cli_test.CliTest):
             reference)
         if expected != fields["Signature"]:
             self.problems.append(f"wrong signature: {request}")
+        if (algorithm, fields["Credential"]) != ("AWS4-HMAC-SHA256",
+                                                 auth.scope(reference)):
+            self.problems.append(f"wrong credential: {request}")
+        if "x-amz-content-sha256" not in signed:
+            self.problems.append(f"no hash of the body: {request}")
         if request.headers.get("x-amz-security-token") != self.token:
             self.problems.append(f"wrong session token: {request}")
         self.problems += [
             f"unsigned header {name}: {request}" for name in request.headers
             if name.startswith("x-amz-") and name not in signed
         ]
-        return fake_s3.error(403,
-                             "SignatureDoesNotMatch") if self.problems else None
+        if not self.problems:
+            return None
+        return fake_s3.error(403, "SignatureDoesNotMatch")
 
     def round_trip(self, key, size, *flags):
         """Uploads and downloads an object.

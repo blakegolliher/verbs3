@@ -54,7 +54,7 @@ class CliTest(unittest.TestCase):
 
     maxDiff = 2000
 
-    def setUp(self):
+    def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = pathlib.Path(directory.name)

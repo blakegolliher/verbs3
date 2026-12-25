@@ -377,12 +377,8 @@ class Start(MultipartTest):
 
     def answer_start(self, body):
         """Answers the request that starts an upload with this document."""
-
-        def hook(request):
-            return fake_s3.Reply(
-                body=body) if "uploads" in request.query else None
-
-        self.store.hook = hook
+        self.store.hook = fake_s3.answer_only(lambda r: "uploads" in r.query,
+                                              fake_s3.Reply(body=body))
 
     def test_answers_without_an_upload_id(self):
         for body in (b"", b"<Other><UploadId>x</UploadId></Other>",

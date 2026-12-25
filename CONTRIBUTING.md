@@ -73,7 +73,9 @@ almost every error ends the command. So verbs3 uses them, with these rules:
 - **The tests have their own small framework** (`tests/support/testing.h`), so that building them needs nothing that
   the program doesn't need. `TEST` and those that start with `EXPECT` are the only macros.
 - **The Python tests have no type annotations.** The modules that they share have them (`cli_test.py`, `fake_s3.py` and
-  the two servers), and `scripts/lint.sh` checks these.
+  the two servers), and `.mypy.ini` makes `scripts/lint.sh` insist on it.
+- **Nested functions in the Python tests.** What the fake store or a running program shall do at a certain moment stands
+  in the test that needs it, also if the function uses nothing of that test but `self`.
 - **Some shell scripts have more than 100 lines.** They mostly start other programs and look at the results, for which a
   shell needs less code than any other language.
 - **Markdown, CMake, YAML and the files for the container** have lines of up to 120 columns. Google has no guide for the

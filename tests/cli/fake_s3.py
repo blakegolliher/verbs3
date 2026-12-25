@@ -34,6 +34,11 @@ BUCKET = "bucket"
 XMLNS = "http://s3.amazonaws.com/doc/2006-03-01/"
 # What a hook returns to close the connection instead of answering.
 NO_ANSWER = object()
+# What a client sends instead of the hash of a body.
+UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD"
+# The limits of S3 for multipart uploads. The size is not for the last part.
+MIN_PART_SIZE = 5 << 20
+MAX_PARTS = 10_000
 # The value of Reply.length for the size of the body.
 SIZE_OF_BODY = object()
 
@@ -93,7 +98,7 @@ class Request:
     body: bytes
     status: int | None = None
 
-    def __str__(self):
+    def __str__(self) -> str:
         query = "&".join(f"{k}={v}" for k, v in self.query.items())
         return f"{self.method} /{self.key}?{query} -> {self.status}"
 
@@ -175,7 +180,7 @@ class FakeS3(http.server.ThreadingHTTPServer):
         """The URL of the server."""
         return f"http://127.0.0.1:{self.server_port}"
 
-    def handle_error(self, request, client_address):
+    def handle_error(self, request: object, client_address: object) -> None:
         # A client may leave at any time.
         if not isinstance(sys.exc_info()[1], ConnectionError):
             self.failures.append(traceback.format_exc())
@@ -289,7 +294,10 @@ class FakeS3(http.server.ThreadingHTTPServer):
             upload = self.uploads.get(request.query["uploadId"])
             if not upload:
                 return error(404, "NoSuchUpload")
-            upload.parts[int(request.query["partNumber"])] = request.body
+            number = int(request.query["partNumber"])
+            if not 1 <= number <= MAX_PARTS:
+                return error(400, "InvalidArgument")
+            upload.parts[number] = request.body
         else:
             headers.update(
                 self._store(request.key, request.body, etag_of(request.body)))
@@ -323,8 +331,11 @@ class FakeS3(http.server.ThreadingHTTPServer):
         if listed != sorted(stored):
             return error(400, "InvalidPart",
                          "A part is missing, unknown or out of order")
+        chosen = [upload.parts[number] for number, _ in listed]
+        if any(len(data) < MIN_PART_SIZE for data in chosen[:-1]):
+            return error(400, "EntityTooSmall")
         del self.uploads[request.query["uploadId"]]
-        data = b"".join(upload.parts[number] for number, _ in listed)
+        data = b"".join(chosen)
         etag = f'{etag_of(data)[:-1]}-{len(listed)}"'
         document = xml("CompleteMultipartUploadResult", ("Bucket", BUCKET),
                        ("Key", request.key), ("ETag", etag))
@@ -354,11 +365,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+    server: FakeS3
 
-    def log_message(self, *args):
+    def log_message(self, *args: object) -> None:
         pass
 
-    def _serve(self):
+    def _serve(self) -> None:
         url = urllib.parse.urlsplit(self.path)
         bucket, _, key = urllib.parse.unquote(
             url.path).lstrip("/").partition("/")
@@ -370,7 +382,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
         headers = {name.lower(): value for name, value in self.headers.items()}
         request = Request(self.command, self.path, key, query, headers, body)
-        if bucket == BUCKET or bucket in self.server.aliases:
+        # Like S3, this comes before everything else.
+        stated = headers.get("x-amz-content-sha256", UNSIGNED_PAYLOAD)
+        if stated not in (UNSIGNED_PAYLOAD, hashlib.sha256(body).hexdigest()):
+            reply = error(400, "XAmzContentSHA256Mismatch")
+        elif bucket == BUCKET or bucket in self.server.aliases:
             reply = self.server.answer(request)
         else:
             reply = error(404, "NoSuchBucket")
@@ -384,7 +400,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     # pylint: disable-next=invalid-name
     do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = _serve
 
-    def _send(self, reply):
+    def _send(self, reply: Reply) -> None:
         self.send_response(reply.status)
         for name, value in reply.headers.items():
             for one in value if isinstance(value, list) else [value]:
@@ -402,6 +418,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(reply.body)
+
+
+def answer_only(matches: Callable[[Request], bool], reply: Any) -> Hook:
+    """Returns a hook that gives this answer to the requests that match."""
+    return lambda request: reply if matches(request) else None
 
 
 def wait_until(condition: Callable[[], Any],

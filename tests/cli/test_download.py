@@ -109,8 +109,8 @@ class ObjectLength(DownloadTest):
 
     def test_success_without_a_body(self):
         self.store.put("key", b"data")
-        self.store.hook = lambda r: fake_s3.Reply(
-            204) if r.method == "GET" else None
+        self.store.hook = fake_s3.answer_only(lambda r: r.method == "GET",
+                                              fake_s3.Reply(204))
         self.assert_refused(self.download(), "0 bytes instead of 4")
 
 
@@ -124,8 +124,8 @@ class WholeObjects(DownloadTest):
         """Starts again, with a store that answers GET with Reply(*reply)."""
         self.store.requests.clear()
         self.target.write_bytes(OLD)
-        self.store.hook = lambda r: fake_s3.Reply(
-            *reply) if r.method == "GET" else None
+        self.store.hook = fake_s3.answer_only(lambda r: r.method == "GET",
+                                              fake_s3.Reply(*reply))
 
     def test_ordinary_replies(self):
         for data in (b"data", b""):

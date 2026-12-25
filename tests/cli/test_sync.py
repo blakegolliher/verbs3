@@ -368,12 +368,8 @@ class Listings(SyncTest):
             page: The document, with a place for each of these.
         """
         body = page.format(more=more, date=date, size=size).encode()
-
-        def hook(request):
-            return fake_s3.Reply(
-                body=body) if "list-type" in request.query else None
-
-        self.store.hook = hook
+        self.store.hook = fake_s3.answer_only(lambda r: "list-type" in r.query,
+                                              fake_s3.Reply(body=body))
 
     def assert_refused(self, reason):
         """Checks what happens if the first or the second listing is bad."""

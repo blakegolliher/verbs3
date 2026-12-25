@@ -102,12 +102,8 @@ class UnknownStatus(VersioningTest):
 
     def assert_useless(self, answer):
         """Checks that this answer about the versioning is no answer."""
-
-        def hook(request):
-            return fake_s3.Reply(
-                body=answer) if "versioning" in request.query else None
-
-        self.store.hook = hook
+        self.store.hook = fake_s3.answer_only(lambda r: "versioning" in r.query,
+                                              fake_s3.Reply(body=answer))
         result = self.bench()
         self.assert_succeeded(result)
         self.assertIn("Note: can't find out", result.out)
@@ -225,7 +221,7 @@ class UnknownStatus(VersioningTest):
 
         self.deny_status(also=cut_off)
         result = self.bench("--concurrency", 1)
-        self.assertNotEqual(result.code, 0)
+        self.assert_failed(result, "PUT s3://bucket/x/verbs3-bench-")
         self.assertEqual(len(self.store.sent("PUT")), 4)
         self.assertEqual(sorted(self.store.versions), sorted(history))
         self.assertNotIn("left", result.err)

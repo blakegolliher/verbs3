@@ -19,6 +19,7 @@ set -uo pipefail
 
 readonly CODE=(packaging scripts src tests)
 
+readonly NEEDED_TOOLS=(cpplint clang-tidy pylint mypy shellcheck)
 # 1 as soon as a check fails.
 failed=0
 
@@ -98,10 +99,7 @@ check_cpp() {
 #   Writes the findings to stdout and stderr.
 check_scripts() {
   find_files '*.py' | xargs -0 pylint || failed=1
-  # Only the tests need botocore, so it can be missing here.
-  find_files '*.py' \
-    | xargs -0 mypy --no-error-summary --ignore-missing-imports \
-      --cache-dir=/dev/null || failed=1
+  find_files '*.py' | xargs -0 mypy || failed=1
   find_files '*.sh' | xargs -0 shellcheck || failed=1
 }
 
