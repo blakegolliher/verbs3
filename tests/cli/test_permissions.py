@@ -4,7 +4,7 @@
 
 import unittest
 
-from cli_test import CliTest, KIB
+from cli_test import CliTest, KIB, MIB
 from fake_s3 import Reply, error
 
 
@@ -52,6 +52,22 @@ class Copy(PermissionTest):
         result = self.tcp("cp", self.file, "s3://bucket/a")
         self.assert_failed(result, "everything was uploaded.*not verified: HEAD s3://bucket/a: HTTP 403")
         self.assertEqual(self.store.objects["a"].data, b"data")
+
+    def test_permission_to_list_parts_is_not_needed(self):
+        """The cleanup looks whether an upload is gone. If it may not look, it aborts it a second time."""
+        self.file.write_bytes(bytes(6 * MIB))
+
+        def hook(request):
+            if request.method == "PUT" and request.query["partNumber"] == "2":
+                return error(403, "AccessDenied", "no second part")
+            if request.method == "GET":
+                return error(403, "AccessDenied", "no lists")
+            return None
+        self.store.hook = hook
+        result = self.tcp("cp", self.file, "s3://bucket/a", "--part-size", "5M")
+        self.assert_failed(result, "aborted the unfinished upload of a\n.*no second part")
+        self.assertEqual(self.store.uploads, {})
+        self.assertEqual(len(self.store.sent("DELETE")), 2)
 
     def test_missing_bucket(self):
         self.store.hook = lambda _: error(404, "NoSuchBucket")

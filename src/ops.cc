@@ -380,9 +380,14 @@ bool AbortUpload(S3Conn& c, const std::string& bucket, const std::string& key,
   for (int i = 0; i < 10 && !c.Cancelled(); i++) {
     S3Request req = MakeRequest("DELETE", bucket, key);
     req.query = {{"uploadId", id}};
-    Perform(c, req);
+    const Operation abort = Perform(c, req);
+    const bool accepted =
+        abort.answer == Answer::kSuccess || abort.response.status == 404;
     req.method = "GET";  // ListParts
-    if (Perform(c, req).response.status == 404) {
+    const long found = Perform(c, req).response.status;
+    // Looking needs a permission of its own. Without it, a second abort has to
+    // be enough.
+    if (found == 404 || (found == 403 && accepted && i > 0)) {
       return true;
     }
     c.Pause(0.2);
