@@ -59,7 +59,7 @@ TEST(EverythingWorks) {
   fixture.store().Put("test/mine", "stays");
   const CheckResult result = fixture.Check();
   EXPECT_EQ(result.failed, 0);
-  EXPECT_EQ(result.unknown, 2);  // There are no counters.
+  EXPECT_EQ(result.unconfirmed, 2);  // There are no counters.
   EXPECT_EQ(fixture.store().objects().size(), 1U);
   EXPECT_EQ(fixture.store().Count("PUT"), 1U);
   EXPECT_EQ(fixture.store().Count("HEAD"), 1U);
@@ -262,7 +262,7 @@ TEST(CountersHaveToMove) {
     });
     const CheckResult result = fixture.Check();
     EXPECT_EQ(result.failed, has_moved ? 0 : 2);
-    EXPECT_EQ(result.unknown, 0);
+    EXPECT_EQ(result.unconfirmed, 0);
   }
 }
 

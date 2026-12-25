@@ -82,7 +82,7 @@ class Sabotage {
 
   // Prints the result of a phase. Returns true if there were faults on every
   // NIC and none was taken for a success.
-  bool Passed(Direction direction, size_t nic_count) const {
+  bool ReportPhase(Direction direction, size_t nic_count) const {
     const std::lock_guard lock(mutex_);
     size_t nics_with_faults = 0;
     for (const auto& [nic, requests] : requests_) {
@@ -299,7 +299,7 @@ bool RunFaultsTest(const TestTarget& target, const FaultsSettings& settings) {
       sabotage.Reset();
       source.Start(direction);
       engine.Run(source);
-      has_passed = sabotage.Passed(direction, nic_count) && has_passed;
+      has_passed = sabotage.ReportPhase(direction, nic_count) && has_passed;
       if (source.accepted() != settings.objects) {
         throw Error(StrFormat("only %zu of %zu objects were moved",
                               source.accepted(), settings.objects));

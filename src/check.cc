@@ -88,7 +88,7 @@ int RunCheck(const Options& options) {
     PrintPath(session, i);
     const CheckResult result = CheckPath(target, i);
     summary.failed += result.failed > 0 ? 1 : 0;
-    summary.unconfirmed += result.unknown > 0 ? 1 : 0;
+    summary.unconfirmed += result.unconfirmed > 0 ? 1 : 0;
     summary.objects_left += result.object_left ? 1 : 0;
   }
   PrintSummary(summary);

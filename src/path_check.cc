@@ -286,7 +286,7 @@ void PathCheck::CheckCounters(Direction direction,
     PrintStep("n/a", step,
               std::string("this NIC doesn't tell: ") +
                   (bytes ? request_name : data_name));
-    ++result_.unknown;
+    ++result_.unconfirmed;
     return;
   }
   AddStep(

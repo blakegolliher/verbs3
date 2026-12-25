@@ -73,7 +73,7 @@ class FileUpload {
   // Empty if there is only one part, or before Begin().
   const std::string& upload_id() const { return upload_id_; }
   // Returns true if nobody knows whether the multipart upload was completed.
-  bool outcome_unknown() const { return outcome_unknown_; }
+  bool is_in_doubt() const { return is_in_doubt_; }
 
   // Opens the file and, if it has several parts, starts a multipart upload. The
   // first slot that comes here does this for all. Throws Error.
@@ -126,7 +126,7 @@ class FileUpload {
 
   std::atomic<uint32_t> parts_left_to_read_;
   std::atomic<uint32_t> parts_left_to_finish_;
-  std::atomic<bool> outcome_unknown_{false};
+  std::atomic<bool> is_in_doubt_{false};
 };
 
 void FileUpload::Begin(S3Connection& control) {
@@ -221,7 +221,7 @@ void FileUpload::Complete(S3Connection& control) {
   try {
     CompleteUpload(control, bucket_, key_, upload_id_, etags_);
   } catch (const OutcomeUnknown&) {
-    outcome_unknown_ = true;
+    is_in_doubt_ = true;
     throw;
   }
 }
@@ -376,7 +376,7 @@ void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
     if (!upload || upload->upload_id().empty()) {
       continue;
     }
-    if (upload->outcome_unknown()) {
+    if (upload->is_in_doubt()) {
       // Another error may have come first, so this has to say everything.
       std::fprintf(stderr,
                    "verbs3: it is unknown whether the upload of s3://%s/%s was "
@@ -441,7 +441,7 @@ RunStats UploadFiles(const Session& session, const FileSet& files,
   }
 }
 
-void VerifyUpload(const std::function<void()>& ask) {
+void AskAfterUpload(const std::function<void()>& ask) {
   try {
     ask();
   } catch (const Interrupted&) {

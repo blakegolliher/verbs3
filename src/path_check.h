@@ -37,7 +37,7 @@ struct CheckResult {
   // Steps with a wrong result.
   int failed = 0;
   // Steps that could not be done, because the NIC has no counters.
-  int unknown = 0;
+  int unconfirmed = 0;
   // True if the test object could not be deleted.
   bool object_left = false;
 };

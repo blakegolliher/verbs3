@@ -38,7 +38,7 @@ std::string StoredSizeProblem(const std::optional<ObjectInfo>& object,
 // Throws Error unless the object that was uploaded is there with this size.
 void CheckStoredSize(const Session& session, const S3Url& url, uint64_t size) {
   std::optional<ObjectInfo> object;
-  VerifyUpload([&] {
+  AskAfterUpload([&] {
     object = HeadObject(*OpenControlConnection(session), url.bucket, url.key);
   });
   // The store has answered. So a wrong size is a failure of the upload, and not

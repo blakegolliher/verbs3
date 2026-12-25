@@ -65,8 +65,8 @@ size_t RemoveUnchanged(FileSet& files, S3Connection& connection,
 
 // Prints every object that is missing or has the wrong size. Returns how many
 // there are. Throws Error or Interrupted.
-size_t CountWrongObjects(const FileSet& files, S3Connection& connection,
-                         const S3Url& to) {
+size_t ReportWrongObjects(const FileSet& files, S3Connection& connection,
+                          const S3Url& to) {
   // By the index of the file. Nothing if there is no such object.
   std::vector<std::optional<uint64_t>> stored_sizes(files.files().size());
   ForEachStoredFile(files, connection, to,
@@ -131,7 +131,7 @@ int RunSync(const Options& options) {
 
   const RunStats stats = UploadFiles(session, files, to);
   size_t wrong = 0;
-  VerifyUpload([&] { wrong = CountWrongObjects(files, *connection, to); });
+  AskAfterUpload([&] { wrong = ReportWrongObjects(files, *connection, to); });
   PrintResult("Uploaded", stats, options.transport, file_count);
   if (wrong > 0) {
     throw Error(

@@ -49,7 +49,7 @@ std::string BenchSource::KeyOf(size_t object) const {
 void BenchSource::StartPhase(Direction direction, double warmup_seconds,
                              double measured_seconds) {
   if (IsUpload()) {  // This is still the phase before.
-    if (issued_ != Ended()) {
+    if (issued_ != Succeeded()) {
       throw Error(
           "not all uploads ended, so it isn't known which objects exist");
     }
@@ -63,7 +63,7 @@ void BenchSource::StartPhase(Direction direction, double warmup_seconds,
   in_use_ = IsUpload() ? capacity_ : written_;
   issued_ = 0;
   for (SlotCounts& slot : counts_) {
-    slot.ended = 0;
+    slot.succeeded = 0;
     slot.measured = 0;
     slot.latencies.Clear();
   }
@@ -71,10 +71,10 @@ void BenchSource::StartPhase(Direction direction, double warmup_seconds,
   deadline_ = start_time_ + measured_seconds;
 }
 
-uint64_t BenchSource::Ended() const {
+uint64_t BenchSource::Succeeded() const {
   uint64_t sum = 0;
   for (const SlotCounts& slot : counts_) {
-    sum += slot.ended;
+    sum += slot.succeeded;
   }
   return sum;
 }
@@ -167,7 +167,7 @@ FinishAction BenchSource::Finish(Task& task, const S3Response& response,
                     : " reported success, but delivered the wrong data"));
   }
   SlotCounts& slot = counts_[task.slot];
-  ++slot.ended;
+  ++slot.succeeded;
   if (time >= start_time_ && time < deadline_) {
     ++slot.measured;
     slot.latencies.Add(response.seconds);

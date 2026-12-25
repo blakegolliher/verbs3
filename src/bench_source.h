@@ -130,7 +130,7 @@ class BenchSource : public Source {
   // cache lines of its own.
   struct alignas(kCacheLineSize) SlotCounts {
     // Requests that succeeded, in all of the phase.
-    uint64_t ended = 0;
+    uint64_t succeeded = 0;
     // The same, but only in the measured time.
     uint64_t measured = 0;
     LatencyHistogram latencies;
@@ -141,7 +141,7 @@ class BenchSource : public Source {
   // Returns true if the current phase uploads.
   bool IsUpload() const { return direction_ == Direction::kUpload; }
   // Returns how many requests of the phase succeeded.
-  uint64_t Ended() const;
+  uint64_t Succeeded() const;
 
   const S3Url url_;
   const size_t capacity_;

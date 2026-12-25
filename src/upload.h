@@ -24,7 +24,7 @@ RunStats UploadFiles(const Session& session, const FileSet& files,
 // Calls `ask`, which asks the store for what it has after an upload. If that
 // fails or is interrupted, throws an Error or Interrupted that says that the
 // upload took place, but isn't verified. So `ask` must not judge the answer.
-void VerifyUpload(const std::function<void()>& ask);
+void AskAfterUpload(const std::function<void()>& ask);
 
 }  // namespace verbs3
 
