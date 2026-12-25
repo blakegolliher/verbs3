@@ -176,6 +176,12 @@ class PathCheck {
   S3Response Send(const std::string& method, const Payload& payload) {
     const S3Request req = MakeRequest(method, payload);
     S3Response r = conn_.Run(req);
+    // The server can close the connection right when a request goes out. Asking
+    // again does no harm if RDMA isn't involved.
+    if (Classify(r) == Answer::kUnclear && !conn_.Cancelled() &&
+        !std::holds_alternative<RdmaTransfer>(payload)) {
+      r = conn_.Run(req);
+    }
     if (target_.verbose > 1) {
       printf("\n%s%s%s\n", r.request_head.c_str(), r.response_head.c_str(),
              r.body.c_str());

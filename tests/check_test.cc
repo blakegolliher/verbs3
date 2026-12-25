@@ -59,6 +59,23 @@ TEST(ObjectIsDeletedAfterAnUploadWithoutAnAnswer) {
   EXPECT(f.store.objects().empty());
 }
 
+// The server can close a connection right when the next request goes out.
+TEST(LostAnswerToAHarmlessRequestIsNoFailure) {
+  for (const char* method : {"HEAD", "GET"}) {
+    auto lost = std::make_shared<std::atomic<bool>>(false);
+    Fault no_answer;
+    no_answer.answer = false;
+    Fixture f;
+    f.store.set_faults([&, lost](const StoreRequest& r) {
+      const bool harmless = r.headers.count("x-amz-rdma-token") == 0;
+      return harmless && r.method == method && !lost->exchange(true) ? no_answer
+                                                                     : Fault{};
+    });
+    EXPECT_EQ(f.Check().failed, 0);
+    EXPECT(*lost);
+  }
+}
+
 // The server can finish an upload after its connection is gone, and also after
 // the object was deleted.
 TEST(ObjectThatAppearsLateIsDeletedToo) {
