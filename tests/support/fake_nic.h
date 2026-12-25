@@ -3,6 +3,8 @@
 //
 // An RDMA NIC for tests without hardware. It keeps a table of registered memory
 // in this process, and FakeStore moves data through it like a real server does.
+// It can stand for several NICs: in the tokens, their addresses are 127.0.0.1,
+// 127.0.0.2 and so on.
 // It says nothing about the behavior or the ordering of real hardware.
 #ifndef VERBS3_TESTS_SUPPORT_FAKE_NIC_H_
 #define VERBS3_TESTS_SUPPORT_FAKE_NIC_H_

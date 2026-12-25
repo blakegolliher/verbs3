@@ -41,6 +41,8 @@ struct Options {
   std::string nics;
   RdmaSettings rdma_settings;
   int verbose = 0;
+  // Where the system describes its NICs. No option, only for tests.
+  std::string sysfs = "/sys";
 
   bool UsesRdma() const { return transport == Transport::kRdma || compare; }
 };

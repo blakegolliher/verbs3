@@ -319,7 +319,7 @@ int RunCheck(const Options& opt) {
   RequireUnversionedBucket(*ControlConnection(session), url.bucket);
 
   const CheckTarget target{session.s3, session.nics, *session.rdma,
-                           url,        opt.verbose,  "/sys"};
+                           url,        opt.verbose,  opt.sysfs};
   size_t bad = 0, unconfirmed = 0, left = 0;
   const size_t n = session.s3.paths.size();
   for (size_t i = 0; i < n; i++) {

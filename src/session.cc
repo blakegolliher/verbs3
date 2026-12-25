@@ -36,7 +36,7 @@ static void BindToNode(int node) {
 }
 
 void Session::ChooseNics(const Options& opt) {
-  const std::vector<Nic> available = RoceNics();
+  const std::vector<Nic> available = RoceNics(opt.sysfs);
   if (opt.nics.empty()) {
     nics = FollowRoutes(s3.paths, available, LocalAddressFor);
   } else {
@@ -44,7 +44,7 @@ void Session::ChooseNics(const Options& opt) {
     s3.paths = PathsThrough(nics, s3.paths);
   }
   for (Nic& n : nics) {
-    ReadDetails(n);
+    ReadDetails(n, opt.sysfs);
   }
 }
 

@@ -40,14 +40,15 @@ class FakeRegistration : public RdmaBuffer {
     End();
   }
 
-  std::string Token(uint64_t offset, uint64_t size, size_t) override {
+  std::string Token(uint64_t offset, uint64_t size, size_t nic) override {
     if (size == 0 || offset + size > size_) {
       throw Error("no token for a range outside of the buffer");
     }
-    static constexpr uint8_t kGid[16] = {0, 0, 0,    0,    0,   0, 0, 0,
-                                         0, 0, 0xff, 0xff, 127, 0, 0, 1};
+    const uint8_t last = static_cast<uint8_t>(nic + 1);
+    const uint8_t gid[16] = {0, 0, 0,    0,    0,   0, 0, 0,
+                             0, 0, 0xff, 0xff, 127, 0, 0, last};
     return FormatToken(address_ + offset, static_cast<uint32_t>(size), key_, 0,
-                       7, kGid);
+                       7, gid);
   }
 
  private:

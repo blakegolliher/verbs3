@@ -61,12 +61,11 @@ RunStats RunTransfer(const Options& opt, const Session& s, Engine& engine,
   if (!opt.verbose) {
     return engine.Run(source, progress);
   }
-  const std::vector<PortCounters> before = ReadCounters(s.nics);
+  const std::vector<PortCounters> before = ReadCounters(s.nics, opt.sysfs);
   RunStats stats = engine.Run(source, progress);
   fputs(SlotTimeText(stats).c_str(), stdout);
-  fputs(
-      CounterText(ChangesBetween(before, ReadCounters(s.nics)), period).c_str(),
-      stdout);
+  const std::vector<PortCounters> after = ReadCounters(s.nics, opt.sysfs);
+  fputs(CounterText(ChangesBetween(before, after), period).c_str(), stdout);
   return stats;
 }
 

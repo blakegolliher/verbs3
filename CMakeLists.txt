@@ -125,6 +125,9 @@ foreach(source ${TESTS})
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+# Its own versions of two functions, which open fake NICs, come first and win
+target_link_options(rdma_commands_test PRIVATE LINKER:--allow-multiple-definition)
+
 if(NOT STATIC_DEPS)
   # Lets calls to the system and to libcurl fail, see tests/support/failures.h
   target_sources(engine_failure_test PRIVATE tests/support/failures.cc)

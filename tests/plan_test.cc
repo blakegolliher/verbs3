@@ -5,7 +5,6 @@
 // allocates is what was planned.  W14.01-W14.03
 #include "plan.h"
 
-#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -21,6 +20,7 @@
 #include "engine.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"
+#include "support/lock_limit.h"
 #include "support/testing.h"
 
 namespace verbs3 {
@@ -273,15 +273,6 @@ TEST(PlansKeepEveryLimit) {
 }
 
 // ---- The plan and what really happens ----
-
-// Limits this process as `ulimit -l` does. For root there is no such limit.
-void LimitLockedMemory(uint64_t bytes) {
-  if (geteuid() == 0) {
-    EXPECT(seteuid(65534) == 0);
-  }
-  const rlimit limit = {bytes, bytes};
-  EXPECT(setrlimit(RLIMIT_MEMLOCK, &limit) == 0);
-}
 
 TEST(ThePlannedBuffersCanBeLocked) {
   LimitLockedMemory(8 * kMib);
