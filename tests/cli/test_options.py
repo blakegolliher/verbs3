@@ -65,6 +65,17 @@ class OptionsTest(cli_test.CliTest):
         self.assertGreater(len(of_help), 10)
         self.assertEqual(of_help, of_readme)
 
+    def test_readme_has_the_right_defaults(self):
+        help_text = self.verbs3("--help").out
+        readme = README.read_text(encoding="utf-8")
+        for option in ("--threads", "--part-size", "--duration", "--dc-key"):
+            with self.subTest(option):
+                in_help = re.search(rf"(?s)\n  {option} .*?default (\w+)",
+                                    help_text)
+                in_readme = re.search(rf"\n\| `{option} .*Default `?(\w+)",
+                                      readme)
+                self.assertEqual(in_help[1], in_readme[1])
+
 
 if __name__ == "__main__":
     unittest.main()
