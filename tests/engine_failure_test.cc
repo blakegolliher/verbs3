@@ -300,7 +300,10 @@ TEST(FailedRevocationEndsTheRun) {
   InjectTransferFailures(fixture.store());
   fixture.MakeEngine();
   fixture.nic.revocations_until_failure = 0;
-  EXPECT_ERROR(fixture.Run(Transfer::kUpload), "injected revocation failure");
+  const std::string error =
+      testing::ErrorOf([&fixture] { fixture.Run(Transfer::kUpload); });
+  EXPECT(error.find("injected revocation failure") != std::string::npos);
+  EXPECT(error.find("HTTP 503") != std::string::npos);  // why it was needed
   fixture.store().set_faults(nullptr);
   fixture.Run(Transfer::kUpload);  // with other buffers
   fixture.DestroyEngine();

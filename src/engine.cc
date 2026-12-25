@@ -460,7 +460,11 @@ void Engine::RequestFailed(Worker& w, Slot& s, const S3Response& r,
 
 void Engine::Retry(Worker& w, Slot& s, const std::string& problem) {
   if (s.exposed) {
-    ReplaceBuffer(s);
+    try {
+      ReplaceBuffer(s);
+    } catch (const Error& e) {
+      throw Error(problem + ". It can't be repeated: " + e.what());
+    }
   }
   {
     const std::lock_guard lock(mutex_);
