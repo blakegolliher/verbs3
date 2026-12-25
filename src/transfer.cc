@@ -104,7 +104,7 @@ void PrintLimit(const BufferPlan& plan) {
 
 void PrintResult(const std::string& verb, const RunStats& stats,
                  Transport transport, size_t file_count) {
-  if (stats.bytes == 0) {  // There was nothing that RDMA could move.
+  if (stats.bytes == 0) {  // So there is no rate, and no transport.
     const std::string files = file_count == 1
                                   ? "an empty file"
                                   : StrFormat("%zu empty files", file_count);

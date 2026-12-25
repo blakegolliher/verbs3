@@ -192,7 +192,7 @@ std::string RunWithFailures(Transport transport, const std::string& what,
   try {
     fixture.RunAll();
   } catch (const std::bad_alloc&) {
-    StopFailing();
+    StopFailing();  // First, because the text needs memory, too.
     error = "not enough memory";
   } catch (const std::exception& e) {
     StopFailing();

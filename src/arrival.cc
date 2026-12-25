@@ -27,16 +27,17 @@ uint64_t NextSeed() {
   return next++;
 }
 
-// Returns a stamp that differs for every request and position, so a retry uses
-// other ones.
+// Returns the stamp for this place in the buffer. With another seed, the same
+// place gets another one. So a stamp that is left from an earlier request
+// doesn't count for this one.
 uint64_t StampAt(uint64_t seed, size_t position) {
   return SpreadBits(seed ^ position);
 }
 
 // Calls `visit(position, size)` for every stamp. The last one is at the very
 // end. All have kStampSize bytes and none overlap: a shorter one would match
-// real data by chance now and then. Only a download that is smaller than that
-// can't have one.
+// real data by chance now and then. Only a smaller download can't have such a
+// stamp, so it gets one that is as short as the download.
 template <typename Visitor>
 void ForEachStamp(size_t buffer_size, const Visitor& visit) {
   if (buffer_size < kStampSize) {

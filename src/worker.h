@@ -36,10 +36,10 @@ namespace verbs3 {
 // What all workers of an engine have in common. What the pointers point to must
 // outlive the workers.
 struct WorkerConfig {
-  const S3Config* s3 = nullptr;
+  const S3Config* s3 = nullptr;  // Needed.
   // Null for buffers that are only for HTTP.
   Rdma* rdma = nullptr;
-  RunState* run = nullptr;
+  RunState* run = nullptr;  // Needed.
   size_t buffer_size = 0;
   // The S3Request::patience_seconds of a request that moves data by RDMA.
   int rdma_patience_seconds = 0;
@@ -185,25 +185,27 @@ class Worker {
   // Makes what the slot is missing: everything at first, and later what was
   // given up after a failure. Throws Error.
   void PrepareSlot(Slot& slot, bool needs_buffer);
-  // Gives an idle slot its next task. Without one, it stays idle.
+  // Gives an idle slot its next task. Without one, it stays idle. Throws Error.
   void Begin(Slot& slot);
   // Hands the slot to an I/O thread, until HandleReturnedSlots() or
-  // WaitForIoThreads() takes it back.
+  // WaitForIoThreads() takes it back. If this throws, the slot stays the
+  // worker's.
   void Submit(Slot& slot, IoOperation operation);
   // Runs on an I/O thread.
   void RunIo(Slot& slot, IoOperation operation, S3Connection& control) noexcept;
   // The last thing that an I/O thread does with a slot. `spent` is what the
   // slot did meanwhile.
   void ReturnSlot(Slot& slot, const SlotSeconds& spent) noexcept;
-  // Gives the request to libcurl, which sends it with the next step.
+  // Gives the request to libcurl, which sends it with the next step. Throws
+  // Error.
   void StartRequest(Slot& slot);
   // Returns a request that has ended, or nothing.
   std::optional<FinishedRequest> NextFinished();
-  // Notes what the answer says about the task and its buffer. The task stays
-  // unclear if this throws.
+  // Notes what the answer says about the task and its buffer. Throws Error, and
+  // then the task stays unclear.
   Outcome TakeAnswer(const FinishedRequest& finished);
   // Goes on with a task after its request: with the drain, another attempt or
-  // the next task.
+  // the next task. Throws Error.
   void HandleOutcome(Slot& slot, const Outcome& outcome);
   // Decides whether a failed request is repeated or tolerated. Otherwise throws
   // Error, which ends the run.

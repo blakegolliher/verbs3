@@ -86,6 +86,7 @@ Session::Session(const Options& options)
     if (uses_rdma || !options.nics.empty()) {
       throw;
     }
+    // TCP works without them. Only the counters and the NUMA node stay unknown.
     nics_.clear();
   }
   if (!nics_.empty()) {

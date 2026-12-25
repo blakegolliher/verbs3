@@ -67,7 +67,7 @@ struct VersioningStatus {
 };
 
 // Returns what the server says about the bucket. That it doesn't say it is no
-// error. Throws Error if there is not even a request, or Interrupted if the
+// error. Throws Error if the request can't be started, or Interrupted if the
 // connection was cancelled.
 VersioningStatus GetVersioningStatus(S3Connection& connection,
                                      const std::string& bucket);
@@ -79,12 +79,14 @@ std::string KeptVersionProblem(const S3Response& deletion);
 // Deletes a version of an object, or without a `version`, the current object.
 // If the bucket turns out to keep the data as an old version, that is a
 // failure, too. Returns what went wrong, or an empty string. Throws Error only
-// if there is not even a request.
+// if the request can't be started.
 std::string DeleteObject(S3Connection& connection, const std::string& bucket,
                          const std::string& key,
                          const std::string& version = "");
 
-// Starts a multipart upload. Returns its ID. Throws Error.
+// Starts a multipart upload. Returns its ID. Throws Error. If an attempt gets
+// no answer, there may be an upload with an unknown ID, which nobody can abort.
+// This prints a warning then, also if a later attempt succeeds.
 std::string CreateUpload(S3Connection& connection, const std::string& bucket,
                          const std::string& key);
 

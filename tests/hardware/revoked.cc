@@ -56,21 +56,25 @@ class RevokedTest {
   // Returns memory that stays allocated until the end, so that no address is
   // used twice. Throws Error.
   char* NewBuffer();
-  // Returns a token for the whole buffer.
+  // Returns a token for the whole buffer. Throws Error.
   std::string TokenFor(RdmaBuffer& registration) const {
     return registration.Token(/*offset=*/0, kSize,
                               config_.paths[path_index_].nic);
   }
   // Registers the buffer, and ends that again. Returns the key that it had.
+  // Throws Error.
   uint32_t KeyOfNewRegistration(char* buffer);
   // Sends a request on a connection of its own, because a server may close one
   // after a transfer that failed. The next request on it would fail, too,
-  // whatever the NIC does.
+  // whatever the NIC does. Throws Error if the request can't be started.
   S3Response Send(Transfer direction, const std::string& key,
                   const std::string& token) const;
 
   // Prints the result of a step, and counts it if it failed.
   void Check(bool passed, const char* step, const std::string& detail);
+
+  // ---- The steps of Run(). All throw Error if they can't be done. ----
+
   // Uploads the object that every download asks for.
   void Upload(const std::string& token);
   // Prints whether the NIC gives the same key again.

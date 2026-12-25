@@ -18,6 +18,7 @@
 
 namespace verbs3 {
 
+// Tells work that takes long to end early. Any thread can set it.
 using CancelFlag = std::atomic<bool>;
 static_assert(CancelFlag::is_always_lock_free, "The signal handler sets one.");
 

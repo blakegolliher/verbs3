@@ -20,7 +20,8 @@ namespace verbs3 {
 // everything goes over TCP, RDMA.
 class Session {
  public:
-  // Throws Error.
+  // Also binds the calling thread, and so all threads that it starts later, to
+  // the NUMA node of the NICs. Throws Error.
   explicit Session(const Options& options);
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;

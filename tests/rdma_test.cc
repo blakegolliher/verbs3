@@ -26,7 +26,8 @@
 namespace verbs3 {
 namespace {
 
-// In this order they are created, and released in the opposite one.
+// What still exists after the setup, in the order in which it is released. That
+// is the opposite of the order in which it is created.
 constexpr const char* kReleasedAtTheEnd[] = {
     "ibv_destroy_qp", "ibv_destroy_srq", "ibv_destroy_cq", "ibv_dealloc_pd",
     "ibv_close_device"};

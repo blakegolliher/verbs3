@@ -20,12 +20,17 @@
 namespace verbs3 {
 namespace {
 
+// The function whose calls are counted.
 std::atomic<Call> failing_call{Call::kNone};
+// How often it was called.
 std::atomic<int> call_count{0};
+// The first and the last call that has to fail. The first call is 1.
 std::atomic<int> first_failure{0};
 std::atomic<int> last_failure{0};
+// Whether this thread called ExemptThread().
 constinit thread_local bool is_exempt = false;
 
+// These four are what LiveResources() returns.
 std::atomic<int64_t> mapped_bytes{0};
 std::atomic<int64_t> reserved_bytes{0};
 std::atomic<int> multi_handles{0};

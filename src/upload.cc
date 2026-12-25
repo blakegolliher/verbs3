@@ -435,7 +435,7 @@ RunStats UploadFiles(const Options& options, const Session& session,
                                .total_files = sizes.size()};
     return RunTransfer(options, session, engine, source, progress);
   } catch (...) {
-    std::printf("\n");
+    std::printf("\n");  // Ends the line with the progress.
     source.ReportInDoubt();
     source.AbortUnfinished(session.s3());
     throw;

@@ -37,10 +37,12 @@ inline constexpr size_t kStampSize = 8;
 // multiple of 16 below that.
 inline constexpr size_t kStampDistance = 1008;
 
-// Puts stamps into a buffer. Returns their seed, which is new every time.
+// Puts stamps into a buffer, which must have at least one byte. Returns their
+// seed, which is new every time.
 uint64_t StampBuffer(char* buffer, size_t size);
 
-// Returns how many of these stamps are still there.
+// Returns how many of these stamps are still there. `size` must be the same as
+// for StampBuffer().
 size_t UnchangedStamps(const char* buffer, size_t size, uint64_t seed);
 
 }  // namespace verbs3

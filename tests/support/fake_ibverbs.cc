@@ -18,6 +18,7 @@
 namespace verbs3 {
 namespace {
 
+// The only device. It stands for a NIC, and nobody looks into it.
 ibv_device device;
 
 // Creates something that `release` has to release later. Returns null if

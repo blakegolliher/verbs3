@@ -24,10 +24,7 @@ inline constexpr char kObjectChanged[] =
 // Which way a payload goes.
 enum class Transfer { kNone, kUpload, kDownload };
 
-// What moves with a request besides its headers. The memory must stay valid
-// until the request is finished. It may be null if the size is 0. An empty
-// object is not the same as no payload: its size is known, and any data would
-// be an error.
+// For a request that only has headers, and whose answer isn't known in advance.
 struct NoPayload {};
 // The body of a PUT or POST.
 struct HttpUpload {
@@ -46,6 +43,10 @@ struct RdmaTransfer {
   // More than 0.
   size_t size;
 };
+// What moves with a request besides its headers. The memory must stay valid
+// until the request is finished. It may be null if the size is 0. An empty
+// object is not the same as no payload: its size is known, and any data would
+// be an error.
 using Payload = std::variant<NoPayload, HttpUpload, HttpDownload, RdmaTransfer>;
 
 // A request to an S3 server.

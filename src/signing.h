@@ -32,7 +32,7 @@ std::string CanonicalQuery(const StringPairs& query);
 // Returns the SHA-256 hash of the data, in hexadecimal digits. Throws Error.
 std::string Sha256Hex(const void* data, size_t size);
 
-// Signs requests as one user.
+// Signs requests as one user. Only one thread at a time may use it.
 class Signer {
  public:
   // `config` must outlive this.

@@ -46,8 +46,8 @@ std::string BenchSource::KeyOf(size_t object) const {
   return prefix() + StrFormat("%06zu", object);
 }
 
-void BenchSource::StartPhase(Transfer direction, double warmup,
-                             double seconds) {
+void BenchSource::StartPhase(Transfer direction, double warmup_seconds,
+                             double measured_seconds) {
   if (IsUpload()) {  // This is still the phase before.
     if (issued_ != Ended()) {
       throw Error(
@@ -67,8 +67,8 @@ void BenchSource::StartPhase(Transfer direction, double warmup,
     slot.measured = 0;
     slot.latencies.Clear();
   }
-  start_time_ = clock_() + warmup;
-  deadline_ = start_time_ + seconds;
+  start_time_ = clock_() + warmup_seconds;
+  deadline_ = start_time_ + measured_seconds;
 }
 
 uint64_t BenchSource::Ended() const {

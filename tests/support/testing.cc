@@ -32,11 +32,14 @@ struct Test {
   void (*function)() = nullptr;
 };
 
+// Returns the list of all tests. Never destroyed, because tests are registered
+// before main() and can run until the very end.
 std::vector<Test>& AllTests() {
   static std::vector<Test>& tests = *new std::vector<Test>();
   return tests;
 }
 
+// How many checks this process made, and how many of them failed.
 std::atomic<int> checks{0};
 std::atomic<int> failures{0};
 

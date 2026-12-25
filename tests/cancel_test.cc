@@ -83,7 +83,7 @@ TEST(DeadlinesEndEverything) {
   const S3Config config = store.Config();
   S3Connection connection(&config, 0);
   connection.CancelAt(Now() + 0.3);
-  // Without the deadline, this takes 10 rounds of 2 seconds.
+  // Without the deadline, this takes 10 rounds of more than 4 seconds.
   const double seconds = SecondsFor([&] {
     EXPECT_ERROR(AbortUpload(connection, "bucket", "key", "id"), "HTTP 503");
   });

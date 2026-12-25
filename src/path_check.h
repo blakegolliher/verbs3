@@ -21,6 +21,7 @@ inline constexpr char kCheckKeyStart[] = "verbs3-check-";
 
 // What to test. What the pointers point to must outlive the test.
 struct CheckTarget {
+  // None of these three may be null.
   const S3Config* s3 = nullptr;
   // Path::nic is an index of this.
   const std::vector<Nic>* nics = nullptr;
@@ -37,8 +38,7 @@ struct CheckTarget {
 struct CheckResult {
   // Steps with a wrong result.
   int failed = 0;
-  // Steps that could not be done. So far, only a NIC without counters is a
-  // reason for that.
+  // Steps that could not be done, because the NIC has no counters.
   int unknown = 0;
   // True if the test object could not be deleted.
   bool object_left = false;

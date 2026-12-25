@@ -90,10 +90,10 @@ class FileSet {
   // file any more.
   FileState CurrentState(const LocalFile& file) const;
 
-  // Looks at every file again. Then removes those that can be skipped, unless
-  // something happened to them since the last look. `can_skip` has the same
-  // indexes as files(). Returns how many files that were. Throws Error if one
-  // isn't a regular file any more, or Interrupted.
+  // Only for a directory. Looks at every file again. Then removes those that
+  // can be skipped, unless something happened to them since the last look.
+  // `can_skip` has the same indexes as files(). Returns how many files that
+  // were. Throws Error if one isn't a regular file any more, or Interrupted.
   size_t RemoveUnchanged(const std::vector<bool>& can_skip);
 
  private:

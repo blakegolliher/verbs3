@@ -46,7 +46,7 @@ almost every error ends the command. So verbs3 uses them, with these rules:
 - There are three: `Error` for the user, `Interrupted` for Ctrl-C, and `OutcomeUnknown` if nobody can say whether a
   write took place. The last two are kinds of `Error`. The standard library adds its own, such as `std::bad_alloc`.
 - They are for what ends the work at hand. An expected outcome is a return value: a `std::optional`, or the
-  `S3Response` that a retry looks at.
+  `S3Response` that a retry looks at. The tests have one more, `Skipped`, which only their framework sees.
 - Functions that can throw say so in the comment at their declaration.
 - None leaves a thread. The threads of the engine hand them to `RunState::Contain()`, and the command throws the first
   one again when all threads have ended. The only other thread measures the CPU use, and calls nothing that throws.
@@ -64,14 +64,19 @@ almost every error ends the command. So verbs3 uses them, with these rules:
   but Abseil would be the largest dependency for the smallest gain.
 - **`long`** occurs once, as `CurlLong`, because libcurl takes the values of its options that way.
 - **Extensions of the compiler and the linker.** The program uses one: the attribute `gnu::format`, which makes the
-  compiler check the arguments of `StrFormat()`. The tests replace functions of the system to make them fail. That needs
-  names with `__wrap_` and `__real_`, and `__asm__` in `tests/support/failures.cc`.
+  compiler check the arguments of `StrFormat()`. The tests replace functions to make them fail or to do without a NIC:
+  those of the system with names like `__wrap_` and `__real_`, and with `__asm__` in `tests/support/failures.cc`,
+  `bind()` with `dlsym()` in `tests/route_test.cc`, and three of the program with `--allow-multiple-definition` in
+  `tests/rdma_commands_test.cc`.
 - **Global state.** `interrupted` is the only global variable of the program that changes, because a signal handler
-  can't reach anything else. Two functions keep something between their calls: the next stamp (`src/arrival.cc`), and
-  the buffers that the server could still access (`src/buffer.cc`). In the tests, the stand-ins for C functions have
-  global state, because those functions have no object that could hold it.
+  can't reach anything else. Two functions keep something that changes between their calls: the next stamp
+  (`src/arrival.cc`), and the buffers that the server could still access (`src/buffer.cc`). Two more do something only
+  once: they load the RDMA libraries (`src/verbs_loader.cc`) and initialize libcurl (`src/s3_connection.cc`). In the
+  tests, what replaces a function or is called through a plain pointer has global state, because there is no object that
+  could hold it. So does their framework, with the list of the tests and the number of failures.
 - **The tests have their own small framework** (`tests/support/testing.h`), so that building them needs nothing that
-  the program doesn't need. `TEST` and those that start with `EXPECT` are the only macros.
+  the program doesn't need. `TEST` and those that start with `EXPECT` are the only macros, except `VERBS3_VERSION`,
+  through which CMake passes the version to `src/main.cc`.
 - **The Python tests have no type annotations.** The modules that they share have them (`cli_test.py`, `fake_s3.py` and
   the two servers), and `.mypy.ini` makes `scripts/lint.sh` insist on it.
 - **Nested functions in the Python tests.** What the fake store or a running program shall do at a certain moment stands

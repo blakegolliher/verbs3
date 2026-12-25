@@ -155,6 +155,7 @@ Nic WithDetails(const Nic& nic, const std::string& sysfs) {
 
 std::array<uint8_t, 16> GidOf(const std::string& ipv4) {
   std::array<uint8_t, 16> gid = {};
+  // An IPv6 address that stands for an IPv4 one: ::ffff:a.b.c.d.
   gid[10] = 0xff;
   gid[11] = 0xff;
   if (inet_pton(AF_INET, ipv4.c_str(), &gid[12]) != 1) {

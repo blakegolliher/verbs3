@@ -50,9 +50,11 @@ enum class FinishAction {
 
 // Where the engine gets its work from. The functions that move data between
 // buffers and disks, Fill() and Drain(), run on I/O threads. They may block,
-// but have to return soon after `control.Cancelled()`. All others run on worker
-// threads and must not block. All can be called from several threads at once,
-// but only by one for the same task. None is called after Engine::Run().
+// but have to return soon after `control.Cancelled()`. files_done() and
+// IsComplete() run on the thread that called Engine::Run(), and all others on
+// worker threads. These must not block. All can be called from several threads
+// at once, but only by one for the same task. None is called after
+// Engine::Run() has returned.
 //
 // All may throw Error, which ends the run, except UsesBuffers(), files_done()
 // and IsComplete().

@@ -227,7 +227,8 @@ void Worker::DetachRunningRequests() noexcept {
     }
     CURL* const easy = slot->connection->handle();
     if (curl_multi_remove_handle(multi_.get(), easy) != CURLM_OK) {
-      // Then its destructor removes it, whatever state it is in.
+      // Then the destructor of the connection removes its handle from libcurl,
+      // whatever state the handle is in.
       slot_of_.erase(easy);
       slot->connection.reset();
     }

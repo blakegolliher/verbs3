@@ -25,6 +25,8 @@ namespace verbs3 {
 // no answer isn't repeated here: whether that is safe is for the caller to
 // decide.
 //
+// Only one thread at a time may call the functions.
+//
 // Example:
 //   S3Connection connection(&config, /*index=*/0);
 //   const S3Response response = connection.Run(request);
@@ -38,8 +40,8 @@ class S3Connection {
   ~S3Connection() = default;
 
   // Sends the request and waits for the response. An error of the server or the
-  // network is a part of the response. Throws Error if there is not even a
-  // request.
+  // network is a part of the response. Throws Error if the request can't be
+  // started.
   S3Response Run(const S3Request& request) {
     return Finish(curl_easy_perform(Start(request)));
   }
@@ -58,7 +60,8 @@ class S3Connection {
 
   // Once `*flag` is true or the time (see Now()) is over, requests that only
   // read end within a second. Others have 3 more seconds, which is enough for a
-  // healthy server to say what happened to them. The flag must outlive this.
+  // healthy server to say what happened to them. The flag must outlive this. If
+  // it is null, only the time counts.
   void CancelOn(const CancelFlag* flag) { cancel_flag_ = flag; }
   void CancelAt(double time) { deadline_ = time; }
   // Returns true if one of these has happened.

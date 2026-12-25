@@ -92,7 +92,7 @@ void Judge(Operation& operation, const std::string& expected_root) {
 
 // Sends the request until the answer is clear, but not too often. If the answer
 // to a success is a document, its root element must be `expected_root`. Throws
-// Error if there is not even a request.
+// Error if the request can't be started.
 Operation Perform(S3Connection& connection, const S3Request& request,
                   const std::string& expected_root = "") {
   Operation operation;

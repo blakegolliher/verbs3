@@ -73,9 +73,12 @@ class BenchSource : public Source {
   // Returns the key of the object with this index.
   std::string KeyOf(size_t object) const;
 
-  // Begins the next phase. Downloads read what the uploads before them wrote.
-  // Throws Error if that is nothing.
-  void StartPhase(Transfer direction, double warmup, double seconds);
+  // Begins the next phase. Its measured time begins after `warmup_seconds`, and
+  // takes `measured_seconds`. Downloads read what the uploads before them
+  // wrote. Throws Error if that is nothing, or if an upload of the phase before
+  // didn't succeed.
+  void StartPhase(Transfer direction, double warmup_seconds,
+                  double measured_seconds);
   // Returns what was measured in the last phase.
   PhaseCounts Counts() const;
 

@@ -27,7 +27,8 @@ void CheckStoredSize(const Session& session, const S3Url& url, uint64_t size) {
   VerifyUpload([&] {
     object = HeadObject(*OpenControlConnection(session), url.bucket, url.key);
   });
-  // The check took place from here on. What it finds is worse than no check.
+  // The store has answered. So a wrong size is a failure of the upload, and not
+  // a check that couldn't take place.
   const std::string problem =
       !object                ? " does not exist"
       : object->size != size ? " has " + std::to_string(object->size) +

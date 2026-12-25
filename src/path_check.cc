@@ -74,7 +74,7 @@ class PathCheck {
   CheckResult Run();
 
  private:
-  // ---- The steps. All throw what Run() throws. ----
+  // ---- The steps. All but DeleteTestObject() throw what Run() throws. ----
 
   // Returns true if the server moved the data.
   bool UploadByRdma();
@@ -103,7 +103,7 @@ class PathCheck {
   S3Request MakeRequest(const std::string& method,
                         const Payload& payload) const;
   // These return the response, which can be a failure. They throw Error if
-  // there is not even a request, or Interrupted. Send() sends it once, and the
+  // the request can't be started, or Interrupted. Send() sends it once, and the
   // other one until the answer is clear, but not too often. That one is only
   // for requests without RDMA, where asking again does no harm.
   S3Response Send(const S3Request& request);

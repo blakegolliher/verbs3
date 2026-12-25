@@ -15,17 +15,21 @@
 namespace verbs3 {
 namespace {
 
+// The function that fails, and the value of errno then.
 std::atomic<FileCall> failing_call{FileCall::kNone};
 std::atomic<int> error_to_report{0};
 // How many calls still work before the first failure.
 std::atomic<int> working_calls_left{0};
+// How many failed since the last FailFileCalls().
 std::atomic<int> failed_calls{0};
 
-// 0 unless reads are short.
+// What ShortenReads() got. The first one is 0 unless reads are short.
 std::atomic<size_t> most_per_read{0};
 std::atomic<size_t> part_size_of_reads{1};
+// What ReadsAcrossParts() returns.
 std::atomic<int> reads_across_parts{0};
 
+// What BeforeFileCall() got, or kNone once that has happened.
 std::atomic<FileCall> awaited_call{FileCall::kNone};
 void (*action_before)() = nullptr;
 

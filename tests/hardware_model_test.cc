@@ -33,7 +33,8 @@ namespace verbs3 {
 
 namespace {
 
-// The same on every machine, unless a test changes it.
+// The same on every machine, unless a test changes it. Global, because the
+// function below has no other way to reach it.
 MemoryLimits memory_limits = {.available = 8192 * kMib, .lockable = UINT64_MAX};
 
 }  // namespace
@@ -54,8 +55,8 @@ constexpr FaultsSettings kSmallFaults = {.threads = 2,
                                          .objects = 40,
                                          .object_size = 64 << 10};
 
-// Returns objects that no test may touch. Early versions of the tests would
-// have deleted them.
+// Returns objects that no test may touch. One that deletes everything below a
+// prefix, and not only its own objects, would delete them.
 std::map<std::string, std::string> ForeignObjects() {
   return {{"tests/soak/5", "sentinel"},
           {"tests/faults/5", "sentinel"},
@@ -109,8 +110,8 @@ class Lab {
 };
 
 // Returns a plan that gives an object other contents of the same size before
-// the first download of `name`, or of any object if that is empty. Both must
-// outlive the store's last request.
+// every download, if its key ends with `name`. The store must outlive its last
+// request.
 FaultPlan WrongDataFor(const std::string& name, FakeStore* store) {
   return [name, store](const StoreRequest& request) {
     const auto objects = store->objects();

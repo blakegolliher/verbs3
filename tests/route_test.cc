@@ -33,6 +33,7 @@
 
 namespace {
 
+// Makes bind() claim success without binding anything.
 std::atomic<bool> bind_does_nothing{false};
 
 }  // namespace

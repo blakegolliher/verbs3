@@ -58,7 +58,7 @@ class Mapping {
 class TransferBuffer {
  public:
   // Without `rdma`, the buffer is only for HTTP. Otherwise it registers the
-  // memory there. Throws Error.
+  // memory there, and `rdma` must outlive this. Throws Error.
   TransferBuffer(size_t size, Rdma* rdma);
   TransferBuffer(const TransferBuffer&) = delete;
   TransferBuffer& operator=(const TransferBuffer&) = delete;

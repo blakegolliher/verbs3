@@ -19,8 +19,8 @@ enum class Transport { kTcp, kRdma };
 const char* NameOf(Transport transport);
 
 // The most bytes that a token can describe. Its size field has 32 bits, so 4
-// GiB don't fit. This is the largest multiple of 64 KiB that does, because
-// parts consist of whole disk blocks.
+// GiB don't fit. This is less than what does, because parts consist of whole
+// blocks of the disk. All that are common have at most 64 KiB.
 inline constexpr uint64_t kMaxTokenBytes = (4ULL << 30) - (64ULL << 10);
 // The key that servers use for DC targets if nobody chose another one.
 inline constexpr uint32_t kDefaultDcKey = 0xffeeddcc;
