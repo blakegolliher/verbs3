@@ -15,6 +15,13 @@
 
 namespace verbs3 {
 
+// One call of ibv_modify_qp().
+struct TargetStep {
+  ibv_qp_attr attributes = {};
+  // Which of the attributes count.
+  int mask = 0;
+};
+
 // The state of the NIC and of its two libraries.
 struct FakeVerbs {
   // ---- What the test decides ----
@@ -39,8 +46,8 @@ struct FakeVerbs {
   // What couldn't be released. Tools that look for leaks find it here.
   std::vector<const void*> unreleased;
   uint32_t dc_key = 0;
-  // How the target was set up last.
-  ibv_qp_attr target = {};
+  // How the targets were set up, oldest first.
+  std::vector<TargetStep> steps;
   // Of the last registration.
   int access = 0;
 };

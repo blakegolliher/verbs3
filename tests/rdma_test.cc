@@ -121,14 +121,30 @@ TEST(TheNicHasToBeTheRightOne) {
 
 TEST(TheTargetHasWhatTheServerNeeds) {
   Open();
-  const ibv_qp_attr& target = TheFakeVerbs().target;
   EXPECT_EQ(TheFakeVerbs().dc_key, kDefaultDcKey);
-  EXPECT_EQ(target.qp_state, IBV_QPS_RTR);
-  EXPECT_EQ(target.path_mtu, IBV_MTU_1024);
-  EXPECT_EQ(target.ah_attr.grh.sgid_index, 3);
-  EXPECT_EQ(target.ah_attr.grh.hop_limit, 64);
-  EXPECT_EQ(target.qp_access_flags,
+  const std::vector<TargetStep>& steps = TheFakeVerbs().steps;
+  EXPECT_EQ(steps.size(), 2U);
+
+  // An attribute that isn't in the mask has no effect, whatever its value is.
+  const TargetStep& init = steps.at(0);
+  EXPECT_EQ(init.attributes.qp_state, IBV_QPS_INIT);
+  EXPECT_EQ(init.mask, IBV_QP_STATE | IBV_QP_PKEY_INDEX | IBV_QP_PORT |
+                           IBV_QP_ACCESS_FLAGS);
+  EXPECT_EQ(init.attributes.pkey_index, 0);
+  EXPECT_EQ(int{init.attributes.port_num}, 1);
+  EXPECT_EQ(init.attributes.qp_access_flags,
             unsigned{IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE});
+
+  const TargetStep& ready = steps.at(1);
+  EXPECT_EQ(ready.attributes.qp_state, IBV_QPS_RTR);
+  EXPECT_EQ(ready.mask,
+            IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_MIN_RNR_TIMER);
+  EXPECT_EQ(ready.attributes.path_mtu, IBV_MTU_1024);
+  const ibv_ah_attr& address = ready.attributes.ah_attr;
+  EXPECT_EQ(int{address.is_global}, 1);
+  EXPECT_EQ(int{address.port_num}, 1);
+  EXPECT_EQ(int{address.grh.sgid_index}, 3);
+  EXPECT_EQ(int{address.grh.hop_limit}, 64);
 }
 
 TEST(TheTrafficClassOfTheSystemWins) {
@@ -158,8 +174,8 @@ TEST(TheTrafficClassOfTheSystemWins) {
     RdmaSettings settings;
     settings.traffic_class = test_case.of_user;
     const std::unique_ptr<Rdma> rdma = OpenRdma({nic}, settings);
-    EXPECT_EQ(int{TheFakeVerbs().target.ah_attr.grh.traffic_class},
-              test_case.used);
+    const ibv_qp_attr& target = TheFakeVerbs().steps.back().attributes;
+    EXPECT_EQ(int{target.ah_attr.grh.traffic_class}, test_case.used);
     EXPECT_EQ(rdma->Describe(),
               std::string("mlx5_0 traffic class ") + test_case.description);
     EXPECT_EQ(rdma->Mtu(0), 1024);

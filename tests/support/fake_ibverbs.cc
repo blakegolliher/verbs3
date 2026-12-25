@@ -146,11 +146,16 @@ ibv_srq* ibv_create_srq(ibv_pd*, ibv_srq_init_attr*) {
 
 int ibv_destroy_srq(ibv_srq* srq) { return Release(srq, "ibv_destroy_srq"); }
 
-int ibv_modify_qp(ibv_qp*, ibv_qp_attr* attr, int) {
+int ibv_modify_qp(ibv_qp* qp, ibv_qp_attr* attr, int attr_mask) {
   if (HasToFail("ibv_modify_qp")) {
     return errno;
   }
-  TheFakeVerbs().target = *attr;
+  // No state can be left out: RESET, INIT, RTR.
+  if ((attr_mask & IBV_QP_STATE) == 0 || attr->qp_state != qp->state + 1) {
+    return EINVAL;
+  }
+  qp->state = attr->qp_state;
+  TheFakeVerbs().steps.push_back({.attributes = *attr, .mask = attr_mask});
   return 0;
 }
 
