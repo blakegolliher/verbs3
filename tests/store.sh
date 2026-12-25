@@ -222,7 +222,7 @@ t_errors() {
     fails "no-such-host.invalid: " "unknown host" cp "$D/f" "$BASE/e" --endpoint http://no-such-host.invalid
     fails "Failed to connect" "closed port" cp "$D/f" "$BASE/e" --endpoint "$AWS_ENDPOINT_URL:9"
     fails "no credentials for profile" "missing profile" cp "$D/f" "$BASE/e" --profile no-such-profile
-    fails "not found" "missing bucket" cp "$D/f" s3://verbs3-no-such-bucket-zz91/e
+    fails "NoSuchBucket" "missing bucket" cp "$D/f" s3://verbs3-no-such-bucket-zz91/e
     fails "no such object" "missing object" cp "$BASE/no-such-object" "$D/x"
     fails "is a directory" "directory given to cp" cp "$D" "$BASE/e"
     fails "at least 5 MiB" "part size too small" cp "$D/f" "$BASE/e" --part-size 1M
