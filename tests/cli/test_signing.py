@@ -6,13 +6,14 @@ The fake store calculates the signature of every request again.
 """
 
 import os
+import unittest
 
-from botocore.auth import S3SigV4Auth
-from botocore.awsrequest import AWSRequest
-from botocore.credentials import Credentials
+import botocore.auth
+import botocore.awsrequest
+import botocore.credentials
 
-from cli_test import CliTest, MIB
-from fake_s3 import error
+import cli_test
+import fake_s3
 
 KEY = "AKEXAMPLE"
 SECRET = "secret/with+chars"
@@ -20,13 +21,19 @@ REGION = "eu-test-1"
 TOKEN = "session/token+with==chars"
 
 
-class Signatures(CliTest):
-    """Copies objects to and from a store that checks every signature."""
+class Signatures(cli_test.CliTest):
+    """Copies objects to and from a store that checks every signature.
 
-    token = None
+    Attributes:
+        secret: The secret key that the program gets. SECRET is the right one.
+        token: The session token, or None for permanent keys.
+        problems: What was wrong with the requests so far.
+    """
 
     def setUp(self):
         super().setUp()
+        self.secret = SECRET
+        self.token = None
         self.problems = []
         self.store.hook = self.verify
 
@@ -34,7 +41,7 @@ class Signatures(CliTest):
         variables = {
             **super().environment(),
             "AWS_ACCESS_KEY_ID": KEY,
-            "AWS_SECRET_ACCESS_KEY": SECRET,
+            "AWS_SECRET_ACCESS_KEY": self.secret,
             "AWS_REGION": REGION,
         }
         if self.token:
@@ -47,12 +54,14 @@ class Signatures(CliTest):
         fields = dict(field.strip().split("=", 1) for field in value.split(","))
         signed = fields["SignedHeaders"].split(";")
         host = request.headers["host"]
-        reference = AWSRequest(
+        reference = botocore.awsrequest.AWSRequest(
             request.method,
             f"http://{host}{request.target}",
             headers={name: request.headers[name] for name in signed})
         reference.context["timestamp"] = request.headers["x-amz-date"]
-        auth = S3SigV4Auth(Credentials(KEY, SECRET, self.token), "s3", REGION)
+        auth = botocore.auth.S3SigV4Auth(
+            botocore.credentials.Credentials(KEY, SECRET, self.token), "s3",
+            REGION)
         expected = auth.signature(
             auth.string_to_sign(reference, auth.canonical_request(reference)),
             reference)
@@ -64,7 +73,8 @@ class Signatures(CliTest):
             f"unsigned header {name}: {request}" for name in request.headers
             if name.startswith("x-amz-") and name not in signed
         ]
-        return error(403, "SignatureDoesNotMatch") if self.problems else None
+        return fake_s3.error(403,
+                             "SignatureDoesNotMatch") if self.problems else None
 
     def round_trip(self, key, size, *flags):
         """Uploads and downloads an object.
@@ -92,15 +102,18 @@ class Signatures(CliTest):
                     methods = self.round_trip(key, 100001)
                     self.assertEqual(methods, ["GET", "HEAD", "HEAD", "PUT"])
                     # These requests have a query, Range and If-Match.
-                    methods = self.round_trip(key, 5 * MIB + 1, "--part-size",
-                                              "5M")
+                    methods = self.round_trip(key, 5 * cli_test.MIB + 1,
+                                              "--part-size", "5M")
                     self.assertEqual(" ".join(methods),
                                      "GET GET HEAD HEAD POST POST PUT PUT")
 
     def test_wrong_secret_is_noticed(self):
-        variables = {**self.environment(), "AWS_SECRET_ACCESS_KEY": "other"}
-        self.environment = lambda: variables
+        self.secret = "other"
         source = self.directory / "source"
         source.write_bytes(b"data")
         self.assert_failed(self.tcp("cp", source, "s3://bucket/key"), "403")
         self.assertIn("wrong signature", self.problems[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

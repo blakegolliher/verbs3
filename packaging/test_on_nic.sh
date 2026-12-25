@@ -5,19 +5,21 @@
 # Tests a release archive on a host with a ConnectX NIC, against a bucket with
 # S3 over RDMA.
 #
-# Usage: packaging/test-on-nic.sh verbs3-<version>-linux-x86_64.tar.gz
+# Usage: packaging/test_on_nic.sh verbs3-<version>-linux-x86_64.tar.gz
 #            s3://bucket/prefix/
 #
 # "verbs3 check" and "verbs3 bench" run in a clean container, where no NVIDIA
 # library exists. The correctness tests run on the host, because they need the
-# aws command. Needs AWS_PROFILE and AWS_ENDPOINT_URL, and docker (or set
-# DOCKER=podman). After Ctrl-C, the correctness tests still delete their
-# objects, which can take some seconds.
+# aws command. Needs AWS_PROFILE and AWS_ENDPOINT_URL, docker (or set
+# DOCKER=podman), and 10 GiB of space in the directory for temporary files,
+# which is /tmp unless TMPDIR names another one. After Ctrl-C, the correctness
+# tests still delete their objects, which can take some seconds.
 #
 # Exit code:
-#   0  Everything ran and passed.
-#   1  Something failed.
-#   2  The tests could not run.
+#   0    Everything ran and passed.
+#   1    Something failed.
+#   2    The tests could not run.
+#   130  Ctrl-C or SIGTERM ended them.
 
 set -uo pipefail
 
@@ -50,15 +52,22 @@ failed=0
 stop_signal=0
 
 die() {
-  echo "test-on-nic.sh: $*" >&2
+  echo "test_on_nic.sh: $*" >&2
   exit 2
 }
 
-# Sets ARCHIVE and PREFIX to what the user asked for, and FILES to a new
-# directory with what is in the archive.
+# Reads the command line, and unpacks the archive.
+# Globals:
+#   ARCHIVE: set to the path of the archive
+#   PREFIX: set to the place for the objects
+#   FILES: set to a new directory with what is in the archive
+# Arguments:
+#   Those of the script.
+# Outputs:
+#   Writes the checksum of the archive to stdout.
 unpack() {
   (($# == 2)) \
-    || die "usage: packaging/test-on-nic.sh <archive> s3://bucket/prefix/"
+    || die "usage: packaging/test_on_nic.sh <archive> s3://bucket/prefix/"
   ARCHIVE="$(realpath "$1")" && [[ -f "${ARCHIVE}" ]] || die "no such file: $1"
   readonly ARCHIVE
   readonly PREFIX="${2%/}"
@@ -72,12 +81,25 @@ unpack() {
 }
 
 # Runs a command in a clean container that can use the NICs.
+# Globals:
+#   AWS_PROFILE, AWS_ENDPOINT_URL, AWS_REGION
+#   DOCKER, FILES, IMAGE
+# Arguments:
+#   The command.
+# Returns:
+#   The exit code of the command.
 run_in_container() {
   "${DOCKER}" run --rm --network host --device /dev/infiniband \
     --ulimit memlock=-1 -v "${FILES}:/v:ro" -v "${HOME}/.aws:/root/.aws:ro" \
     -e AWS_PROFILE -e AWS_ENDPOINT_URL -e AWS_REGION "${IMAGE}" "$@"
 }
 
+# Tests the program where no library of NVIDIA exists.
+# Globals:
+#   DOCKER, DOCKERFILE, FIND_LIBRARIES, IMAGE, PREFIX
+#   failed: set to 1 if anything fails
+# Outputs:
+#   Writes the output of the program to stdout.
 test_in_container() {
   "${DOCKER}" build -q -t "${IMAGE}" - <<< "${DOCKERFILE}" > /dev/null \
     || die "can't build the container"
@@ -91,6 +113,13 @@ test_in_container() {
 
 # Runs all groups of tests/store.sh at the same time, and waits for all of them,
 # also after Ctrl-C.
+# Globals:
+#   FILES, HERE, PREFIX, STORE_GROUPS
+#   failed: set to 1 if a group fails
+#   stop_signal: set after Ctrl-C
+# Outputs:
+#   Writes the last line of each group to stdout, and all of its output if it
+#     fails.
 test_on_host() {
   echo "== correctness tests"
   # From here on, a signal only sets a variable, and nothing happens at an exit.

@@ -12,24 +12,38 @@
 # Exit code:
 #   0  Nothing is missing any more.
 #   1  Something is.
-#   2  The command line is wrong.
+#   2  The command line is wrong, or this script doesn't know the system.
 
-set -u
+set -uo pipefail
 
 # The packages that are missing: those for the build, and those for the tests.
 missing=()
 missing_for_tests=()
 
-# Returns whether a package is installed.
+die() {
+  echo "setup.sh: $*" >&2
+  exit 2
+}
+
+# Looks for a package on this system.
+# Globals:
+#   PACKAGE_MANAGER
+# Arguments:
+#   The name of the package.
+# Returns:
+#   0 if it is installed.
 is_installed() {
   if [[ "${PACKAGE_MANAGER}" == dnf ]]; then
     rpm -q --whatprovides "$1" > /dev/null 2>&1
   else
-    dpkg-query -W -f='${Status}' "$1" 2> /dev/null | grep -q 'ok installed'
+    [[ "$(dpkg-query -W -f='${Status}' "$1" 2> /dev/null)" == *"ok installed" ]]
   fi
 }
 
-# Sets PACKAGE_MANAGER, and PACKAGES to what it calls the packages.
+# Finds out what the packages are called here.
+# Globals:
+#   PACKAGE_MANAGER: set to dnf or apt-get
+#   PACKAGES: set to the names
 choose_packages() {
   if command -v dnf > /dev/null; then
     readonly PACKAGE_MANAGER=dnf
@@ -40,14 +54,18 @@ choose_packages() {
     readonly PACKAGES=(g++ cmake make python3 libcurl4-openssl-dev libssl-dev
       libibverbs-dev ibverbs-providers)
   else
-    echo "Neither dnf nor apt-get found. Install by hand: a C++20 compiler," \
+    die "neither dnf nor apt-get found. Install by hand: a C++20 compiler," \
       "cmake 3.20+, python3 with botocore, and the development packages of" \
-      "libcurl, OpenSSL and libibverbs." >&2
-    exit 1
+      "libcurl, OpenSSL and libibverbs."
   fi
 }
 
-# Sets the two lists of what is missing.
+# Looks for everything that the build and the tests need.
+# Globals:
+#   PACKAGES
+#   missing, missing_for_tests: set to what isn't installed
+# Outputs:
+#   Writes the result for each package to stdout.
 check_packages() {
   local package
   for package in "${PACKAGES[@]}"; do
@@ -68,6 +86,8 @@ check_packages() {
 
 # Shows what RDMA needs at run time. It is no error if that is missing, because
 # verbs3 can be built on another computer.
+# Outputs:
+#   Writes what it finds to stdout.
 check_rdma() {
   local limit
   limit="$(ulimit -l)"
@@ -93,6 +113,15 @@ check_rdma() {
 
 # Prints the command that installs these packages, and runs it if the user wants
 # that.
+# Globals:
+#   INSTALL
+#   PACKAGE_MANAGER
+# Arguments:
+#   The packages. If there are none, nothing happens.
+# Outputs:
+#   Writes the command to stdout.
+# Returns:
+#   The exit code of the command, or 0 if it didn't run.
 install_packages() {
   (($# > 0)) || return 0
   local -a command=("${PACKAGE_MANAGER}" install -y "$@")
@@ -102,18 +131,12 @@ install_packages() {
 }
 
 main() {
-  case "${1:-}" in
+  case "$*" in
     --install) readonly INSTALL=1 ;;
     "") readonly INSTALL=0 ;;
-    *)
-      echo "usage: scripts/setup.sh [--install]" >&2
-      exit 2
-      ;;
+    *) die "usage: scripts/setup.sh [--install]" ;;
   esac
-  if [[ "$(uname -s)" != Linux ]]; then
-    echo "verbs3 runs on Linux only." >&2
-    exit 1
-  fi
+  [[ "$(uname -s)" == Linux ]] || die "verbs3 runs on Linux only"
 
   choose_packages
   check_packages

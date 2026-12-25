@@ -17,31 +17,41 @@ first and may answer it, drop it, or perform it and change the reply:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import dataclasses
 import hashlib
+import http.server
 import sys
 import threading
 import time
 import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl, quote, unquote, urlsplit
+from typing import Any
+import urllib.parse
 from xml.etree import ElementTree
-from xml.sax.saxutils import escape
+from xml.sax import saxutils
 
 BUCKET = "bucket"
 XMLNS = "http://s3.amazonaws.com/doc/2006-03-01/"
 # What a hook returns to close the connection instead of answering.
 NO_ANSWER = object()
+# The value of Reply.length for the size of the body.
+SIZE_OF_BODY = object()
 
 
-def etag_of(data):
+def etag_of(data: bytes) -> str:
     """Returns the ETag of an object that was uploaded in one piece."""
     return f'"{hashlib.md5(data).hexdigest()}"'
 
 
 @dataclasses.dataclass
 class Object:
-    """A stored object."""
+    """A stored object.
+
+    Attributes:
+        data: The content.
+        etag: The ETag, with its quotes.
+        modified: The date of the last change, as listings show it.
+    """
 
     data: bytes
     etag: str
@@ -50,27 +60,37 @@ class Object:
 
 @dataclasses.dataclass
 class Upload:
-    """An unfinished multipart upload."""
+    """An unfinished multipart upload.
+
+    Attributes:
+        key: The name of the object.
+        parts: The data by part number.
+    """
 
     key: str
-    # The data by part number.
     parts: dict[int, bytes] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
 class Request:
-    """What the store received, and how it answered."""
+    """What the store received, and how it answered.
+
+    Attributes:
+        method: The HTTP method.
+        target: The path and the query as they were sent.
+        key: The name of the object, decoded. Empty for the bucket itself.
+        query: The decoded parameters by name.
+        headers: The headers by name. The names are in lower case.
+        body: The data.
+        status: The HTTP status of the reply, or None if there was none.
+    """
 
     method: str
-    # The path and the query as they were sent.
     target: str
-    # Decoded, and empty for the bucket itself.
     key: str
     query: dict[str, str]
-    # The names are in lower case.
     headers: dict[str, str]
     body: bytes
-    # That of the reply, or None if there was none.
     status: int | None = None
 
     def __str__(self):
@@ -80,63 +100,79 @@ class Request:
 
 @dataclasses.dataclass
 class Reply:
-    """An answer of the store."""
+    """An answer of the store.
+
+    Attributes:
+        status: The HTTP status.
+        body: The data.
+        headers: The headers by name. A list as a value sends the header several
+            times.
+        length: What Content-Length says, right or wrong. None sends no such
+            header. The reply to a HEAD request always needs this.
+    """
 
     status: int = 200
     body: bytes = b""
-    # A list as a value sends the header several times.
-    headers: dict[str, object] = dataclasses.field(default_factory=dict)
-    # What Content-Length says. None sends no such header. The reply to a HEAD
-    # request always needs this.
-    length: object = "size of the body"
+    headers: dict[str, Any] = dataclasses.field(default_factory=dict)
+    length: Any = SIZE_OF_BODY
 
-    def content_length(self):
+    def content_length(self) -> Any:
         """Returns the value of Content-Length, or None if it isn't sent."""
-        return len(self.body) if self.length == Reply.length else self.length
+        return len(self.body) if self.length is SIZE_OF_BODY else self.length
 
 
-def xml(root, *children):
+# A hook gets a request, and returns a Reply, NO_ANSWER, or None to behave well.
+Hook = Callable[[Request], Any]
+
+
+def xml(root: str, *children: tuple[str, object]) -> bytes:
     """Returns a document whose root element has these (name, text) children."""
-    text = "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in children)
+    text = "".join(f"<{k}>{saxutils.escape(str(v))}</{k}>" for k, v in children)
     return f'<{root} xmlns="{XMLNS}">{text}</{root}>'.encode()
 
 
-def error(status, code, message=""):
+def error(status: int, code: str, message: str = "") -> Reply:
     """Returns a reply with an error document."""
     return Reply(status, xml("Error", ("Code", code), ("Message", message)))
 
 
-class FakeS3(ThreadingHTTPServer):
-    """The server. Tests read and change its attributes at any time."""
+class FakeS3(http.server.ThreadingHTTPServer):
+    """The server. Tests read and change its attributes at any time.
+
+    Attributes:
+        lock: Guards all other attributes.
+        objects: The objects by key.
+        uploads: The unfinished uploads by ID.
+        requests: Every request, in the order in which they arrived.
+        hook: Sees every request first, see the top of this file.
+        failures: The tracebacks of defects in this file or in a hook.
+        page_size: The most objects in one reply to a listing.
+        aliases: Other names of the bucket. Answers never contain them.
+        keep_alive: False if every request needs a new connection.
+        versioning: Empty, "Enabled" or "Suspended".
+        versions: The data by key and version ID. None is a delete marker.
+    """
 
     daemon_threads = True
 
-    def __init__(self, address="127.0.0.1"):
+    def __init__(self, address: str = "127.0.0.1"):
         super().__init__((address, 0), _Handler)
-        # Guards everything below.
         self.lock = threading.RLock()
-        # Every Object by its key.
-        self.objects = {}
-        # Every Upload by its ID.
-        self.uploads = {}
-        self.requests = []
-        self.hook = None
-        # The tracebacks of defects in this file or in a hook.
-        self.failures = []
-        # The most objects in one reply to a listing.
+        self.objects: dict[str, Object] = {}
+        self.uploads: dict[str, Upload] = {}
+        self.requests: list[Request] = []
+        self.hook: Hook | None = None
+        self.failures: list[str] = []
         self.page_size = 1000
-        # Other names of the bucket. Answers never contain them.
-        self.aliases = set()
-        # If this is false, every request needs a new connection.
+        self.aliases: set[str] = set()
         self.keep_alive = True
-        # Can also be "Enabled" or "Suspended".
         self.versioning = ""
-        # The data by key and version ID. None is a delete marker.
-        self.versions = {}
-        self.next_id = 1
+        self.versions: dict[tuple[str, str], bytes | None] = {}
+        self._next_id = 1
 
     @property
-    def endpoint(self):
+    def endpoint(self) -> str:
+        """The URL of the server."""
         return f"http://127.0.0.1:{self.server_port}"
 
     def handle_error(self, request, client_address):
@@ -144,13 +180,17 @@ class FakeS3(ThreadingHTTPServer):
         if not isinstance(sys.exc_info()[1], ConnectionError):
             self.failures.append(traceback.format_exc())
 
-    def put(self, key, data, etag=None, **attributes):
+    def put(self,
+            key: str,
+            data: bytes,
+            etag: str | None = None,
+            **attributes: str) -> None:
         """Stores an object without a request."""
         with self.lock:
             self.objects[key] = Object(data, etag or etag_of(data),
                                        **attributes)
 
-    def sent(self, method, *query):
+    def sent(self, method: str, *query: str) -> list[Request]:
         """Returns the requests with this method and these query parameters."""
         with self.lock:
             return [
@@ -158,11 +198,11 @@ class FakeS3(ThreadingHTTPServer):
                 if r.method == method and all(q in r.query for q in query)
             ]
 
-    def commits(self):
+    def commits(self) -> list[Request]:
         """Returns the requests to complete a multipart upload."""
         return self.sent("POST", "uploadId")
 
-    def answer(self, request):
+    def answer(self, request: Request) -> Any:
         """Returns the reply of the hook, or else that of a good store."""
         with self.lock:
             self.requests.append(request)
@@ -173,18 +213,18 @@ class FakeS3(ThreadingHTTPServer):
             reply = self.perform(request)
         return reply
 
-    def perform(self, request):
+    def perform(self, request: Request) -> Reply:
         """Does what the request asks for, and returns the reply."""
         with self.lock:
             if not request.key:
                 return self._bucket(request)
             return getattr(self, "_" + request.method.lower())(request)
 
-    def _new_id(self):
-        self.next_id += 1
-        return f"id-{self.next_id - 1}"
+    def _new_id(self) -> str:
+        self._next_id += 1
+        return f"id-{self._next_id - 1}"
 
-    def _bucket(self, request):
+    def _bucket(self, request: Request) -> Reply:
         if "versioning" in request.query:
             status = [("Status", self.versioning)] if self.versioning else []
             return Reply(body=xml("VersioningConfiguration", *status))
@@ -192,7 +232,7 @@ class FakeS3(ThreadingHTTPServer):
             return self._list(request)
         return Reply(length=0)
 
-    def _list(self, request):
+    def _list(self, request: Request) -> Reply:
         prefix = request.query.get("prefix", "")
         start = request.query.get("continuation-token", "")
         keys = sorted(
@@ -200,14 +240,14 @@ class FakeS3(ThreadingHTTPServer):
         page = keys[:self.page_size]
         is_truncated = len(keys) > self.page_size
         contents = "".join(
-            f"<Contents><Key>{quote(k)}</Key>"
+            f"<Contents><Key>{urllib.parse.quote(k)}</Key>"
             f"<LastModified>{self.objects[k].modified}</LastModified>"
-            f"<ETag>{escape(self.objects[k].etag)}</ETag>"
+            f"<ETag>{saxutils.escape(self.objects[k].etag)}</ETag>"
             f"<Size>{len(self.objects[k].data)}</Size></Contents>"
             for k in page)
         token = ""
         if is_truncated:
-            token = (f"<NextContinuationToken>{escape(page[-1])}"
+            token = (f"<NextContinuationToken>{saxutils.escape(page[-1])}"
                      "</NextContinuationToken>")
         document = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                     f'<ListBucketResult xmlns="{XMLNS}"><Name>{BUCKET}</Name>'
@@ -216,13 +256,13 @@ class FakeS3(ThreadingHTTPServer):
                     f"{token}{contents}</ListBucketResult>")
         return Reply(body=document.encode())
 
-    def _head(self, request):
+    def _head(self, request: Request) -> Reply:
         found = self.objects.get(request.key)
         if not found:
             return Reply(404, length=0)
         return Reply(headers={"ETag": found.etag}, length=len(found.data))
 
-    def _get(self, request):
+    def _get(self, request: Request) -> Reply:
         if "uploadId" in request.query:
             if request.query["uploadId"] not in self.uploads:
                 return error(404, "NoSuchUpload")
@@ -243,7 +283,7 @@ class FakeS3(ThreadingHTTPServer):
             reply.headers["Content-Range"] = sent
         return reply
 
-    def _put(self, request):
+    def _put(self, request: Request) -> Reply:
         headers = {"ETag": etag_of(request.body)}
         if "uploadId" in request.query:
             upload = self.uploads.get(request.query["uploadId"])
@@ -255,7 +295,7 @@ class FakeS3(ThreadingHTTPServer):
                 self._store(request.key, request.body, etag_of(request.body)))
         return Reply(headers=headers)
 
-    def _store(self, key, data, etag):
+    def _store(self, key: str, data: bytes, etag: str) -> dict[str, str]:
         self.objects[key] = Object(data, etag)
         if not self.versioning:
             return {}
@@ -263,7 +303,7 @@ class FakeS3(ThreadingHTTPServer):
         self.versions[key, version] = data
         return {"x-amz-version-id": version}
 
-    def _post(self, request):
+    def _post(self, request: Request) -> Reply:
         if "uploads" in request.query:
             upload_id = self._new_id()
             self.uploads[upload_id] = Upload(request.key)
@@ -274,7 +314,7 @@ class FakeS3(ThreadingHTTPServer):
         if not upload:
             return error(404, "NoSuchUpload", "The upload does not exist")
         listed = [
-            (int(part.findtext("{*}PartNumber")), part.findtext("{*}ETag"))
+            (int(part.findtext("{*}PartNumber", "")), part.findtext("{*}ETag"))
             for part in ElementTree.fromstring(request.body).findall("{*}Part")
         ]
         stored = [
@@ -292,7 +332,7 @@ class FakeS3(ThreadingHTTPServer):
                      body=b'<?xml version="1.0" encoding="UTF-8"?>\n' +
                      document)
 
-    def _delete(self, request):
+    def _delete(self, request: Request) -> Reply:
         if "uploadId" in request.query:
             known = self.uploads.pop(request.query["uploadId"], None)
             return Reply(204) if known else error(404, "NoSuchUpload")
@@ -309,7 +349,7 @@ class FakeS3(ThreadingHTTPServer):
         return Reply(204, headers=headers)
 
 
-class _Handler(BaseHTTPRequestHandler):
+class _Handler(http.server.BaseHTTPRequestHandler):
     """Passes the requests of one connection on to the store."""
 
     protocol_version = "HTTP/1.1"
@@ -319,14 +359,15 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _serve(self):
-        url = urlsplit(self.path)
-        bucket, _, key = unquote(url.path).lstrip("/").partition("/")
+        url = urllib.parse.urlsplit(self.path)
+        bucket, _, key = urllib.parse.unquote(
+            url.path).lstrip("/").partition("/")
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
         if len(body) < length:
             raise ConnectionAbortedError(
                 "the client left in the middle of its request")
-        query = dict(parse_qsl(url.query, keep_blank_values=True))
+        query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
         headers = {name.lower(): value for name, value in self.headers.items()}
         request = Request(self.command, self.path, key, query, headers, body)
         if bucket == BUCKET or bucket in self.server.aliases:
@@ -363,7 +404,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(reply.body)
 
 
-def wait_until(condition, seconds=10, pause=0.005):
+def wait_until(condition: Callable[[], Any],
+               seconds: float = 10,
+               pause: float = 0.005) -> bool:
     """Waits for the condition, and returns whether it became true in time."""
     end = time.monotonic() + seconds
     while not condition():

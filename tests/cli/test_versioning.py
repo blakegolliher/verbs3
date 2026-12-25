@@ -9,23 +9,23 @@ import dataclasses
 import re
 import unittest
 
-from cli_test import CliTest, KIB
-from fake_s3 import NO_ANSWER, Reply, error
+import cli_test
+import fake_s3
 
 
 def refuse_deletion(request):
     """Refuses every DELETE. This is a hook."""
     if request.method == "DELETE":
-        return error(403, "AccessDenied", "not this")
+        return fake_s3.error(403, "AccessDenied", "not this")
     return None
 
 
-class VersioningTest(CliTest):
+class VersioningTest(cli_test.CliTest):
     """Runs benchmarks in a bucket that belongs to somebody else, too."""
 
     def bench(self, *args):
-        return self.tcp("bench", "s3://bucket/x/", "--part-size", 64 * KIB,
-                        "--duration", 1, *args)
+        return self.tcp("bench", "s3://bucket/x/", "--part-size",
+                        64 * cli_test.KIB, "--duration", 1, *args)
 
     def history(self):
         """Stores something of the user, and returns its versions.
@@ -48,7 +48,7 @@ class VersioningTest(CliTest):
 
         def hook(request):
             if "versioning" in request.query:
-                return error(403, "AccessDenied", "not you")
+                return fake_s3.error(403, "AccessDenied", "not you")
             return also(request) if also else None
 
         self.store.hook = hook
@@ -104,7 +104,8 @@ class UnknownStatus(VersioningTest):
         """Checks that this answer about the versioning is no answer."""
 
         def hook(request):
-            return Reply(body=answer) if "versioning" in request.query else None
+            return fake_s3.Reply(
+                body=answer) if "versioning" in request.query else None
 
         self.store.hook = hook
         result = self.bench()
@@ -142,7 +143,7 @@ class UnknownStatus(VersioningTest):
             if request.method == "PUT" and left.get(name, 0) > 0:
                 left[name] -= 1
                 self.store.perform(request)
-                return NO_ANSWER
+                return fake_s3.NO_ANSWER
             return also(request) if also else None
 
         self.deny_status(also=hook)
@@ -151,6 +152,7 @@ class UnknownStatus(VersioningTest):
         self.store.keep_alive = False
 
     def assert_survived(self, history):
+        """Checks that the versions from before the benchmark are there."""
         versions = self.store.versions.items()
         self.assertEqual({k: v for k, v in versions if k in history}, history)
 
@@ -158,7 +160,15 @@ class UnknownStatus(VersioningTest):
         """Checks what the error message says about what is left.
 
         It has to cover the names of all versions, and must not say that there
-        are fewer than there are, or more than `most`. Returns what is left.
+        are fewer than there are.
+
+        Args:
+            result: How the benchmark ended.
+            history: The versions from before the benchmark.
+            most: How many versions the message may say at most.
+
+        Returns:
+            The key and the ID of every version that is left.
         """
         self.assert_failed(result, "keeps old versions of its objects")
         self.assertNotIn("Throughput", result.out)

@@ -7,46 +7,73 @@
 #
 # Usage: scripts/format.sh [--check]
 #
-# With --check, it only shows what would change, and fails if there is anything.
+# With --check, it only shows what would change.
+#
+# Exit code:
+#   0  Every file is formatted.
+#   1  A file isn't (only with --check), or could not be read.
+#   2  The command line is wrong, or a program has the wrong version.
 
-set -euo pipefail
-cd "$(dirname "$0")/.."
+set -uo pipefail
 
-# 1 as soon as a file isn't formatted.
-failed=0
+readonly CODE=(packaging scripts src tests)
 
-# Fails unless clang-format has the version that this code is formatted with.
+die() {
+  echo "format.sh: $*" >&2
+  exit 2
+}
+
+# Ends the script unless a program has the right version. Others format a few
+# places differently.
+# Arguments:
+#   The name of the program, and what it has to print for --version.
 check_version() {
   local version
-  version="$(sed -n 's/^clang-format==//p' scripts/requirements.txt)"
-  if [[ "$(clang-format --version)" != *"version ${version}"* ]]; then
-    echo "this needs clang-format ${version}:" \
-      "pip install -r scripts/requirements.txt" >&2
-    exit 1
-  fi
+  version="$("$1" --version 2>&1)"
+  [[ "${version}" == *"$2"* ]] \
+    || die "this needs $2, and not: ${version}" \
+      "(pip install -r scripts/requirements.txt)"
+}
+
+# Finds the files whose names match one of these patterns.
+# Globals:
+#   CODE
+# Arguments:
+#   The patterns, such as '*.cc'.
+# Outputs:
+#   Writes the names to stdout, with a null byte after each one.
+find_files() {
+  local pattern
+  for pattern in "$@"; do
+    find "${CODE[@]}" -type f -name "${pattern}" -print0
+  done
 }
 
 main() {
   local -a clang_format=(clang-format -i)
   local -a yapf=(yapf -i)
   local -a shfmt=(shfmt -w)
-  case "${1:-}" in
+  case "$*" in
     "") ;;
     --check)
       clang_format=(clang-format --dry-run -Werror)
       yapf=(yapf -d)
       shfmt=(shfmt -d)
       ;;
-    *)
-      echo "usage: scripts/format.sh [--check]" >&2
-      exit 1
-      ;;
+    *) die "usage: scripts/format.sh [--check]" ;;
   esac
-  check_version
-  "${clang_format[@]}" src/*.{cc,h} tests/*.cc tests/*/*.{cc,h} || failed=1
-  "${yapf[@]}" tests/*.py tests/cli/*.py || failed=1
-  "${shfmt[@]}" --indent 2 --case-indent --binary-next-line --space-redirects \
-    packaging/*.sh scripts/*.sh tests/*.sh || failed=1
+  cd "$(dirname "$0")/.." || die "can't enter the directory of the repository"
+  # These are the versions that scripts/requirements.txt installs.
+  check_version clang-format "clang-format version 22.1.8"
+  check_version yapf "yapf 0.43.0"
+  check_version shfmt "v3.15.0"
+
+  local failed=0
+  find_files '*.cc' '*.h' | xargs -0 "${clang_format[@]}" || failed=1
+  find_files '*.py' | xargs -0 "${yapf[@]}" || failed=1
+  find_files '*.sh' \
+    | xargs -0 "${shfmt[@]}" --indent 2 --case-indent --binary-next-line \
+      --space-redirects || failed=1
   exit "${failed}"
 }
 

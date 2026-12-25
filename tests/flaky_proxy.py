@@ -88,7 +88,14 @@ def choose_fault(head, hang):
 
 
 def forward(client, server, hang, counts):
-    """Forwards the requests of one connection until something ends it."""
+    """Forwards the requests of one connection until something ends it.
+
+    Args:
+        client: The socket of the client.
+        server: The socket of the server.
+        hang: Whether a POST request never gets an answer.
+        counts: A Counter of the faults, to which this adds.
+    """
     received = b""
     while True:
         head, body, received = read_message(client, received)
@@ -114,7 +121,14 @@ def forward(client, server, hang, counts):
 
 
 def serve(client, address, hang, counts):
-    """Handles one connection of a client, and closes it."""
+    """Handles one connection of a client, and closes it.
+
+    Args:
+        client: The socket of the client.
+        address: The host and the port of the server.
+        hang: See forward().
+        counts: See forward().
+    """
     try:
         with client, socket.create_connection(address) as server:
             forward(client, server, hang, counts)

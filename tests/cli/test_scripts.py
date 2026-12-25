@@ -6,9 +6,11 @@ Stand-ins replace the program, the aws command and docker. Nothing here says
 anything about a real store or a real archive.
 """
 
+import functools
 import hashlib
 import io
 import os
+import pathlib
 import shutil
 import signal
 import socket
@@ -21,11 +23,10 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
-from fake_s3 import FakeS3, Reply, wait_until
+import fake_s3
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # Copies between files and $STORE/<bucket>/<key>.
 FAKE_VERBS3 = """#!/bin/bash
@@ -66,6 +67,12 @@ esac
 """
 
 
+def answer_with(reply, request):
+    """Answers every request like this. With a reply, it is a hook."""
+    del request  # They all get the same answer.
+    return reply
+
+
 def pack(path, files):
     """Creates an archive with these files, whose data is given by name."""
     with tarfile.open(path, "w:gz") as archive:
@@ -77,12 +84,20 @@ def pack(path, files):
 
 
 class ScriptTest(unittest.TestCase):
-    """Runs scripts whose commands are stand-ins, and which log their calls."""
+    """Runs scripts whose commands are stand-ins, and which log their calls.
+
+    Attributes:
+        directory: An empty directory, which is deleted at the end.
+        bin: Where the stand-ins are. Scripts look for commands here first.
+        calls: The file with the log.
+        env: The environment variables of the scripts.
+        output: What the last script printed.
+    """
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        self.directory = pathlib.Path(directory.name)
         self.bin = self.directory / "bin"
         self.bin.mkdir()
         self.calls = self.directory / "calls"
@@ -92,8 +107,11 @@ class ScriptTest(unittest.TestCase):
             "HOME": str(self.directory),
             "CALLS": str(self.calls),
         }
-        # What the last script printed.
         self.output = ""
+
+    def called(self):
+        """Returns the calls so far, one on each line."""
+        return self.calls.read_text(encoding="utf-8")
 
     def stub(self, name, text):
         """Installs a stand-in for a command."""
@@ -126,9 +144,16 @@ class ScriptTest(unittest.TestCase):
         return done.returncode
 
     def stop_script(self, started, number, script, *args):
-        """Runs a script and stops it, and returns its exit code.
+        """Runs a script and stops it.
 
-        Sends the signal as soon as the text `started` is among the calls.
+        Args:
+            started: The text among the calls that shows that it is time.
+            number: The number of the signal.
+            script: The path of the script.
+            *args: The arguments of the script.
+
+        Returns:
+            Its exit code.
         """
         with subprocess.Popen(["bash", script, *map(str, args)],
                               env=self.env,
@@ -137,7 +162,7 @@ class ScriptTest(unittest.TestCase):
                               text=True) as process:
             try:
                 self.assertTrue(
-                    wait_until(lambda: started in self.calls.read_text()))
+                    fake_s3.wait_until(lambda: started in self.called()))
                 process.send_signal(number)
                 self.output = process.communicate(timeout=20)[0]
             except subprocess.TimeoutExpired as error:
@@ -163,7 +188,8 @@ class StoreScript(ScriptTest):
         self.store = self.directory / "store"
         self.parent = self.store / "bucket/parent"
         self.parent.mkdir(parents=True)
-        (self.parent / "sentinel").write_text("someone else's")
+        (self.parent / "sentinel").write_text("someone else's",
+                                              encoding="utf-8")
         self.env.update(STORE=str(self.store),
                         AWS_ENDPOINT_URL="http://127.0.0.1:1",
                         AWS_ENDPOINT_URL_S3="http://127.0.0.1:2")
@@ -178,7 +204,7 @@ class StoreScript(ScriptTest):
                                scratch or self.directory, *groups)
 
     def assert_nothing_was_written(self):
-        calls = self.calls.read_text()
+        calls = self.called()
         self.assertNotIn("verbs3 cp", calls)
         self.assertNotIn(" rm ", calls)
 
@@ -193,7 +219,7 @@ class StoreScript(ScriptTest):
         self.assert_only_the_sentinel_is_left()
         prefixes = {
             word.split("/")[4]
-            for word in self.calls.read_text().split()
+            for word in self.called().split()
             if word.startswith(self.PARENT)
         }
         self.assertEqual(len(prefixes), 1, prefixes)
@@ -231,7 +257,7 @@ class StoreScript(ScriptTest):
 
     def test_missing_tool(self):
         for tool in ("bash", "dirname", "openssl", "python3", "sha256sum",
-                     "diff", "find", "split"):
+                     "cmp", "diff", "find", "split"):
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.env["PATH"] = str(self.bin)
         (self.bin / "aws").unlink()
@@ -255,7 +281,7 @@ class StoreScript(ScriptTest):
         self.assertRegex(self.output, "warning: can't find out whether")
         count = 'grep -q "verbs3 cp" "$CALLS" && echo 2 || echo 0'
         self.stub("aws", FAKE_AWS.replace('echo "$VERSIONS"', count))
-        self.calls.write_text("")
+        self.calls.write_text("", encoding="utf-8")
         self.assert_failed(self.store_sh("sizes"), 1,
                            f"may be left below {self.PARENT}/run-")
 
@@ -274,7 +300,7 @@ class StoreScript(ScriptTest):
                                 self.PARENT, self.directory, "bench")
         self.assertEqual(code, 130, self.output)
         self.assertRegex(self.output, "(?m)^FAILED: bench$")
-        self.assertIn("stopped", self.calls.read_text())
+        self.assertIn("stopped", self.called())
         self.assert_only_the_sentinel_is_left()
 
     def test_store_that_cannot_be_listed(self):
@@ -393,7 +419,7 @@ class VerifyScript(ScriptTest):
 
     def write_checksum(self, data, name="verbs3-0.0.0.tar.gz"):
         line = f"{hashlib.sha256(data).hexdigest()}  {name}\n"
-        (self.directory / "SHA256SUMS").write_text(line)
+        (self.directory / "SHA256SUMS").write_text(line, encoding="utf-8")
 
     def verify_sh(self, *args):
         """Runs the script, with a good archive if there are no arguments."""
@@ -435,7 +461,7 @@ class VerifyScript(ScriptTest):
         path = self.archive()
         self.write_checksum(path.read_bytes(), "verbs3-0.0.1.tar.gz")
         self.assert_failed(self.verify_sh(path), 2, "doesn't match SHA256SUMS")
-        (self.directory / "SHA256SUMS").write_text("")
+        (self.directory / "SHA256SUMS").write_text("", encoding="utf-8")
         self.assert_failed(self.verify_sh(path), 2, "doesn't match SHA256SUMS")
         (self.directory / "SHA256SUMS").unlink()
         self.assert_failed(self.verify_sh(path), 2, "doesn't match SHA256SUMS")
@@ -549,7 +575,7 @@ echo "PASSED: $group"
 
 
 class NicScript(ScriptTest):
-    """packaging/test-on-nic.sh, with a stand-in for tests/store.sh."""
+    """packaging/test_on_nic.sh, with a stand-in for tests/store.sh."""
 
     GROUPS = ("sizes", "sync", "interrupt", "errors", "retries", "notoken",
               "tls", "bench")
@@ -559,8 +585,8 @@ class NicScript(ScriptTest):
         tree = self.directory / "tree"
         (tree / "packaging").mkdir(parents=True)
         (tree / "tests").mkdir()
-        self.script = tree / "packaging/test-on-nic.sh"
-        shutil.copy(ROOT / "packaging/test-on-nic.sh", self.script)
+        self.script = tree / "packaging/test_on_nic.sh"
+        shutil.copy(ROOT / "packaging/test_on_nic.sh", self.script)
         self.program(tree / "tests/store.sh", FAKE_STORE_SH)
         self.stub("docker", FAKE_DOCKER_WITH_NIC)
         self.stub("find", "exit 0")
@@ -586,7 +612,7 @@ class NicScript(ScriptTest):
         self.assertRegex(self.output, "(?m)^ALL PASSED$")
         started = [
             line.split()
-            for line in self.calls.read_text().splitlines()
+            for line in self.called().splitlines()
             if line.startswith("store.sh")
         ]
         self.assertCountEqual(
@@ -624,17 +650,17 @@ class NicScript(ScriptTest):
         code = self.stop_script("starting", signal.SIGTERM, self.script,
                                 self.archive, "s3://bucket/x/")
         self.assert_failed(code, 130, "FAILED: sync\n(.*\n)*FAILED$")
-        self.assertIn("deleted sync", self.calls.read_text())
+        self.assertIn("deleted sync", self.called())
 
     def test_stop_waits_until_all_objects_are_deleted(self):
         for number in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(signal=number):
-                self.calls.write_text("")
+                self.calls.write_text("", encoding="utf-8")
                 self.env["HANGS"] = "sync"
                 code = self.stop_script("hangs", number, self.script,
                                         self.archive, "s3://bucket/x/")
                 self.assert_failed(code, 130, "FAILED: sync\n(.*\n)*FAILED$")
-                self.assertIn("deleted sync", self.calls.read_text())
+                self.assertIn("deleted sync", self.called())
 
 
 class SetupScript(ScriptTest):
@@ -671,7 +697,7 @@ class SetupScript(ScriptTest):
                 self.assertRegex(self.output, f"(?m)^MISSING  {package}\\b")
                 self.assertRegex(self.output, f"dnf install -y {package}\n")
                 self.assertNotIn("All packages", self.output)
-                self.assertEqual(self.calls.read_text(), "")
+                self.assertEqual(self.called(), "")
                 del self.env[name]
 
     def test_install(self):
@@ -679,7 +705,7 @@ class SetupScript(ScriptTest):
         self.assertEqual(self.run_script("scripts/setup.sh", "--install"), 0,
                          self.output)
         self.assertEqual(
-            self.calls.read_text(),
+            self.called(),
             "dnf install -y cmake make\ndnf install -y python3-botocore\n")
 
     def test_failed_install(self):
@@ -689,8 +715,61 @@ class SetupScript(ScriptTest):
         self.assertEqual(self.run_script("scripts/setup.sh", "--install"), 1,
                          self.output)
         # The other packages are installed nevertheless.
-        self.assertIn("dnf install -y cmake\n", self.calls.read_text())
+        self.assertIn("dnf install -y cmake\n", self.called())
         self.assertIn("Only the tests need python3-botocore", self.output)
+
+    def test_bad_arguments_and_other_systems(self):
+        for args in (("--instal",), ("--install", "now")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_script("scripts/setup.sh", *args), 2,
+                                 self.output)
+                self.assertIn("usage", self.output)
+        self.stub("uname", "echo Darwin")
+        self.assertEqual(self.run_script("scripts/setup.sh", "--install"), 2,
+                         self.output)
+        self.assertIn("Linux only", self.output)
+        self.assertEqual(self.called(), "")
+
+
+class DeveloperScripts(ScriptTest):
+    """The other scripts, as far as they get without their programs."""
+
+    def test_bad_arguments(self):
+        cases = (
+            ("packaging/build.sh", "now"),
+            ("scripts/format.sh", "--chekc"),
+            ("scripts/format.sh", "--check", "src"),
+            ("scripts/lint.sh", "build", "src"),
+        )
+        for script, *args in cases:
+            with self.subTest(script=script, args=args):
+                self.assertEqual(self.run_script(script, *args), 2, self.output)
+                self.assertIn(f"usage: {script}", self.output)
+
+    def test_format_needs_the_right_versions(self):
+        """Tests that no file is touched with another version."""
+        versions = {
+            "clang-format": "clang-format version 22.1.8",
+            "yapf": "yapf 0.43.0",
+            "shfmt": "v3.15.0",
+        }
+        report = """
+            [[ "$*" == --version ]] || { echo "formats" >> "$CALLS"; exit; }
+            echo """
+        for wrong, needed in versions.items():
+            with self.subTest(program=wrong):
+                for program, version in versions.items():
+                    self.stub(program, report + f"'{version}'")
+                self.stub(wrong, report + "'0.0.1'")
+                self.assertEqual(self.run_script("scripts/format.sh"), 2,
+                                 self.output)
+                self.assertIn(f"this needs {needed}", self.output)
+                self.assertEqual(self.called(), "")
+
+    def test_lint_needs_a_build_directory(self):
+        code = self.run_script("scripts/lint.sh", self.directory)
+        self.assertEqual(code, 2, self.output)
+        self.assertIn("run cmake first", self.output)
 
 
 class Helpers(ScriptTest):
@@ -698,17 +777,22 @@ class Helpers(ScriptTest):
 
     def setUp(self):
         super().setUp()
+        # What the server under test prints.
         self.log = self.directory / "log"
-        self.store = FakeS3()
+        self.store = fake_s3.FakeS3()
         threading.Thread(target=self.store.serve_forever,
                          args=(0.02,),
                          daemon=True).start()
         self.addCleanup(self.store.server_close)
         self.addCleanup(self.store.shutdown)
 
+    def logged(self):
+        """Returns what the server has printed so far."""
+        return self.log.read_text(encoding="utf-8")
+
     def start(self, script, *args):
         """Starts a server, and returns its process and the URL of an object."""
-        with self.log.open("w") as log:
+        with self.log.open("w", encoding="utf-8") as log:
             process = subprocess.Popen(
                 [sys.executable, ROOT / "tests" / script, *args],
                 stdout=log,
@@ -716,14 +800,14 @@ class Helpers(ScriptTest):
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         self.assertTrue(
-            wait_until(lambda: "listening on" in self.log.read_text()))
-        port = self.log.read_text().split()[2]
+            fake_s3.wait_until(lambda: "listening on" in self.logged()))
+        port = self.logged().split()[2]
         return process, f"http://127.0.0.1:{port}/bucket/key"
 
     def assert_ends_cleanly(self, process):
         process.send_signal(signal.SIGTERM)
-        self.assertEqual(process.wait(5), 0, self.log.read_text())
-        self.assertNotIn("Traceback", self.log.read_text())
+        self.assertEqual(process.wait(5), 0, self.logged())
+        self.assertNotIn("Traceback", self.logged())
 
     def test_proxy_forwards(self):
         self.store.put("key", b"data")
@@ -736,18 +820,18 @@ class Helpers(ScriptTest):
     def test_proxy_closes_when_a_reply_ends_too_early(self):
         for headers in ({}, {"Transfer-Encoding": "chunked"}):
             with self.subTest(headers=headers):
-                reply = Reply(body=b"4\r\ndata",
-                              headers=headers,
-                              length=None if headers else 100)
-                self.store.hook = lambda unused_request, reply=reply: reply
+                reply = fake_s3.Reply(body=b"4\r\ndata",
+                                      headers=headers,
+                                      length=None if headers else 100)
+                self.store.hook = functools.partial(answer_with, reply)
                 process, url = self.start("flaky_proxy.py", self.store.endpoint,
                                           "127.0.0.1")
                 errors = (urllib.error.URLError, ConnectionError)
                 with self.assertRaises(errors):
                     urllib.request.urlopen(url, timeout=5)
                 self.assertTrue(
-                    wait_until(
-                        lambda: "middle of a message" in self.log.read_text()))
+                    fake_s3.wait_until(
+                        lambda: "middle of a message" in self.logged()))
                 self.assert_ends_cleanly(process)
 
     def test_server_that_ignores_tokens(self):
@@ -759,8 +843,7 @@ class Helpers(ScriptTest):
         with urllib.request.urlopen(upload, timeout=5) as reply:
             self.assertEqual(reply.status, 200)
             self.assertTrue(reply.headers["ETag"])
-        self.assertIn("PUT /bucket/key with a token, 0 bytes\n",
-                      self.log.read_text())
+        self.assertIn("PUT /bucket/key with a token, 0 bytes\n", self.logged())
         self.assert_ends_cleanly(process)
 
     def test_server_that_ignores_tokens_reports_its_defects(self):
@@ -772,4 +855,8 @@ class Helpers(ScriptTest):
             self.assertEqual(client.recv(100), b"")
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(5), 1)
-        self.assertIn("ValueError", self.log.read_text())
+        self.assertIn("ValueError", self.logged())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,8 +8,17 @@
 # Usage: packaging/build.sh
 #
 # Needs docker (or set DOCKER=podman) on x86_64 Linux, and network access.
+#
+# Exit code:
+#   0  The archive is there, and its tests passed.
+#   2  The command line is wrong.
+#   Any other: that of the command that failed.
 
 set -euo pipefail
+if (($# != 0)); then
+  echo "usage: packaging/build.sh" >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 
 readonly DOCKER="${DOCKER:-docker}"
@@ -17,6 +26,10 @@ readonly IMAGE=verbs3-build
 VERSION="$(sed -n 's/^project(verbs3 VERSION \([0-9.]*\).*/\1/p' \
   CMakeLists.txt)"
 readonly VERSION
+if [[ -z "${VERSION}" ]]; then
+  echo "build.sh: CMakeLists.txt has no version" >&2
+  exit 1
+fi
 
 # Runs in the container. Its arguments are the name of the archive, and who
 # shall own the result.

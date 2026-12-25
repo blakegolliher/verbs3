@@ -7,21 +7,32 @@
 # Usage: tests/store.sh <verbs3 binary> s3://bucket/prefix <scratch dir>
 #            <group>...
 #
-# The groups are independent of each other and can run at the same time. Every
-# run uses a new prefix below the given one, and deletes it at the end. The
-# bucket must not keep old versions. Needs AWS_PROFILE and AWS_ENDPOINT_URL (or
-# the other AWS_* variables), and the aws command.
+# The groups are independent of each other and can run at the same time:
+#   sizes      Files of critical sizes and odd names, in every direction.
+#   big        10 GiB. Needs 30 GiB in the scratch directory.
+#   sync       A directory with 5000 files and everything that is special.
+#   interrupt  Ctrl-C during uploads and downloads. Needs 6 GiB.
+#   errors     Wrong hosts, names, options and credentials.
+#   retries    A proxy that drops, cuts and refuses requests. Needs 2 GiB.
+#   notoken    A server that ignores the RDMA token.
+#   tls        HTTPS, with a trusted certificate or --insecure.
+#   bench      The benchmark, and Ctrl-C while it runs.
+#
+# Every run uses a new prefix below the given one, and deletes it at the end.
+# The bucket must not keep old versions. Needs AWS_PROFILE and AWS_ENDPOINT_URL
+# (or the other AWS_* variables), and the aws command.
 #
 # Exit code:
-#   0  Every check of every group ran and passed, and everything was deleted.
-#   1  Something failed.
-#   2  The tests could not run.
+#   0    Every check of every group ran and passed, and nothing is left.
+#   1    Something failed.
+#   2    The tests could not run.
+#   130  Ctrl-C or SIGTERM ended them.
 
 set -uo pipefail
 
 readonly ALL_GROUPS=(sizes big sync interrupt errors retries notoken tls bench)
 readonly NEEDED_TOOLS=(
-  aws openssl python3 sha256sum cmp diff find split ip getent
+  aws openssl python3 cmp diff find split ip getent
 )
 readonly INDENT='          '
 readonly MIB=$((1 << 20))
@@ -51,7 +62,11 @@ die() {
   exit 2
 }
 
-# Sets VERBS3, PARENT, SCRATCH and SELECTED to what the user asked for.
+# Reads the command line. Ends the script if it makes no sense.
+# Globals:
+#   VERBS3, PARENT, SCRATCH, SELECTED: set to what the user asked for
+# Arguments:
+#   Those of the script.
 parse_arguments() {
   (($# >= 4)) \
     || die "usage: tests/store.sh <verbs3 binary> s3://bucket/prefix" \
@@ -71,6 +86,10 @@ parse_arguments() {
   [[ "${PARENT}" == s3://?*/?* ]] || die "not a prefix in a bucket: ${PARENT}"
 }
 
+# Ends the script if a command or a variable is missing.
+# Globals:
+#   AWS_ENDPOINT_URL
+#   AWS_ENDPOINT_URL_S3: set to the same
 check_environment() {
   local tool
   for tool in "${NEEDED_TOOLS[@]}"; do
@@ -81,7 +100,11 @@ check_environment() {
   export AWS_ENDPOINT_URL_S3="${AWS_ENDPOINT_URL}"
 }
 
-# Sets BASE, the new prefix of this run, and BUCKET and PREFIX, its two parts.
+# Chooses a new prefix for the objects of this run.
+# Globals:
+#   PARENT
+#   BASE: set to the prefix, with s3:// and the bucket
+#   BUCKET, PREFIX: set to its two parts
 choose_prefix() {
   local random
   random="$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
@@ -92,17 +115,35 @@ choose_prefix() {
   readonly BASE BUCKET PREFIX
 }
 
+# Runs the aws command with the endpoint of the user.
+# Globals:
+#   AWS_ENDPOINT_URL
+# Arguments:
+#   Those of the aws command.
 run_aws() {
   aws --endpoint-url "${AWS_ENDPOINT_URL}" "$@"
 }
 
-# Prints how many objects of this run have names that start with $1.
+# Counts the objects of this run.
+# Globals:
+#   BUCKET, PREFIX
+# Arguments:
+#   What their names start with, or nothing for all of them.
+# Outputs:
+#   Writes the number to stdout, or nothing if the store doesn't answer.
 count_objects() {
   run_aws s3api list-objects-v2 --bucket "${BUCKET}" \
     --prefix "${PREFIX}/$1" --query KeyCount --no-paginate
 }
 
-# Prints how many of their multipart uploads are neither complete nor aborted.
+# Counts the multipart uploads of this run that are neither complete nor
+# aborted.
+# Globals:
+#   BUCKET, PREFIX
+# Arguments:
+#   What the names of their objects start with, or nothing for all of them.
+# Outputs:
+#   Writes the number to stdout, or nothing if the store doesn't answer.
 count_uploads() {
   # The backquotes belong to the query.
   # shellcheck disable=SC2016
@@ -110,29 +151,35 @@ count_uploads() {
     --prefix "${PREFIX}/$1" --query 'length(Uploads || `[]`)' --output text
 }
 
-# Prints how many versions this run left, with the markers of deleted objects.
+# Counts the versions that this run left, with the markers of deleted objects.
+# Globals:
+#   BUCKET, PREFIX
+# Outputs:
+#   Writes the number to stdout, or nothing if the store doesn't answer.
 count_versions() {
   run_aws s3api list-object-versions --bucket "${BUCKET}" \
     --prefix "${PREFIX}/" --no-paginate \
     --query 'length([Versions, DeleteMarkers][])' --output text
 }
 
-# Makes sure that nothing can be left behind unnoticed. Sets VERSIONING.
+# Makes sure that nothing can be left behind unnoticed, or else ends the script.
+# Globals:
+#   BUCKET, BASE
+#   VERSIONING: set to the status of the bucket, or to "unknown"
 check_bucket() {
-  if VERSIONING="$(run_aws s3api get-bucket-versioning --bucket "${BUCKET}" \
-    --query Status --output text)"; then
-    [[ "${VERSIONING}" != Enabled && "${VERSIONING}" != Suspended ]] \
-      || die "versioning of the bucket is ${VERSIONING}, so deleting the test" \
-        "objects would leave versions or markers behind"
-  else
-    VERSIONING=unknown
+  VERSIONING="$(run_aws s3api get-bucket-versioning --bucket "${BUCKET}" \
+    --query Status --output text)" || VERSIONING=unknown
+  readonly VERSIONING
+  [[ "${VERSIONING}" != Enabled && "${VERSIONING}" != Suspended ]] \
+    || die "versioning of the bucket is ${VERSIONING}, so deleting the test" \
+      "objects would leave versions or markers behind"
+  if [[ "${VERSIONING}" == unknown ]]; then
     echo "warning: can't find out whether the bucket keeps old versions of" \
       "objects, so the versions are counted at the end"
     [[ "$(count_versions)" == 0 ]] \
       || die "can't list them either, so it would stay unknown whether the" \
         "tests leave any behind"
   fi
-  readonly VERSIONING
   [[ "$(count_objects "")" == 0 ]] \
     || die "can't list ${BASE}/, or it isn't empty"
 }
@@ -141,6 +188,8 @@ check_bucket() {
 
 # Stops all background programs. The server is the last one, because the others
 # can need it to abort their uploads.
+# Globals:
+#   server_pid
 stop_jobs() {
   local pid
   for pid in $(jobs -p); do
@@ -155,7 +204,12 @@ stop_jobs() {
   [[ -z "${server_pid}" ]] || stop_server
 }
 
-# Fails if anything is left, or if that is impossible to say.
+# Deletes everything that this run has stored.
+# Globals:
+#   BASE, VERSIONING
+# Returns:
+#   0 if nothing is left, and 1 if something is or if that is impossible to
+#     say.
 delete_objects() {
   run_aws s3 rm --recursive --only-show-errors "${BASE}/" \
     && [[ "$(count_objects "")" == 0 && "$(count_uploads "")" == 0 ]] \
@@ -163,6 +217,8 @@ delete_objects() {
 }
 
 # Cleans up, says how the run ended, and exits. Every exit leads to here.
+# Globals:
+#   SELECTED, RESULTS, WORK, BASE, completed
 finish() {
   local code=$?
   # A child has this handler too, until its program starts.
@@ -197,8 +253,12 @@ finish() {
 }
 
 # Creates the directory for everything local, and makes sure that it and all
-# objects get deleted again. Sets WORK, and RESULTS, a file that has one line
-# for each check: "<group> ok <what>" or "<group> FAIL <what>".
+# objects get deleted again.
+# Globals:
+#   SCRATCH
+#   WORK: set to the directory
+#   RESULTS: set to a file with one line for each check, which is "<group> ok
+#   <what>" or "<group> FAIL <what>"
 start_work() {
   WORK="$(mktemp -d "${SCRATCH}/verbs3-store-XXXXXX")" \
     || die "can't create a directory in ${SCRATCH}"
@@ -212,12 +272,31 @@ start_work() {
 
 # ---- Tools for the tests ----------------------------------------------------
 
+# Returns whether two texts are the same.
+equals() {
+  [[ "$1" == "$2" ]]
+}
+
+# Returns whether the first number isn't greater than the second one.
+at_most() {
+  (($1 <= $2))
+}
+
+# Records a check that passed.
+# Globals:
+#   group, RESULTS
+# Arguments:
+#   What it proves.
 pass() {
   echo "  ok    $1"
   echo "${group} ok $1" >> "${RESULTS}"
 }
 
-# Shows the end of what verbs3 printed, too.
+# Records a check that failed, and shows the end of what verbs3 printed.
+# Globals:
+#   group, dir, RESULTS
+# Arguments:
+#   What the check would prove.
 fail() {
   echo "  FAIL  $1"
   echo "${group} FAIL $1" >> "${RESULTS}"
@@ -227,7 +306,9 @@ fail() {
 }
 
 # Runs a command, which has to succeed.
-# Arguments: what that proves, the command.
+# Arguments:
+#   What that proves.
+#   The command and its arguments.
 check() {
   local what="$1"
   shift
@@ -238,18 +319,33 @@ check() {
   fi
 }
 
+# Runs verbs3. Its output goes to a file.
+# Globals:
+#   VERBS3, dir
+# Arguments:
+#   Those of verbs3.
+# Returns:
+#   The exit code of verbs3.
 run_verbs3() {
   "${VERBS3}" "$@" > "${dir}/out" 2>&1
 }
 
-# Runs verbs3 in the background.
+# Runs verbs3 in the background. Its output goes to a file.
+# Globals:
+#   VERBS3, dir
+#   verbs3_pid: set to its process
+# Arguments:
+#   Those of verbs3.
 start_verbs3() {
   "${VERBS3}" "$@" > "${dir}/out" 2>&1 &
   verbs3_pid=$!
 }
 
 # Presses Ctrl-C while the program of start_verbs3 runs, and waits for its end.
-# Sets exit_code, and seconds to how long that took.
+# Globals:
+#   verbs3_pid
+#   exit_code: set to that of the program
+#   seconds: set to how long its end took
 interrupt() {
   local start="${SECONDS}"
   kill -INT "${verbs3_pid}"
@@ -258,15 +354,25 @@ interrupt() {
   seconds=$((SECONDS - start))
 }
 
-# Prints the lines of the output of verbs3 that match an extended regular
-# expression.
+# Shows some of what verbs3 printed.
+# Globals:
+#   dir
+# Arguments:
+#   An extended regular expression that matches the lines.
+# Outputs:
+#   Writes the lines to stdout.
 show() {
   grep -E "$1" "${dir}/out" | sed "s/^/${INDENT}/"
 }
 
 # Runs verbs3, which has to say why it fails, and to end with exit code 1. A
 # crash is something else.
-# Arguments: a part of the message, what fails, the arguments of verbs3.
+# Globals:
+#   dir
+# Arguments:
+#   A part of the message.
+#   What fails.
+#   The arguments of verbs3.
 check_failure() {
   local text="$1"
   local what="$2"
@@ -285,7 +391,9 @@ check_failure() {
 }
 
 # Creates a file with random content.
-# Arguments: its size, its path.
+# Arguments:
+#   The size in bytes.
+#   The path.
 create_file() {
   # openssl fails as soon as head has enough, so its status says nothing.
   openssl enc -aes-128-ctr -pass "pass:${RANDOM}${RANDOM}" -nosalt \
@@ -294,8 +402,16 @@ create_file() {
 }
 
 # Uploads a file, downloads it again and compares.
-# Arguments: the file, the key, the transport for the upload, that for the
-# download, more options of verbs3.
+# Globals:
+#   BASE, dir
+# Arguments:
+#   The file.
+#   The key, below the prefix of this run.
+#   The transport of the upload.
+#   The transport of the download.
+#   More options of verbs3.
+# Returns:
+#   0 if both succeeded and the data is the same.
 round_trip() {
   local file="$1"
   local url="${BASE}/$2"
@@ -309,8 +425,13 @@ round_trip() {
 }
 
 # Runs a helper in the background, and returns when it says "listening on
-# <port>". Sets server_pid and server_port.
-# Arguments: a file for its output, the command.
+# <port>".
+# Globals:
+#   server_pid: set to its process
+#   server_port: set to the port
+# Arguments:
+#   A file for its output.
+#   The command and its arguments.
 start_server() {
   local log="$1"
   shift
@@ -325,7 +446,11 @@ start_server() {
   die "this did not start: $*: $(tail -n 3 "${log}")"
 }
 
-# Returns the exit code of the helper.
+# Ends the helper of start_server.
+# Globals:
+#   server_pid
+# Returns:
+#   The exit code of the helper.
 stop_server() {
   local pid="${server_pid}"
   server_pid=""
@@ -335,6 +460,10 @@ stop_server() {
 
 # Repeats a command until it succeeds, for up to 30 seconds. On a busy machine,
 # everything can take a while.
+# Arguments:
+#   The command and its arguments.
+# Returns:
+#   0 if it succeeded.
 wait_for() {
   local i
   for ((i = 0; i < 300; ++i)); do
@@ -344,8 +473,12 @@ wait_for() {
   return 1
 }
 
-# Prints the local address that leads to the endpoint. verbs3 picks the NIC with
+# Finds the local address that leads to the endpoint. verbs3 picks the NIC with
 # this address if a server listens on it.
+# Globals:
+#   AWS_ENDPOINT_URL
+# Outputs:
+#   Writes the address to stdout.
 rdma_ip() {
   local host="${AWS_ENDPOINT_URL#*://}"
   local server_ip
@@ -355,6 +488,7 @@ rdma_ip() {
 
 # ---- The groups -------------------------------------------------------------
 
+# Copies files whose sizes are around those of a page and of a part.
 test_sizes() {
   local part=$((5 * MIB))
   local size
@@ -375,6 +509,7 @@ test_sizes() {
     round_trip "${dir}/f" 'odd/ü b+c&d=e%20f?g#h' rdma rdma --part-size 5M
 }
 
+# Copies one large file.
 test_big() {
   create_file $((10 * GIB)) "${dir}/f"
   check "10 GiB up over RDMA" run_verbs3 cp "${dir}/f" "${BASE}/big/f"
@@ -384,16 +519,15 @@ test_big() {
   check "10 GiB down over TCP" \
     run_verbs3 cp "${BASE}/big/f" "${dir}/tcp" --transport tcp
   show Downloaded
-  local name
-  for name in f rdma tcp; do
-    sha256sum < "${dir}/${name}" > "${dir}/${name}.sum" &
-  done
-  wait
-  check "SHA-256 of the RDMA download" cmp "${dir}/f.sum" "${dir}/rdma.sum"
-  check "SHA-256 of the TCP download" cmp "${dir}/f.sum" "${dir}/tcp.sum"
+  check "  the RDMA download is identical" cmp "${dir}/f" "${dir}/rdma"
+  check "  the TCP download is identical" cmp "${dir}/f" "${dir}/tcp"
 }
 
 # Creates a directory with everything that a sync can meet.
+# Globals:
+#   dir
+# Arguments:
+#   The path of the directory.
 create_tree() {
   local tree="$1"
   mkdir -p "${tree}/deep/er/and/deeper" "${tree}/with space" \
@@ -412,6 +546,7 @@ create_tree() {
   ln -s "big one.bin" "${tree}/link"
 }
 
+# Copies a directory, and then what has changed in it.
 test_sync() {
   local tree="${dir}/tree"
   create_tree "${tree}"
@@ -440,15 +575,21 @@ test_sync() {
     grep -q 'in 1 file ' "${dir}/out"
 }
 
+# Returns whether a download has begun to write its file.
+# Globals:
+#   dir
 has_temporary_file() {
   compgen -G "${dir}/down/f.verbs3-*" > /dev/null
 }
 
 # Returns whether the target of the download is as it was before.
+# Globals:
+#   dir
 has_only_the_old_file() {
   [[ "$(ls -A "${dir}/down")" == f ]] && cmp -s "${dir}/old" "${dir}/down/f"
 }
 
+# Interrupts copies. They must leave nothing behind, and no damage.
 test_interrupt() {
   create_file $((3 * GIB)) "${dir}/f"
   sync "${dir}/f"
@@ -457,12 +598,12 @@ test_interrupt() {
     start_verbs3 cp "${dir}/f" "${BASE}/int/f" --threads 2 --concurrency 1
     sleep "${delay}"
     interrupt
-    check "Ctrl-C after ${delay}s of an upload exits with 130 (${exit_code})" \
-      test "${exit_code}" -eq 130
+    check "Ctrl-C after ${delay}s of an upload exits with 130 (got \
+${exit_code})" equals "${exit_code}" 130
     check "  the upload had started and was aborted" \
       grep -q 'aborted the unfinished upload' "${dir}/out"
-    check "  no multipart upload is left" test "$(count_uploads int/)" = 0
-    check "  no object is left" test "$(count_objects int/)" = 0
+    check "  no multipart upload is left" equals "$(count_uploads int/)" 0
+    check "  no object is left" equals "$(count_objects int/)" 0
   done
 
   check "upload for the download test" \
@@ -476,13 +617,14 @@ test_interrupt() {
     sleep "${delay}"
     interrupt
     check "  Ctrl-C after ${delay}s exits with 130 (got ${exit_code})" \
-      test "${exit_code}" -eq 130
-    check "  within 2 s" test "${seconds}" -le 2
+      equals "${exit_code}" 130
+    check "  within 2 s" at_most "${seconds}" 2
     check "  the old file is untouched and no temporary file is left" \
       has_only_the_old_file
   done
 }
 
+# Makes mistakes that users make. Every message has to name the reason.
 test_errors() {
   create_file 1000 "${dir}/f"
   check_failure "no-such-host.invalid: " "unknown host" \
@@ -511,6 +653,11 @@ test_errors() {
 
 # Returns whether the store has the content of a file, by a download that
 # doesn't need the proxy.
+# Globals:
+#   VERBS3, dir
+# Arguments:
+#   The file.
+#   The URL of the object.
 is_stored() {
   local file="$1"
   local url="$2"
@@ -520,6 +667,8 @@ is_stored() {
 
 # Uses a proxy that drops answers, cuts connections and sends errors. The data
 # still moves directly between the server and this host.
+# Globals:
+#   HERE, AWS_ENDPOINT_URL
 test_retries() {
   local ip
   ip="$(rdma_ip)"
@@ -553,9 +702,8 @@ test_retries() {
   check "the server gets a request that it doesn't answer" \
     wait_for grep -q "got a POST" "${dir}/hang.log"
   interrupt
-  check "  Ctrl-C exits with 130 (got ${exit_code})" \
-    test "${exit_code}" -eq 130
-  check "  within 6 s" test "${seconds}" -le 6
+  check "  Ctrl-C exits with 130 (got ${exit_code})" equals "${exit_code}" 130
+  check "  within 6 s" at_most "${seconds}" 6
   check "  it says that an upload may be left" \
     grep -q "may be left" "${dir}/out"
   check "  the proxy ends without an error" stop_server
@@ -563,6 +711,8 @@ test_retries() {
 
 # Uses a server that ignores the token, stores an empty object and answers 200.
 # It runs on this host, so the bucket isn't used.
+# Globals:
+#   HERE
 test_notoken() {
   local ip
   ip="$(rdma_ip)"
@@ -576,25 +726,32 @@ test_notoken() {
   check "the server ends without an error" stop_server
 }
 
+# Returns whether a benchmark has begun to write its objects.
 has_benchmark_objects() {
-  (($(count_objects bench/) > 0))
+  local count
+  count="$(count_objects bench/)"
+  # This is empty if the store didn't answer.
+  [[ "${count:-0}" != 0 ]]
 }
 
+# Runs benchmarks, which have to delete their objects.
 test_bench() {
   # With one request at a time, the TCP PUT phase writes fewer objects than the
   # RDMA PUT phase before it.
   check "bench --compare" \
     run_verbs3 bench "${BASE}/bench/" --compare --threads 1 --concurrency 1 \
     --part-size 5M --duration 2
-  check "  it deleted all its objects" test "$(count_objects bench/)" = 0
+  check "  it deleted all its objects" equals "$(count_objects bench/)" 0
   start_verbs3 bench "${BASE}/bench/" --duration 5 --part-size 8M
   check "bench writes objects" wait_for has_benchmark_objects
   interrupt
-  check "  Ctrl-C exits with 130 (got ${exit_code})" \
-    test "${exit_code}" -eq 130
-  check "  it deleted all its objects" test "$(count_objects bench/)" = 0
+  check "  Ctrl-C exits with 130 (got ${exit_code})" equals "${exit_code}" 130
+  check "  it deleted all its objects" equals "$(count_objects bench/)" 0
 }
 
+# Copies over HTTPS. Without a trusted certificate, that needs --insecure.
+# Globals:
+#   AWS_ENDPOINT_URL
 test_tls() {
   local -a options=(--endpoint "https://${AWS_ENDPOINT_URL#*://}")
   local how=""

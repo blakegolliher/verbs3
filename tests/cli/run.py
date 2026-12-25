@@ -8,14 +8,14 @@ isn't there is a failure too.
 Usage: VERBS3=build/verbs3 python3 tests/cli/run.py [module, class or test ...]
 """
 
+from concurrent import futures
 import os
+import pathlib
 import sys
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
-DIRECTORY = Path(__file__).resolve().parent
+DIRECTORY = pathlib.Path(__file__).resolve().parent
 
 # Everything that has to be here. This way no test can get lost unnoticed, and
 # none can be forgotten.
@@ -114,7 +114,7 @@ def main(names):
         problems.append("there are no tests")
     groups = groups_of(tests)
     # They mostly wait, and each has a store and a directory of its own.
-    with ThreadPoolExecutor(min(8, 2 * (os.cpu_count() or 1))) as pool:
+    with futures.ThreadPoolExecutor(min(8, 2 * (os.cpu_count() or 1))) as pool:
         for found in pool.map(run, groups.keys(), groups.values()):
             problems += found
     for problem in problems:

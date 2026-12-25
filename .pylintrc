@@ -1,0 +1,19 @@
+# What Google's settings (https://google.github.io/styleguide/pylintrc) change
+# for the code in this repository.
+[MESSAGES CONTROL]
+# R: proposals for another design.
+# import-error: only the tests need botocore, so it can be missing here.
+# missing-function-docstring: the guide asks for one if a function isn't obvious
+# or if others use it, which a program can't decide.
+disable=R,
+        import-error,
+        missing-function-docstring
+
+[REPORTS]
+score=no
+
+[FORMAT]
+max-line-length=80
+
+[STRING]
+check-quote-consistency=yes

@@ -7,13 +7,20 @@ tests/plan_test.cc tests the plan itself.
 
 import unittest
 
-from cli_test import CliTest, KIB, MIB
-from fake_s3 import error
+import cli_test
+import fake_s3
 
-GIB = 1024 * MIB
+GIB = 1024 * cli_test.MIB
 
 
-class PlanTest(CliTest):
+def refuse_writes(request):
+    """Refuses every upload. This is a hook."""
+    if request.method in ("PUT", "POST"):
+        return fake_s3.error(403, "AccessDenied", "no")
+    return None
+
+
+class PlanTest(cli_test.CliTest):
     """Runs commands whose buffers depend on the size of the job."""
 
     def file(self, size):
@@ -26,28 +33,24 @@ class PlanTest(CliTest):
     def test_small_jobs(self):
         cases = (
             (0, r"1 request slots, with buffers for up to 0 B each \(2.0 MiB"),
-            (5 * MIB, r"1 request slots, .* 5.0 MiB each \(6.0 MiB"),
-            (5 * MIB + 1, r"2 request slots, .* 5.0 MiB each \(12.0 MiB"),
+            (5 * cli_test.MIB, r"1 request slots, .* 5.0 MiB each \(6.0 MiB"),
+            (5 * cli_test.MIB + 1,
+             r"2 request slots, .* 5.0 MiB each \(12.0 MiB"),
         )
         for size, buffers in cases:
             with self.subTest(size):
                 result = self.verbs3("cp", self.file(size), "s3://bucket/a",
                                      "--transport", "tcp", "--part-size",
-                                     5 * MIB)
+                                     5 * cli_test.MIB)
                 self.assert_succeeded(result)
                 self.assertRegex(result.out, buffers)
                 self.assertNotIn("Note:", result.out)
 
     def test_most_parts_that_s3_allows(self):
-
-        def refuse_writes(request):
-            if request.method in ("PUT", "POST"):
-                return error(403, "AccessDenied", "no")
-            return None
-
         self.store.hook = refuse_writes
-        path = self.file(10000 * 5 * MIB + 1)
-        result = self.tcp("cp", path, "s3://bucket/a", "--part-size", 5 * MIB)
+        path = self.file(10000 * 5 * cli_test.MIB + 1)
+        result = self.tcp("cp", path, "s3://bucket/a", "--part-size",
+                          5 * cli_test.MIB)
         self.assert_failed(result, "AccessDenied")
         self.assertIn(
             "Part size raised to 6.0 MiB, because S3 allows at most 10,000 "
@@ -68,7 +71,7 @@ class PlanTest(CliTest):
         self.assertEqual(methods - {"GET", "HEAD"}, set())
 
     def test_parts_that_no_token_can_describe(self):
-        result = self.tcp("cp", self.file(10 * KIB), "s3://bucket/a",
+        result = self.tcp("cp", self.file(10 * cli_test.KIB), "s3://bucket/a",
                           "--part-size", 5 * GIB)
         self.assert_failed(result, "--part-size can be at most 4 GiB - 64 KiB")
         self.assertEqual(self.store.requests, [])

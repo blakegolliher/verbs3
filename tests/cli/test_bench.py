@@ -8,11 +8,11 @@ tests/bench_test.cc has the tests of what it counts.
 import re
 import unittest
 
-from cli_test import CliTest, KIB
-from fake_s3 import error
+import cli_test
+import fake_s3
 
 
-class BenchTest(CliTest):
+class BenchTest(cli_test.CliTest):
     """Lets verbs3 bench run for a second."""
 
     def test_table_and_retries(self):
@@ -21,12 +21,12 @@ class BenchTest(CliTest):
         def fail_some(request):
             if failures.get(request.method) and request.key.endswith("/000003"):
                 failures[request.method] -= 1
-                return error(503, "SlowDown", "later")
+                return fake_s3.error(503, "SlowDown", "later")
             return None
 
         self.store.hook = fail_some
-        result = self.tcp("bench", "s3://bucket/x/", "--part-size", 64 * KIB,
-                          "--duration", 1)
+        result = self.tcp("bench", "s3://bucket/x/", "--part-size",
+                          64 * cli_test.KIB, "--duration", 1)
         self.assert_succeeded(result)
         number = r" +[0-9]+\.[0-9]+"
         for label in ("Throughput (GB/s)", "Throughput (Gb/s)",

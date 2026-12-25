@@ -54,7 +54,7 @@ readonly CHECK_IN_CONTAINER='
     # Skips mirrors that have stalled.
     printf "minrate=200k\ntimeout=10\n" >> /etc/dnf/dnf.conf
   fi
-  if ! (eval "$1") > /tmp/install.log 2>&1; then
+  if ! bash -c "$1" > /tmp/install.log 2>&1; then
     tail -n 5 /tmp/install.log
     die "could not install the RDMA packages"
   fi
@@ -79,9 +79,15 @@ die() {
 }
 
 # Runs a command, which has to succeed.
-# Arguments: what that proves, the command.
+# Globals:
+#   failed: set to 1 if it doesn't
+# Arguments:
+#   What its success proves.
+#   The command.
+# Outputs:
+#   Writes the result to stdout.
 check() {
-  local what="$1"
+  local -r what="$1"
   shift
   if "$@"; then
     echo "ok    ${what}"
@@ -91,8 +97,12 @@ check() {
   fi
 }
 
-# Returns whether SHA256SUMS in the directory of the archive is what build.sh
-# writes for it: one line, for this file.
+# Checks that SHA256SUMS in the directory of the archive is what build.sh writes
+# for it: one line, for this file.
+# Globals:
+#   ARCHIVE
+# Returns:
+#   0 if it is.
 matches_checksum() {
   local directory line
   directory="$(dirname "${ARCHIVE}")"
@@ -101,7 +111,14 @@ matches_checksum() {
     && "${line}" == "$(< "${directory}/SHA256SUMS")" ]]
 }
 
-# Sets ARCHIVE, and FILES, a new directory with what is in it.
+# Reads the command line, and unpacks the archive. Ends the script if it isn't
+# the one that build.sh made.
+# Globals:
+#   DOCKER
+#   ARCHIVE: set to the path of the archive
+#   FILES: set to a new directory with what is in it
+# Arguments:
+#   Those of the script.
 unpack() {
   (($# == 1)) || die "usage: packaging/verify.sh <archive>"
   local tool
@@ -122,30 +139,50 @@ unpack() {
 
 # ---- The binary itself ------------------------------------------------------
 
-# Returns whether these names of libraries, one on each line, are those of
-# glibc.
+is_not_empty() {
+  [[ -s "$1" ]]
+}
+
+# Checks that a program needs no library but those of glibc.
+# Arguments:
+#   The names of the libraries, one on each line.
+# Returns:
+#   0 if that is so.
 only_glibc() {
   local part='lib(c|m|dl|rt|pthread|resolv)\.so\.[0-9]+'
   grep -q '^libc\.so\.6$' <<< "$1" \
     && ! grep -qvE "^(${part}|ld-linux-x86-64\.so\.2)\$" <<< "$1"
 }
 
-# Returns whether there are texts in this file, and none is of NVIDIA's code.
+# Checks that a program has nothing of NVIDIA's libraries.
+# Arguments:
+#   A file with all texts in the program.
+# Returns:
+#   0 if there are texts, and none is of these libraries.
 no_nvidia_code() {
   [[ -s "$1" ]] && ! grep -qiE 'cuobj|cufile|libcuda|/cuda' "$1"
 }
 
-# Returns whether this version, such as GLIBC_2.17, isn't newer than 2.28.
+# Checks that a version isn't newer than glibc 2.28.
+# Arguments:
+#   The version, such as GLIBC_2.17.
+# Returns:
+#   0 if that is so.
 at_most_glibc_2_28() {
   local newer
   newer="$(printf '%s\nGLIBC_2.28\n' "$1" | sort -V | tail -n 1)"
   [[ -n "$1" && "${newer}" == GLIBC_2.28 ]]
 }
 
+# Checks what is in the archive.
+# Globals:
+#   FILES
+# Outputs:
+#   Writes the results to stdout.
 check_files() {
   local name
   for name in verbs3 README.md LICENSE THIRD_PARTY_NOTICES; do
-    check "contains ${name}" test -s "${FILES}/${name}"
+    check "contains ${name}" is_not_empty "${FILES}/${name}"
   done
 
   local needed
@@ -169,13 +206,24 @@ check_files() {
 
 # ---- In clean containers ----------------------------------------------------
 
-# Prints which file gets the output of the container with this image.
+# Chooses the file for the output of a container.
+# Globals:
+#   FILES
+# Arguments:
+#   The image.
+# Outputs:
+#   Writes the path to stdout.
 log_of() {
   echo "${FILES}/$(tr ':/' '--' <<< "$1").log"
 }
 
 # Starts a container in the background.
-# Arguments: the image, the command that installs the RDMA packages.
+# Globals:
+#   DOCKER, FILES
+#   images, pids: get one more element
+# Arguments:
+#   The image.
+#   The command that installs the RDMA packages.
 start() {
   "${DOCKER}" run --rm -v "${FILES}:/v:ro" "$1" \
     bash -c "${CHECK_IN_CONTAINER}" _ "$2" "${EVERYTHING_PASSED}" \
@@ -184,12 +232,23 @@ start() {
   pids+=($!)
 }
 
-# Returns whether a container ran to the end.
-# Arguments: its exit code, the file with its output.
+# Checks that a container ran to the end.
+# Arguments:
+#   Its exit code.
+#   The file with its output.
+# Returns:
+#   0 if it did.
 has_passed() {
   (($1 == 0)) && [[ "$(tail -n 1 "$2")" == "${EVERYTHING_PASSED}" ]]
 }
 
+# Checks the program in clean containers, all at the same time.
+# Globals:
+#   FILES
+#   images, pids
+# Outputs:
+#   Writes the results to stdout, and the output of the containers that
+#     failed.
 check_containers() {
   start rockylinux/rockylinux:8 "dnf install -y rdma-core libibverbs"
   start rockylinux/rockylinux:9 "dnf install -y rdma-core libibverbs"
@@ -197,12 +256,12 @@ check_containers() {
   start ubuntu:24.04 "apt-get update && apt-get install -y ibverbs-providers"
 
   local i code log
+  local -r proof="starts, says what to install, and finds it then"
   for i in "${!images[@]}"; do
     wait "${pids[i]}"
     code=$?
     log="$(log_of "${images[i]}")"
-    check "${images[i]}: starts, says what to install, and finds the installed \
-libraries" has_passed "${code}" "${log}"
+    check "${images[i]}: ${proof}" has_passed "${code}" "${log}"
     if [[ -n "${VERBOSE:-}" ]] || ! has_passed "${code}" "${log}"; then
       sed "s/^/${INDENT}/" "${log}"
       echo "${INDENT}(exit code ${code})"

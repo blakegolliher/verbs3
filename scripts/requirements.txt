@@ -1,9 +1,12 @@
 # The programs that scripts/format.sh and scripts/lint.sh need:
 #   pip install -r scripts/requirements.txt
-# Other versions judge a few places differently.
+# Other versions judge a few places differently. So scripts/format.sh looks for
+# those of clang-format, shfmt and yapf that are named here.
 clang-format==22.1.8
 clang-tidy==22.1.8
 cpplint==2.0.2
+mypy==2.5.0
+pylint==4.2.1
 shellcheck-py==0.12.0.1
-shfmt-py==4.3.0
+shfmt-py==4.3.0  # This is shfmt 3.15.0.
 yapf==0.43.0

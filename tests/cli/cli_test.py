@@ -5,17 +5,20 @@
 Usage: VERBS3=build/verbs3 python3 tests/cli/run.py [file or name ...]
 """
 
-import collections
+from __future__ import annotations
+
+from collections.abc import Callable
 import os
+import pathlib
 import subprocess
 import tempfile
 import threading
+from typing import Any, NamedTuple
 import unittest
-from pathlib import Path
 
-from fake_s3 import FakeS3
+import fake_s3
 
-BINARY = Path(os.environ["VERBS3"]).resolve()
+BINARY = pathlib.Path(os.environ["VERBS3"]).resolve()
 KIB = 1024
 MIB = 1024 * KIB
 
@@ -26,19 +29,36 @@ SANITIZERS = {
                  "UBSAN_OPTIONS")
 }
 
-Result = collections.namedtuple("Result", "code out err")
+
+class Result(NamedTuple):
+    """How a run of the program ended.
+
+    Attributes:
+        code: The exit code.
+        out: What it wrote to stdout.
+        err: What it wrote to stderr.
+    """
+
+    code: int
+    out: str
+    err: str
 
 
 class CliTest(unittest.TestCase):
-    """Has a directory and a fake store of its own, and runs the program."""
+    """Has a directory and a fake store of its own, and runs the program.
+
+    Attributes:
+        directory: An empty directory, which is deleted at the end.
+        store: The store that the program uses.
+    """
 
     maxDiff = 2000
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
-        self.store = FakeS3()
+        self.directory = pathlib.Path(directory.name)
+        self.store = fake_s3.FakeS3()
         thread = threading.Thread(target=self.store.serve_forever,
                                   args=(0.02,),
                                   daemon=True)
@@ -47,7 +67,7 @@ class CliTest(unittest.TestCase):
         self.addCleanup(self.store.server_close)
         self.addCleanup(self.store.shutdown)
 
-    def environment(self):
+    def environment(self) -> dict[str, str]:
         """Returns all environment variables that the program gets.
 
         It gets no others of the user, so that no test can reach a real store.
@@ -63,12 +83,21 @@ class CliTest(unittest.TestCase):
             "AWS_ENDPOINT_URL_S3": self.store.endpoint,
         }
 
-    def verbs3(self, *args, while_running=None, timeout=40):
-        """Runs the program and returns its exit code and output.
+    def verbs3(self,
+               *args: object,
+               while_running: Callable[[subprocess.Popen], Any] | None = None,
+               timeout: float = 40) -> Result:
+        """Runs the program, which must neither crash nor hang.
 
-        Calls while_running(process) right after the start.
+        Args:
+            *args: The command line.
+            while_running: Gets called with the process right after the start.
+            timeout: After how many seconds the test fails.
+
+        Returns:
+            The exit code and the output.
         """
-        command = [BINARY, *map(str, args)]
+        command = [str(BINARY), *map(str, args)]
         with subprocess.Popen(command,
                               env=self.environment(),
                               stdout=subprocess.PIPE,
@@ -89,22 +118,30 @@ class CliTest(unittest.TestCase):
                             f"a sanitizer found something\n{out}{err}")
         return Result(process.returncode, out, err)
 
-    def tcp(self, command, *args, **options):
-        """Runs a command over TCP and returns its exit code and output.
+    def tcp(self, command: str, *args: object, **options: Any) -> Result:
+        """Runs a command over TCP and with little concurrency.
 
-        It uses little concurrency, unless the arguments say otherwise.
+        Args:
+            command: The command of verbs3, such as "cp".
+            *args: Its arguments. They can ask for more concurrency.
+            **options: See verbs3().
+
+        Returns:
+            The exit code and the output.
         """
         return self.verbs3(command, "--transport", "tcp", "--threads", 1,
                            "--concurrency", 2, *args, **options)
 
-    def assert_succeeded(self, result):
+    def assert_succeeded(self, result: Result) -> None:
+        """Checks that the program ended without an error."""
         self.assertEqual(result.code, 0, self.describe(result))
 
-    def assert_failed(self, result, reason, code=1):
+    def assert_failed(self, result: Result, reason: str, code: int = 1) -> None:
+        """Checks the exit code, and that a pattern matches the message."""
         self.assertEqual(result.code, code, self.describe(result))
         self.assertRegex(result.err, reason, self.describe(result))
 
-    def describe(self, result):
+    def describe(self, result: Result) -> str:
         """Returns everything that is known about a run, for error messages."""
         sent = list(map(str, self.store.requests))
         if len(sent) > 40:

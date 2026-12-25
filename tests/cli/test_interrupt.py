@@ -8,20 +8,20 @@ already published. It still cleans up. The second one ends it at once.
 
 import contextlib
 import os
+import pathlib
 import signal
 import threading
 import time
 import unittest
-from pathlib import Path
 
-from cli_test import CliTest, KIB, MIB
-from fake_s3 import NO_ANSWER, Reply, error, wait_until
+import cli_test
+import fake_s3
 
 # In seconds: much less than any timeout, but enough for a busy computer.
 SOON = 8
 
 
-class InterruptTest(CliTest):
+class InterruptTest(cli_test.CliTest):
     """Sends Ctrl-C to a program at a chosen moment."""
 
     def setUp(self):
@@ -59,7 +59,7 @@ class InterruptTest(CliTest):
                         self.describe(result))
         return result
 
-    def file(self, data=bytes(6 * MIB)):
+    def file(self, data=bytes(6 * cli_test.MIB)):
         """Creates a file, and returns its path. It has two parts by default."""
         path = self.directory / "file"
         path.write_bytes(data)
@@ -70,7 +70,7 @@ class InterruptTest(CliTest):
         root = self.directory / "tree"
         root.mkdir()
         for i in range(files):
-            (root / f"file-{i}").write_bytes(bytes([i]) * KIB)
+            (root / f"file-{i}").write_bytes(bytes([i]) * cli_test.KIB)
         return root
 
     def assert_no_upload_left(self):
@@ -90,7 +90,7 @@ def is_open(path, process):
 
 def is_stopped(process):
     """Returns whether the process obeyed a SIGSTOP."""
-    text = Path(f"/proc/{process.pid}/stat").read_text(encoding="utf-8")
+    text = pathlib.Path(f"/proc/{process.pid}/stat").read_text(encoding="utf-8")
     # The state follows the name, which is in parentheses.
     _, _, rest = text.rpartition(")")
     return rest.split()[0] == "T"
@@ -107,9 +107,9 @@ class BeforePublication(InterruptTest):
             (root / f"empty-{i}").touch()
 
         def interrupt(process):
-            wait_until(lambda: is_open(root, process), pause=0.0005)
+            fake_s3.wait_until(lambda: is_open(root, process), pause=0.0005)
             process.send_signal(signal.SIGSTOP)
-            wait_until(lambda: is_stopped(process))
+            fake_s3.wait_until(lambda: is_stopped(process))
             self.assertTrue(is_open(root, process),
                             "it had read the directory already")
             process.send_signal(signal.SIGINT)
@@ -154,7 +154,7 @@ class BeforePublication(InterruptTest):
             if request.method == "HEAD" and request.key == "a":
                 if len(self.store.sent("HEAD")) >= 3:
                     self.reached.set()
-                return Reply(503, length=0)
+                return fake_s3.Reply(503, length=0)
             return None
 
         self.store.hook = hook
@@ -191,7 +191,7 @@ class BeforePublication(InterruptTest):
         self.assertEqual(self.store.objects, {})
 
     def test_data_of_a_download(self):
-        self.store.put("a", bytes(MIB))
+        self.store.put("a", bytes(cli_test.MIB))
         self.hold(lambda r: r.method == "GET")
         result = self.run_interrupted("cp", "s3://bucket/a",
                                       self.directory / "copy")
@@ -199,13 +199,13 @@ class BeforePublication(InterruptTest):
         self.assertEqual(os.listdir(self.directory), [])
 
     def test_backoff_of_a_data_request(self):
-        self.store.put("a", bytes(MIB))
+        self.store.put("a", bytes(cli_test.MIB))
 
         def hook(request):
             if request.method == "GET":
                 if len(self.store.sent("GET")) == 3:
                     self.reached.set()
-                return Reply(503)
+                return fake_s3.Reply(503)
             return None
 
         self.store.hook = hook
@@ -233,7 +233,7 @@ class AroundPublication(InterruptTest):
         self.assert_failed(result,
                            "interrupted.*uploaded.*not verified",
                            code=130)
-        self.assertEqual(len(self.store.objects["a"].data), 6 * MIB)
+        self.assertEqual(len(self.store.objects["a"].data), 6 * cli_test.MIB)
 
     def test_completion_without_an_answer(self):
         self.hold(lambda r: r.method == "POST" and "uploadId" in r.query)
@@ -275,7 +275,7 @@ class UploadWithoutAnAnswer(InterruptTest):
         def hook(request):
             if request.method == "PUT":
                 self.store.perform(request)
-                return NO_ANSWER
+                return fake_s3.NO_ANSWER
             return None
 
         self.store.hook = hook
@@ -284,7 +284,7 @@ class UploadWithoutAnAnswer(InterruptTest):
         self.assertEqual(self.store.objects["a"].data, b"data")
 
     def test_later_refusal_proves_nothing(self):
-        answers = [NO_ANSWER, error(403, "AccessDenied")]
+        answers = [fake_s3.NO_ANSWER, fake_s3.error(403, "AccessDenied")]
 
         def hook(request):
             return answers.pop(0) if request.method == "PUT" else None
@@ -294,7 +294,7 @@ class UploadWithoutAnAnswer(InterruptTest):
         self.assert_failed(result, self.UNKNOWN + ".*\n.*AccessDenied")
 
     def test_refusal_is_clear(self):
-        refusal = error(403, "AccessDenied")
+        refusal = fake_s3.error(403, "AccessDenied")
         self.store.hook = lambda r: refusal if r.method == "PUT" else None
         result = self.tcp("cp", self.file(b"data"), "s3://bucket/a")
         self.assert_failed(result, "AccessDenied")
@@ -307,7 +307,7 @@ class UploadWithoutAnAnswer(InterruptTest):
                 if len(self.store.sent("PUT")) == 3:
                     # This is in the pause of 1.6 s that follows.
                     threading.Timer(0.3, self.reached.set).start()
-                return error(503, "SlowDown")
+                return fake_s3.error(503, "SlowDown")
             return None
 
         self.store.hook = hook
@@ -373,7 +373,8 @@ class Bench(InterruptTest):
 
     def test_interrupted_benchmark_deletes_its_objects(self):
 
-        def hook(unused_request):
+        def hook(request):
+            del request  # Every request counts.
             if len(self.store.sent("PUT")) > 20:
                 self.reached.set()
             return None
@@ -401,8 +402,8 @@ class Bench(InterruptTest):
                 return None
             self.store.perform(request)
             deleted.set()
-            wait_until(lambda: late[0] in self.store.objects)
-            return Reply(204)
+            fake_s3.wait_until(lambda: late[0] in self.store.objects)
+            return fake_s3.Reply(204)
 
         def hook(request):
             if request.method == "PUT":
@@ -421,9 +422,10 @@ class Bench(InterruptTest):
 
         def hook(request):
             if request.method == "PUT" and len(self.store.sent("PUT")) > 20:
-                return error(403, "AccessDenied", "the quota is used up")
+                return fake_s3.error(403, "AccessDenied",
+                                     "the quota is used up")
             if request.method == "DELETE" and request.key.endswith("/000003"):
-                return error(403, "AccessDenied", "this one stays")
+                return fake_s3.error(403, "AccessDenied", "this one stays")
             return None
 
         self.store.hook = hook
@@ -451,9 +453,9 @@ class Bench(InterruptTest):
         def hook(request):
             if request.method == "PUT" and not late:
                 late.append(request)
-                return NO_ANSWER
+                return fake_s3.NO_ANSWER
             if request.method == "PUT" and request.key == late[0].key:
-                return error(403, "AccessDenied")
+                return fake_s3.error(403, "AccessDenied")
             is_first_deletion = (request.method == "DELETE" and
                                  request.key == late[0].key and
                                  not self.reached.is_set())
@@ -474,9 +476,10 @@ class Bench(InterruptTest):
         def hook(request):
             is_missing = request.key not in self.store.objects
             if request.method == "DELETE" and is_missing:
-                return error(404, "NoSuchKey")
+                return fake_s3.error(404, "NoSuchKey")
             if request.method == "PUT" and len(self.store.sent("PUT")) >= 5:
-                return error(403, "AccessDenied", "the quota is used up")
+                return fake_s3.error(403, "AccessDenied",
+                                     "the quota is used up")
             return None
 
         self.store.hook = hook
@@ -492,7 +495,7 @@ class Bench(InterruptTest):
             if request.method == "PUT" and (request.key in lost or not lost):
                 lost.append(request.key)
                 self.store.perform(request)
-                return NO_ANSWER
+                return fake_s3.NO_ANSWER
             return None
 
         self.store.hook = hook
@@ -511,9 +514,9 @@ class FailedCleanup(InterruptTest):
 
         def hook(request):
             if "partNumber" in request.query:
-                return error(403, "AccessDenied", "no parts today")
+                return fake_s3.error(403, "AccessDenied", "no parts today")
             if request.method == "DELETE":
-                return error(403, "AccessDenied", "no aborts either")
+                return fake_s3.error(403, "AccessDenied", "no aborts either")
             return None
 
         self.store.hook = hook

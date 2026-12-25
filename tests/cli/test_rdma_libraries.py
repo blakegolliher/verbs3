@@ -7,8 +7,9 @@ them. tests/rdma_test.cc is about libraries that are complete.
 """
 
 import subprocess
+import unittest
 
-from cli_test import CliTest
+import cli_test
 
 # Every function that verbs3 needs, by library.
 FUNCTIONS = {
@@ -27,7 +28,7 @@ NOT_INSTALLED = (r"the RDMA libraries are not installed \(.*{}.*\)\.\n"
 NO_NIC = "is not an RDMA NIC with a RoCE v2 address"
 
 
-class RdmaLibrariesTest(CliTest):
+class RdmaLibrariesTest(cli_test.CliTest):
     """Runs commands with libraries of its own."""
 
     def setUp(self):
@@ -55,7 +56,7 @@ class RdmaLibrariesTest(CliTest):
 
     def damage(self, library):
         """Makes the loader fail as if there were no such library."""
-        (self.libraries / library).write_text("not a library")
+        (self.libraries / library).write_text("not a library", encoding="utf-8")
 
     def check(self):
         return self.verbs3("check", "s3://bucket/x/", "--nics", "127.0.0.1")
@@ -112,3 +113,7 @@ class RdmaLibrariesTest(CliTest):
         self.assert_failed(
             self.tcp("cp", path, "s3://bucket/key", "--nics", "127.0.0.1"),
             NO_NIC)
+
+
+if __name__ == "__main__":
+    unittest.main()

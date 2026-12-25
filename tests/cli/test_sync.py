@@ -6,16 +6,16 @@ import calendar
 import os
 import re
 import shutil
+import time
 import unittest
-from time import strptime
 
-from cli_test import CliTest, KIB, MIB
-from fake_s3 import Reply
+import cli_test
+import fake_s3
 
 LATER = "2099-01-01T00:00:00.000Z"
 
 
-class SyncTest(CliTest):
+class SyncTest(cli_test.CliTest):
     """Uploads a directory."""
 
     def setUp(self):
@@ -188,8 +188,8 @@ class Links(SyncTest):
     def test_large_file_replaced_before_its_upload(self):
         """Tests that not even the multipart upload is started."""
         self.file("1")
-        path = self.file("2", bytes(5 * MIB + 1))
-        (self.outside / "file").write_bytes(bytes(5 * MIB + 1))
+        path = self.file("2", bytes(5 * cli_test.MIB + 1))
+        (self.outside / "file").write_bytes(bytes(5 * cli_test.MIB + 1))
         self.replace_once(Links.link_to_file, path,
                           lambda request: request.key == "x/1")
         result = self.tcp("sync", self.root, "s3://bucket/x/", "--concurrency",
@@ -313,7 +313,8 @@ class SkipUnchanged(SyncTest):
         path = self.file("file")
         self.store_later("file")
 
-        def hook(unused_request):
+        def hook(request):
+            del request  # Every request counts.
             path.unlink(missing_ok=True)
             return None
 
@@ -322,7 +323,7 @@ class SkipUnchanged(SyncTest):
         self.assert_no_upload()
 
     def test_file_disappears_or_changes_before_its_upload(self):
-        first = self.file("1", bytes(64 * KIB))
+        first = self.file("1", bytes(64 * cli_test.KIB))
         second = self.file("2")
         cases = (
             (second.unlink, f"cannot open {second}: No such file"),
@@ -353,16 +354,24 @@ class Listings(SyncTest):
     """
 
     PAGE = ("<ListBucketResult>{more}<Contents><Key>x/file</Key>"
-            "<LastModified>{time}</LastModified><Size>{size}</Size></Contents>"
+            "<LastModified>{date}</LastModified><Size>{size}</Size></Contents>"
             "</ListBucketResult>")
     LAST = "<IsTruncated>false</IsTruncated>"
 
-    def answer(self, more=LAST, time=LATER, size="4", page=PAGE):
-        """Answers every listing with this page."""
-        body = page.format(more=more, time=time, size=size).encode()
+    def answer(self, more=LAST, date=LATER, size="4", page=PAGE):
+        """Answers every listing with the same page.
+
+        Args:
+            more: The elements that say whether there is another page.
+            date: When the only object was changed.
+            size: How large it is.
+            page: The document, with a place for each of these.
+        """
+        body = page.format(more=more, date=date, size=size).encode()
 
         def hook(request):
-            return Reply(body=body) if "list-type" in request.query else None
+            return fake_s3.Reply(
+                body=body) if "list-type" in request.query else None
 
         self.store.hook = hook
 
@@ -424,7 +433,7 @@ class Listings(SyncTest):
 
         They must not become other dates.
         """
-        for time in ("", "yesterday", "2099-01-01", "2099-01-01T00:00:00",
+        for date in ("", "yesterday", "2099-01-01", "2099-01-01T00:00:00",
                      "2099-01-01T00:00:00.000", "2099-13-01T00:00:00Z",
                      "2099-00-01T00:00:00Z", "2099-01-00T00:00:00Z",
                      "2099-01-32T00:00:00Z", "2099-02-31T12:30:00Z",
@@ -438,21 +447,22 @@ class Listings(SyncTest):
                      "99-01-01T00:00:00Z", "12099-01-01T00:00:00Z",
                      "2099-01-01 00:00:00Z", "2099-+1-01T00:00:00Z",
                      "2099- 1-01T00:00:00Z", "-099-01-01T00:00:00Z"):
-            with self.subTest(time):
-                self.answer(time=time)
+            with self.subTest(date):
+                self.answer(date=date)
                 self.assert_refused(
-                    f"the date of x/file is '{re.escape(time)}'")
+                    f"the date of x/file is '{re.escape(date)}'")
 
     def test_good_times(self):
         """Tests a file that is a second older, and one that is as old."""
         path = self.file("file")
-        for time in ("2096-02-29T23:59:59Z", "2000-02-29T00:00:00.000Z",
+        for date in ("2096-02-29T23:59:59Z", "2000-02-29T00:00:00.000Z",
                      "2099-12-31T00:00:00.5Z", "2026-12-25T18:39:05.119883Z",
                      "2038-01-19T03:14:08.000000000Z"):
-            seconds = calendar.timegm(strptime(time[:19], "%Y-%m-%dT%H:%M:%S"))
-            with self.subTest(time):
+            seconds = calendar.timegm(
+                time.strptime(date[:19], "%Y-%m-%dT%H:%M:%S"))
+            with self.subTest(date):
                 self.store.requests.clear()
-                self.answer(time=time)
+                self.answer(date=date)
                 os.utime(path, (seconds - 1, seconds - 1))
                 self.assert_succeeded(self.sync("--skip-unchanged"))
                 self.assert_no_upload()

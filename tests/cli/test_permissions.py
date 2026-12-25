@@ -7,11 +7,40 @@ If one is missing, the command says which.
 
 import unittest
 
-from cli_test import CliTest, KIB, MIB
-from fake_s3 import Reply, error
+import cli_test
+import fake_s3
 
 
-class PermissionTest(CliTest):
+def not_found_by_head(request):
+    """Answers HEAD as if nothing were there. This is a hook."""
+    if request.method == "HEAD":
+        return fake_s3.Reply(404, length=0)
+    return None
+
+
+def one_byte_by_head(request):
+    """Answers HEAD as if every object were tiny. This is a hook."""
+    if request.method == "HEAD":
+        return fake_s3.Reply(headers={"ETag": '"x"'}, length=1)
+    return None
+
+
+def no_such_bucket(request):
+    """Refuses everything. This is a hook."""
+    del request  # They all get the same answer.
+    return fake_s3.error(404, "NoSuchBucket")
+
+
+def refuse_second_part_and_lists(request):
+    """Lets an upload and the check of its cleanup fail. This is a hook."""
+    if request.method == "PUT" and request.query["partNumber"] == "2":
+        return fake_s3.error(403, "AccessDenied", "no second part")
+    if request.method == "GET":
+        return fake_s3.error(403, "AccessDenied", "no lists")
+    return None
+
+
+class PermissionTest(cli_test.CliTest):
     """Runs commands against a store that refuses some of the requests."""
 
     def setUp(self):
@@ -28,15 +57,8 @@ class PermissionTest(CliTest):
             if request.method not in methods or is_for_bucket != bucket:
                 return None
             if request.method == "HEAD":
-                return Reply(403, length=0)
-            return error(403, "AccessDenied", "not you")
-
-        self.store.hook = hook
-
-    def answer_head_with_404(self):
-
-        def hook(request):
-            return Reply(404, length=0) if request.method == "HEAD" else None
+                return fake_s3.Reply(403, length=0)
+            return fake_s3.error(403, "AccessDenied", "not you")
 
         self.store.hook = hook
 
@@ -77,25 +99,24 @@ class Copy(PermissionTest):
         self.assertEqual(self.store.objects["a"].data, b"data")
 
     def test_object_that_is_gone_after_the_upload(self):
-        self.answer_head_with_404()
-        self.assert_failed(self.tcp("cp", self.file, "s3://bucket/a"),
-                           "s3://bucket/a does not exist, although")
+        self.store.hook = not_found_by_head
+        self.assert_failed(
+            self.tcp("cp", self.file, "s3://bucket/a"),
+            "(?m)^verbs3: s3://bucket/a does not exist, although")
+
+    def test_object_that_has_another_size_after_the_upload(self):
+        self.store.hook = one_byte_by_head
+        self.assert_failed(
+            self.tcp("cp", self.file, "s3://bucket/a"),
+            "(?m)^verbs3: s3://bucket/a has 1 bytes instead of 4, although")
 
     def test_permission_to_list_parts_is_not_needed(self):
         """Tests a cleanup that may not look whether the upload is gone.
 
         Then it aborts the upload a second time.
         """
-        self.file.write_bytes(bytes(6 * MIB))
-
-        def hook(request):
-            if request.method == "PUT" and request.query["partNumber"] == "2":
-                return error(403, "AccessDenied", "no second part")
-            if request.method == "GET":
-                return error(403, "AccessDenied", "no lists")
-            return None
-
-        self.store.hook = hook
+        self.file.write_bytes(bytes(6 * cli_test.MIB))
+        self.store.hook = refuse_second_part_and_lists
         result = self.tcp("cp", self.file, "s3://bucket/a", "--part-size", "5M")
         self.assert_failed(
             result, "aborted the unfinished upload of a\n.*no second part")
@@ -103,7 +124,7 @@ class Copy(PermissionTest):
         self.assertEqual(len(self.store.sent("DELETE")), 2)
 
     def test_missing_bucket(self):
-        self.store.hook = lambda unused_request: error(404, "NoSuchBucket")
+        self.store.hook = no_such_bucket
         self.assert_failed(self.tcp("cp", self.file, "s3://bucket/a"),
                            "PUT s3://bucket/a .*HTTP 404, NoSuchBucket")
         self.assert_failed(self.tcp("cp", "s3://bucket/a", self.copy),
@@ -117,8 +138,8 @@ class Bench(PermissionTest):
     """
 
     def bench(self):
-        return self.tcp("bench", "s3://bucket/x/", "--part-size", 64 * KIB,
-                        "--duration", 1)
+        return self.tcp("bench", "s3://bucket/x/", "--part-size",
+                        64 * cli_test.KIB, "--duration", 1)
 
     def test_permission_for_the_bucket_is_not_needed(self):
         self.deny("HEAD", bucket=True)
@@ -127,7 +148,7 @@ class Bench(PermissionTest):
         self.assertGreaterEqual(keys.count(""), 2)
 
     def test_missing_bucket(self):
-        self.answer_head_with_404()
+        self.store.hook = not_found_by_head
         self.assert_failed(self.bench(), "HEAD s3://bucket/: HTTP 404")
         self.assertEqual(self.store.sent("PUT"), [])
 

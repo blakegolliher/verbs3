@@ -3,15 +3,15 @@
 """What run.py takes for a success, and that it leaves out no fixture."""
 
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
-from pathlib import Path
 
-RUNNER = Path(__file__).resolve().parent / "run.py"
+RUNNER = pathlib.Path(__file__).resolve().parent / "run.py"
 
 # The start of every module that these tests let run. `log` shows what ran.
 PRELUDE = """
@@ -29,12 +29,12 @@ class RunnerTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        self.directory = pathlib.Path(directory.name)
 
     def run_module(self, code, *names, runner=RUNNER):
         """Lets run.py run a module with this code, and returns the result."""
         text = PRELUDE + textwrap.dedent(code)
-        (self.directory / "example.py").write_text(text)
+        (self.directory / "example.py").write_text(text, encoding="utf-8")
         environment = {
             **os.environ,
             "PYTHONPATH": str(self.directory),
@@ -52,7 +52,7 @@ class RunnerTest(unittest.TestCase):
 
     def log(self):
         """Returns what the module logged, in order."""
-        return (self.directory / "log").read_text().split()
+        return (self.directory / "log").read_text(encoding="utf-8").split()
 
     def assert_failed(self, result, *reasons):
         self.assertEqual(result.returncode, 1, result.stdout)
@@ -198,7 +198,7 @@ class MissingModules(RunnerTest):
         self.assert_failed(self.run_copy(), "test_multipart.py is missing")
 
     def test_a_forgotten_module_is_a_failure(self):
-        (self.copy / "test_new.py").write_text("")
+        (self.copy / "test_new.py").write_text("", encoding="utf-8")
         self.assert_failed(self.run_copy(),
                            "test_new.py is not in the list of run.py")
 

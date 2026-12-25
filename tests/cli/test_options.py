@@ -5,16 +5,16 @@
 tests/options_test.cc has all the cases.
 """
 
+import pathlib
 import re
 import unittest
-from pathlib import Path
 
-from cli_test import CliTest
+import cli_test
 
-README = Path(__file__).resolve().parents[2] / "README.md"
+README = pathlib.Path(__file__).resolve().parents[2] / "README.md"
 
 
-class OptionsTest(CliTest):
+class OptionsTest(cli_test.CliTest):
     """The command line, and what the user reads about it."""
 
     def setUp(self):
@@ -53,7 +53,8 @@ class OptionsTest(CliTest):
     def test_readme_has_the_same_options_as_the_help(self):
         help_text = self.verbs3("--help").out
         of_help = set(re.findall(r"(?m)^  (?:-[vh], )?(-[a-z-]+)", help_text))
-        _, _, rest = README.read_text().partition("| Option | Meaning |")
+        _, _, rest = README.read_text(
+            encoding="utf-8").partition("| Option | Meaning |")
         table, _, _ = rest.partition("\n\n")
         names = [
             line.split(" | ")[0]

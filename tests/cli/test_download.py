@@ -5,15 +5,20 @@
 import dataclasses
 import re
 import threading
+import unittest
 
-from cli_test import CliTest, MIB
-from fake_s3 import Reply
+import cli_test
+import fake_s3
 
 OLD = b"what was there before"
 
 
-class DownloadTest(CliTest):
-    """Downloads an object over a file that exists already."""
+class DownloadTest(cli_test.CliTest):
+    """Downloads an object over a file that exists already.
+
+    Attributes:
+        target: The file, which contains OLD at first.
+    """
 
     def setUp(self):
         super().setUp()
@@ -21,6 +26,7 @@ class DownloadTest(CliTest):
         self.target.write_bytes(OLD)
 
     def download(self, **options):
+        """Downloads the object in parts of 5 MiB."""
         return self.tcp("cp", "s3://bucket/key", self.target, "--part-size",
                         "5M", **options)
 
@@ -35,16 +41,19 @@ class DownloadTest(CliTest):
         self.store.hook = hook
 
     def assert_downloaded(self, result, data):
+        """Checks that the file has this content now."""
         self.assert_succeeded(result)
         self.assertEqual(self.target.read_bytes(), data)
         self.assert_no_leftovers()
 
     def assert_refused(self, result, reason):
+        """Checks that the download failed and left the old file as it was."""
         self.assert_failed(result, reason)
         self.assertEqual(self.target.read_bytes(), OLD)
         self.assert_no_leftovers()
 
     def assert_no_leftovers(self):
+        """Checks that there is no temporary file."""
         names = [path.name for path in self.directory.iterdir()]
         self.assertEqual(names, ["target"])
 
@@ -69,8 +78,9 @@ class ObjectLength(DownloadTest):
                 self.target.write_bytes(OLD)
                 self.store.requests.clear()
                 self.change_replies("HEAD", length=length)
-                self.assert_refused(self.download(),
-                                    "(?i)content-length|length|size")
+                self.assert_refused(
+                    self.download(),
+                    "(?i)HEAD s3://bucket/key: .*content-length")
                 self.assertEqual(self.store.sent("GET"), [])
 
     def test_body_for_an_empty_object(self):
@@ -99,7 +109,8 @@ class ObjectLength(DownloadTest):
 
     def test_success_without_a_body(self):
         self.store.put("key", b"data")
-        self.store.hook = lambda r: Reply(204) if r.method == "GET" else None
+        self.store.hook = lambda r: fake_s3.Reply(
+            204) if r.method == "GET" else None
         self.assert_refused(self.download(), "0 bytes instead of 4")
 
 
@@ -113,7 +124,8 @@ class WholeObjects(DownloadTest):
         """Starts again, with a store that answers GET with Reply(*reply)."""
         self.store.requests.clear()
         self.target.write_bytes(OLD)
-        self.store.hook = lambda r: Reply(*reply) if r.method == "GET" else None
+        self.store.hook = lambda r: fake_s3.Reply(
+            *reply) if r.method == "GET" else None
 
     def test_ordinary_replies(self):
         for data in (b"data", b""):
@@ -166,7 +178,7 @@ class WholeObjects(DownloadTest):
 class Ranges(DownloadTest):
     """Every part is the right range of the same version of the object."""
 
-    PART = 5 * MIB
+    PART = 5 * cli_test.MIB
     DATA = b"A" * PART + b"Z"
     ETAG = '"snapshot"'
     FIRST = f"bytes=0-{PART - 1}"
@@ -301,13 +313,18 @@ class Ranges(DownloadTest):
 
     def test_object_without_a_usable_etag(self):
         two_headers = (['"a"', '"b"'], ['"same"', '"same"'], ['"a"', "*"])
-        for etag in (None, "", 'W/"weak"', 'w/"weak"', "*", '""', "unquoted",
-                     '"', '"open', 'closed"', '"a" "b"', '"a", "b"', '"a""b"',
-                     '"with space"', *two_headers):
+        etags = (None, "", 'W/"weak"', 'w/"weak"', "*", '""', "unquoted", '"',
+                 '"open', 'closed"', '"a" "b"', '"a", "b"', '"a""b"',
+                 '"with space"', *two_headers)
+        etag = None
+
+        def hook(request):
+            return self.changed(self.store.perform(request), {"ETag": etag})
+
+        for etag in etags:
             with self.subTest(etag=etag):
                 self.reset()
-                self.store.hook = lambda r, etag=etag: self.changed(
-                    self.store.perform(r), {"ETag": etag})
+                self.store.hook = hook
                 self.assert_refused(self.download(),
                                     f"ETag.*--part-size {len(self.DATA)}")
                 self.assertEqual(self.store.sent("GET"), [])
@@ -330,3 +347,7 @@ class Ranges(DownloadTest):
     def test_part_with_two_etags(self):
         self.change_part(self.LAST, headers={"ETag": [self.ETAG, '"other"']})
         self.assert_refused(self.download(), "changed")
+
+
+if __name__ == "__main__":
+    unittest.main()
