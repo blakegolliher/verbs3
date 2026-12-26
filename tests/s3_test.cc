@@ -16,6 +16,7 @@
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
+#include "s3_operations.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
 #include "xml.h"
@@ -231,6 +232,36 @@ TEST(RdmaNeedsAConfirmation) {
     const std::string description = test_case.description;
     EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
               description + (test_case.is_accepted ? ": yes" : ": no"));
+  }
+}
+
+TEST(VersioningHasFourStates) {
+  const struct {
+    const char* answer;
+    Versioning versioning;
+    const char* problem;
+  } cases[] = {
+      {"", Versioning::kNeverEnabled, ""},
+      {"<Status>Enabled</Status>", Versioning::kEnabled, ""},
+      {"<Status>Suspended</Status>", Versioning::kSuspended, ""},
+      {"<Status>Perhaps</Status>", Versioning::kUnknown, "'Perhaps'"},
+      {"<Status/><Status>Enabled</Status>", Versioning::kUnknown,
+       "more than one <Status>"},
+  };
+  for (const auto& test_case : cases) {
+    FakeStore store;
+    store.set_faults([&](const StoreRequest& /*request*/) {
+      Fault fault;
+      fault.reply = EmptyReply(200);
+      fault.reply->body = std::string("<VersioningConfiguration>") +
+                          test_case.answer + "</VersioningConfiguration>";
+      return fault;
+    });
+    const S3Config config = store.Config();
+    S3Connection connection(&config, 0);
+    const VersioningStatus status = GetVersioningStatus(connection, "bucket");
+    EXPECT(status.versioning == test_case.versioning);
+    EXPECT_CONTAINS(status.problem, test_case.problem);
   }
 }
 

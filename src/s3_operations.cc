@@ -17,6 +17,7 @@
 #include "s3_message.h"
 #include "s3_url.h"
 #include "util.h"
+#include "xml.h"
 
 namespace verbs3 {
 namespace {
@@ -110,14 +111,23 @@ VersioningStatus GetVersioningStatus(S3Connection& connection,
       RunControlRequest(connection, request, "VersioningConfiguration");
   ThrowIfCancelled(connection, result);
   if (result.answer != Answer::kSuccess) {
-    return {.status = std::nullopt, .problem = result.error};
+    return {.versioning = Versioning::kUnknown, .problem = result.error};
   }
-  // There is none if it was never enabled.
+  const std::string repetition = RepetitionProblem(result.document, {"Status"});
+  if (!repetition.empty()) {
+    return {.versioning = Versioning::kUnknown, .problem = repetition};
+  }
   const std::string status = result.document.TrimmedChildText("Status");
-  if (status.empty() || status == "Enabled" || status == "Suspended") {
-    return {.status = status, .problem = ""};
+  if (status.empty()) {
+    return {.versioning = Versioning::kNeverEnabled, .problem = ""};
   }
-  return {.status = std::nullopt,
+  if (status == "Enabled") {
+    return {.versioning = Versioning::kEnabled, .problem = ""};
+  }
+  if (status == "Suspended") {
+    return {.versioning = Versioning::kSuspended, .problem = ""};
+  }
+  return {.versioning = Versioning::kUnknown,
           .problem = "the server says '" + status + "'"};
 }
 

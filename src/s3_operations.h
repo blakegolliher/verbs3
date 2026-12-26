@@ -38,17 +38,25 @@ void ListObjects(S3Connection& connection, const std::string& bucket,
                  const std::function<void(const ListedObject&)>& visit);
 
 // Whether a bucket keeps the old versions of its objects.
+enum class Versioning {
+  kUnknown,
+  // The only state in which deleting an object removes its data.
+  kNeverEnabled,
+  kEnabled,
+  // New objects have no versions, but older ones may still have some.
+  kSuspended,
+};
+
+// What a server says about the versioning of a bucket.
 struct VersioningStatus {
-  // "Enabled", "Suspended", or empty if versioning was never enabled. Nothing
-  // if that is unknown.
-  std::optional<std::string> status;
-  // Why it is unknown, for the user.
+  Versioning versioning = Versioning::kUnknown;
+  // Why it is unknown, for the user. Otherwise empty.
   std::string problem;
 };
 
-// Returns what the server says about the bucket. That it doesn't say it is no
-// error. Throws Error if the request can't be started, or Interrupted if the
-// connection was cancelled.
+// Asks the server about a bucket. An unavailable status is returned with a
+// diagnostic. Throws Error if the request can't be started, or Interrupted if
+// the connection was cancelled.
 VersioningStatus GetVersioningStatus(S3Connection& connection,
                                      const std::string& bucket);
 
