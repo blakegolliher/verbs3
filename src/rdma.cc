@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
-//
-// The RDMA side of the client. It is passive: every NIC gets a DC target,
-// through which the server reads and writes the registered memory by itself.
-// Nothing is sent, received or polled for here.
 #include "rdma.h"
 
 #include <cinttypes>

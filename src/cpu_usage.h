@@ -53,10 +53,10 @@ std::optional<CpuCores> CoresBetween(const std::optional<CpuSample>& before,
 // own.
 class CpuSampler {
  public:
-  // Return the moments, in the time of Now(). They are called again and again
-  // until Wait() returns, because the moments may still change, for example to
-  // the past if there is nothing more to measure. They must not throw. Throws
-  // Error.
+  // The functions return the two moments, in the time of Now(), and must not
+  // throw. They are called again and again, because the moments may still
+  // change, for example to the past if there is nothing more to measure. The
+  // constructor throws Error.
   CpuSampler(const std::function<double()>& start,
              const std::function<double()>& end);
   CpuSampler(const CpuSampler&) = delete;

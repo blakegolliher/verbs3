@@ -22,9 +22,9 @@ class Session {
  public:
   // Takes these steps, in this order. Throws Error.
   // 1. Loads the configuration, and looks up the addresses of the servers.
-  // 2. For RDMA, makes sure that its libraries are there. This is before
-  //    anything else can fail because of them.
-  // 3. Finds the NICs.
+  // 2. For RDMA, makes sure that its libraries are there. Without them, there
+  //    may be no NIC to find either, and then this is the better message.
+  // 3. Chooses the NICs, and gives every path its NIC and its local address.
   // 4. Moves the calling thread close to them, see StayCloseTo(). This is
   //    before any other thread starts or anything touches a buffer.
   // 5. For RDMA, opens the NICs.
@@ -47,8 +47,7 @@ class Session {
   BufferPlan Plan(uint64_t request_size, uint64_t requests = UINT64_MAX) const;
 
  private:
-  // Decides which NICs to use, and which one each path goes through. Throws
-  // Error.
+  // Fills in nics_, Path::nic and Path::source. Throws Error.
   void ChooseNics();
   // Does the same, but goes on without NICs if TCP doesn't need them.
   void FindNics();

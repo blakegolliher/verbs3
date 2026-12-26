@@ -4,8 +4,7 @@
 // What the answer to a request means: whether it proves that the server did
 // what it was asked for, and whether to ask again.
 //
-// That the request succeeded as HTTP requests go is only the first condition.
-// These are all of them:
+// A complete answer with a 2xx is not enough. Over plain HTTP it takes this:
 //
 //   PUT            status 200, 201 or 204
 //   GET            status 200 for the whole object, 206 for a range, and the
@@ -13,7 +12,10 @@
 //   HEAD           status 200, and no word of a range
 //   DELETE         status 200 or 204, or 404, and no old version is kept
 //   POST, listing  status 200 with the right document, see control_request.h
-//   with RDMA      what RdmaProblem() looks at, in the place of the status
+//
+// With RDMA, the status describes the empty body of the HTTP request. So there,
+// any 2xx but 202 will do, but the server also has to confirm the transfer in
+// headers of its own, see RdmaProblem().
 //
 // Status 202 never proves anything. The server only accepted the request: it
 // may still be at work, or fail later without telling anybody.
@@ -33,11 +35,13 @@ namespace verbs3 {
 enum class Answer {
   // No error. Whether that is enough depends on the request, see below.
   kSuccess,
-  // The server refused, but may accept the same request later.
+  // The server did nothing, but may do it if asked again: it refused for now,
+  // or there was no connection to it.
   kTransientError,
+  // The server refused.
   kPermanentError,
-  // There was no answer, or none that makes sense, or a promise. So the server
-  // may or may not have acted, or still do so.
+  // The server may have the request, but there was no answer, none that makes
+  // sense, or only a promise. So it may or may not have acted, or still do so.
   kUnclear,
 };
 
@@ -62,7 +66,7 @@ bool IsTransient(const std::string& error_code);
 std::string StoreProblem(const S3Response& response);
 
 // That the response to a HEAD, or to a GET without a range, is about the whole
-// object. Not for RDMA.
+// object. Not for RDMA: WholeDownloadProblem() of range.h is for both.
 std::string WholeObjectProblem(const S3Response& response);
 
 // That nothing is left of what a DELETE names. This is an object or, if the
@@ -76,9 +80,10 @@ std::string DeletionProblem(const S3Request& request,
 std::string RdmaProblem(const S3Response& response, Direction direction,
                         uint64_t size);
 
-// That all of the payload of a data request moved, with whatever transport.
-// This only counts the bytes of a download: whether they are the right ones is
-// for range.h.
+// That all of the payload of a request moved, with whatever transport. This is
+// the part that all requests of the engine have in common. The source has to
+// check the rest: which bytes a download brought, see range.h, and for a
+// request without a payload, everything but the 2xx.
 std::string PayloadProblem(const S3Request& request,
                            const S3Response& response);
 

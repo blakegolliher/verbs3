@@ -22,9 +22,8 @@ struct WireRequest {
   StringMap headers;
 };
 
-// Returns the signed request, which is valid for some minutes. `signer` signs
-// for the user of the configuration, and `endpoint` belongs to that, too.
-// Throws Error.
+// Returns the signed request, which is valid for some minutes. `endpoint` and
+// `signer` must be those of this configuration. Throws Error.
 WireRequest SignRequest(const S3Request& request, const S3Config& config,
                         const Endpoint& endpoint, Signer& signer);
 

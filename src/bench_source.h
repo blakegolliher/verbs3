@@ -105,7 +105,7 @@ class BenchSource : public Source {
   // shouldn't keep any.
   const std::vector<Version>& versions() const { return versions_; }
   // Returns how many more upload attempts can have created a version, whose ID
-  // the server never told. Means nothing as long as versions() is empty: then
+  // the server never told. There are none if versions() is empty, because then
   // the bucket doesn't keep any.
   size_t unknown_versions() const;
 

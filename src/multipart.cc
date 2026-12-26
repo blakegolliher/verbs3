@@ -72,12 +72,11 @@ std::string StartProblem(const ControlResult& result, const std::string& bucket,
 std::string CompletionDoubt(const ControlResult& result,
                             const std::string& bucket, const std::string& key) {
   if (result.answer == Answer::kSuccess) {
-    // An older object with the same name and size may still be there.
+    // Looking for the object would settle nothing, neither here nor below: an
+    // older one can have the same name and size.
     return IdentityProblem(result.document, bucket, key);
   }
-  // If the upload is gone, that can be the work of an earlier attempt. An
-  // object with this name proves nothing: it can be older, even if it has the
-  // same size.
+  // Then an earlier attempt may have completed the upload, so it is gone.
   const bool gone_after_retry =
       result.response.status == kHttpNotFound && result.attempts > 1;
   if (!gone_after_retry && (!result.any_unclear || ProvesIncomplete(result))) {

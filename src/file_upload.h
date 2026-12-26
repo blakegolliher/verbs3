@@ -42,11 +42,11 @@ enum class ObjectState {
 };
 
 // One file while it is being uploaded. Several slots work on it at the same
-// time, and its parts can end in any order. So each function that ends a part
-// counts down, and whoever gets to 0 does what has to happen once, after all
-// others. That needs no lock: the countdown is atomic, so the last one sees
-// everything that the others did before they counted, and none of them touches
-// it afterwards.
+// time, and its parts can end in any order. So EndRead() and EndPart() count
+// down, and whoever gets to 0 does what has to happen once, after all others.
+// That needs no lock: the countdown is atomic, so the last one sees everything
+// that the others did before they counted, and none of them touches it
+// afterwards.
 class FileUpload {
  public:
   // `files` must outlive this, and `file` belongs to it.
@@ -83,9 +83,9 @@ class FileUpload {
   // it. Throws Error.
   void EndRead();
   // Makes sure that the file still didn't change now that its object is stored,
-  // or may be. Otherwise the object is newer than a change that it doesn't
-  // have, and `sync --skip-unchanged` would skip the file from then on. Throws
-  // Error, which tells the user the way out.
+  // or may be. Otherwise the object can have the old contents and still be
+  // newer than the change, and `sync --skip-unchanged` would skip the file from
+  // then on. Throws Error, which tells the user the way out.
   void CheckAfterUpload() const;
 
   // Notes that the server stored a part. Returns true if it was the last one.
@@ -103,7 +103,7 @@ class FileUpload {
   // What only the first Begin() does. Throws Error.
   void BeginOnce(S3Connection& control);
   // Reads at least one byte, unless the file ends before `offset`. Returns how
-  // many it were. Throws Error.
+  // many there were. Throws Error.
   size_t ReadSome(char* buffer, size_t size, uint64_t offset) const;
   // Throws Error if there is data in a file that says it is empty, as those in
   // /proc do. The buffer is only for that.

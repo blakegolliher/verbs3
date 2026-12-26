@@ -127,8 +127,9 @@ struct S3Response {
   std::string request_head;
   std::string response_head;
 
-  // Returns true for any 2xx. That doesn't prove that the server did what it
-  // was asked for, see answer.h.
+  // Returns true for a complete response with any 2xx. IsSuccessStatus(status)
+  // is also true if the connection broke later. Neither proves that the server
+  // did what it was asked for, see answer.h.
   bool HasSuccessStatus() const {
     return curl == CURLE_OK && IsSuccessStatus(status);
   }

@@ -50,9 +50,9 @@ void ForEachStoredFile(
 // size and is newer. The same second isn't enough, because nobody knows which
 // of the two came first.
 //
-// This proves nothing about the contents. An upload that a change of the file
-// came too late for leaves an object that is newer than this change, too. So
-// FileUpload::CheckAfterUpload() tells the user about every one of those.
+// This proves nothing about the contents. If a file changes during its upload,
+// the object can be newer than the change and still have the old contents. So
+// FileUpload::CheckAfterUpload() tells the user about every such file.
 bool LooksUnchanged(const FileState& local, const ListedObject& object) {
   return object.size == local.size && object.modified > local.modified.tv_sec;
 }

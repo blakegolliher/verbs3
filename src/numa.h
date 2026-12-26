@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Which memory and CPUs are close to the NICs.
+// Moves threads to the CPUs and the memory that are close to the NICs.
 #ifndef VERBS3_NUMA_H_
 #define VERBS3_NUMA_H_
 

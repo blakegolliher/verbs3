@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Requests that move no payload: they ask the server something, or tell it to
-// do something. They block, and are repeated a few times if that can help.
+// Requests that move no data of objects: they ask the server something, or tell
+// it to do something. They block, and are repeated a few times if that can
+// help.
 #ifndef VERBS3_CONTROL_REQUEST_H_
 #define VERBS3_CONTROL_REQUEST_H_
 
@@ -38,9 +39,9 @@ struct ControlResult {
 S3Request MakeRequest(const std::string& method, const std::string& bucket,
                       const std::string& key);
 
-// Sends the request until the answer is clear, but not too often. If the answer
-// to a success is a document, its root element must be `expected_root`. Throws
-// Error if the request can't be started.
+// Sends the request until the answer is clear, but not too often. With an
+// `expected_root`, only status 200 with a document that has this root element
+// is a success. Throws Error if the request can't be started.
 ControlResult RunControlRequest(S3Connection& connection,
                                 const S3Request& request,
                                 const std::string& expected_root = "");

@@ -62,9 +62,8 @@ bool IsFraction(std::string_view text) {
 }
 
 // Reads a time such as 2026-12-31T23:59:59.000Z. Returns nothing if any of it
-// is missing or impossible: another date in the place of February 31 could
-// make sync skip a file. Ignores the fraction of the second, but only if there
-// is one.
+// is missing or impossible: another date instead of February 31 could make sync
+// skip a file. The fraction of the second is optional, and ignored.
 std::optional<time_t> ParseTime(std::string_view text) {
   constexpr std::string_view kForm = "dddd-dd-ddTdd:dd:dd";
   if (!HasForm(text, kForm) || !text.ends_with('Z') ||

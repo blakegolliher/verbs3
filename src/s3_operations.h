@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// What verbs3 asks an S3 server, besides moving data. The functions with a
-// connection block, and repeat a request a few times if that can help.
+// What verbs3 asks an S3 server about objects and buckets, and how it deletes
+// an object. Multipart uploads are in multipart.h. The functions block, and
+// repeat a request a few times if that can help.
 #ifndef VERBS3_S3_OPERATIONS_H_
 #define VERBS3_S3_OPERATIONS_H_
 
@@ -53,9 +54,9 @@ struct VersioningStatus {
   std::string problem;
 };
 
-// Asks the server about a bucket. An unavailable status is returned with a
-// diagnostic. Throws Error if the request can't be started, or Interrupted if
-// the connection was cancelled.
+// Asks the server about a bucket. If it doesn't tell, that is no error, and the
+// result says why. Throws Error if the request can't be started, or Interrupted
+// if the connection was cancelled.
 VersioningStatus GetVersioningStatus(S3Connection& connection,
                                      const std::string& bucket);
 

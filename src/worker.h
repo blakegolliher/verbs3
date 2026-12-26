@@ -93,8 +93,9 @@ class Worker {
   //                          v   |
   //                        kBackoff
   //
-  // Without a need to fill or drain, those are left out. Enter() is the only
-  // place that changes the state, and only these call it:
+  // Without a need to fill or drain, those are left out. Between two of these
+  // states a slot is kIdle for a moment, except after kBackoff. Enter() is the
+  // only place that changes the state, and only these call it:
   //
   //   Submit()               to kFilling or kDraining. An I/O thread gets the
   //                          slot.

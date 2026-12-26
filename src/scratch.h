@@ -15,9 +15,10 @@
 namespace verbs3 {
 
 // Throws Error if the bucket keeps old versions of its objects, or once did.
-// Call it before the first write. Not to know it is no error, because asking
-// needs a permission of its own. Then this prints what can be left, and where:
-// all objects that are going to be written have keys that start with `prefix`.
+// Call it before the first write. If the server doesn't tell, that is no error,
+// because asking needs a permission of its own. Then this prints what can be
+// left, and where: all objects that are going to be written have keys that
+// start with `prefix`.
 void RequireUnversionedBucket(S3Connection& connection,
                               const std::string& bucket,
                               const std::string& prefix);

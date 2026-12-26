@@ -21,10 +21,11 @@
 
 namespace verbs3 {
 
-// One connection, which carries one request at a time and stays open in
-// between. If it closes, the next request opens another one. A request that got
-// no answer isn't repeated here: whether that is safe is for the caller to
-// decide.
+// Sends one request at a time to one address of the server. The connection
+// stays open in between, and if it closes, the next request opens another one.
+// With Run() it is a connection of its own. With curl_multi, all requests that
+// run in the same multi handle share its connections. A request that got no
+// answer isn't repeated here: whether that is safe is for the caller to decide.
 //
 // Only one thread at a time may call the functions.
 //
@@ -162,7 +163,9 @@ class S3Connection {
   // Takes a copy of what libcurl sends.
   static int OnDebug(CURL* easy, curl_infotype type, char* data, size_t size,
                      void* self);
-  // Returns true if the request in flight has to end now.
+  // Returns true if the request in flight has to end now. The first call after
+  // it was cancelled starts the time that a request which may change something
+  // still has.
   bool MustEnd();
 
   const S3Config* const config_;

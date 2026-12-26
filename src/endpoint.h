@@ -29,7 +29,8 @@ struct Path {
   // An index of S3Config::endpoints.
   size_t endpoint = 0;
   std::string ip;
-  // Which NIC to use, for callers. The S3 layer doesn't look at it.
+  // Which NIC to use: an index of Session::nics(). S3Connection doesn't look at
+  // it.
   size_t nic = 0;
   // The local IPv4 address that connections have to use. Empty means any.
   std::string source;

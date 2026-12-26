@@ -30,8 +30,8 @@
 namespace verbs3 {
 namespace {
 
-// All objects together have at least this size, so that they aren't one hot
-// spot of the server.
+// How much a phase writes at least before it uses the objects again, so that
+// they aren't one hot spot of the server.
 constexpr uint64_t kMinTotalBytes = 16384 * kMib;
 
 // There are at least this many objects for each request in flight, so that two

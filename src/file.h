@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Access to files and directories by descriptor. Which files an upload consists
-// of is decided in local_files.h.
+// Files and directories: access by descriptor, and what is at a path. Which
+// files an upload consists of is decided in local_files.h.
 #ifndef VERBS3_FILE_H_
 #define VERBS3_FILE_H_
 

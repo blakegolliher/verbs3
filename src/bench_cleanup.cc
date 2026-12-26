@@ -26,7 +26,8 @@ namespace {
 
 using Version = BenchSource::Version;
 
-// Deleting the objects takes a few seconds, unless the server is in trouble.
+// How long each pass over the objects may take. That is a few seconds, unless
+// the server is in trouble.
 constexpr double kCleanupSeconds = 300;
 
 // What has to go. There can be millions of objects, so this is no list of them.
