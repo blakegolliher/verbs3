@@ -80,7 +80,7 @@ std::string CompletionDoubt(const ControlResult& result,
   // same size.
   const bool gone_after_retry =
       result.response.status == kHttpNotFound && result.attempts > 1;
-  if (!gone_after_retry && (!result.unclear || ProvesIncomplete(result))) {
+  if (!gone_after_retry && (!result.any_unclear || ProvesIncomplete(result))) {
     throw Error("cannot complete the multipart upload of " +
                 FormatS3Url(bucket, key) + ": " + result.error);
   }
@@ -98,7 +98,8 @@ std::string CreateUpload(S3Connection& connection, const std::string& bucket,
   const std::string problem = StartProblem(result, bucket, key);
   // The server may have started an upload whose ID nobody here knows.
   const bool may_be_left =
-      result.unclear || (result.answer == Answer::kSuccess && !problem.empty());
+      result.any_unclear ||
+      (result.answer == Answer::kSuccess && !problem.empty());
   const std::string url = FormatS3Url(bucket, key);
   if (may_be_left) {
     std::fprintf(stderr,

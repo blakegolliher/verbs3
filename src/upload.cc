@@ -12,7 +12,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "cancel.h"
@@ -38,16 +37,9 @@ namespace {
 // How long the cleanup after a failed upload may take, for all files together.
 constexpr double kAbortSeconds = 60;
 
-// How many files are named to the user, if the same thing happened to many.
+// How many small files are named to the user if nobody knows whether they are
+// stored. After Ctrl-C there can be one for each request in flight.
 constexpr size_t kMaxNamed = 10;
-
-// Prints how many files had the same problem as the last one that was named.
-void PrintUnnamed(size_t count) noexcept {
-  if (count > kMaxNamed) {
-    std::fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
-                 count - kMaxNamed);
-  }
-}
 
 // Hands out the files part by part, in order. The way of a part:
 // - Next() makes the FileUpload together with its first part.
@@ -84,14 +76,15 @@ class UploadSource : public Source {
   // - Nobody knows whether it is stored.
   // - It is stored, or may be, but its file has changed meanwhile.
   // - It isn't stored, but its parts are. They get deleted.
-  // Doesn't throw, so that this error stays the one that the user sees at the
-  // end.
-  void CleanUp(const S3Config& s3) const noexcept;
+  // `shown` is the error that the user gets to see anyway, so this doesn't say
+  // the same again. Doesn't throw, so that this error stays the one that
+  // counts.
+  void CleanUp(const S3Config& s3, const std::string& shown) const noexcept;
 
  private:
   // These do the three parts of CleanUp().
   void ReportDoubts() const noexcept;
-  void ReportChanges() const noexcept;
+  void ReportChanges(const std::string& shown) const noexcept;
   void AbortUnfinished(const S3Config& s3) const noexcept;
   // Aborts one multipart upload, and tells the user what became of it. Opens
   // the connection if there is none yet.
@@ -166,9 +159,10 @@ void UploadSource::Drain(Task& task, char* /*buffer*/, S3Connection& control) {
   if (upload->has_several_parts()) {
     upload->Complete(control);
   }
-  // From here on, there is nothing left to abort.
-  const std::unique_ptr<FileUpload> complete = std::move(upload);
-  complete->CheckAfterUpload();
+  // If this throws, CleanUp() still has to see the upload: the run may already
+  // have another failure, and only one of them reaches the user by itself.
+  upload->CheckAfterUpload();
+  upload.reset();
   ++files_done_;
 }
 
@@ -176,42 +170,47 @@ void UploadSource::Abandoned(const Task& task) {
   uploads_[task.item]->AbandonPart();
 }
 
-void UploadSource::CleanUp(const S3Config& s3) const noexcept {
+void UploadSource::CleanUp(const S3Config& s3,
+                           const std::string& shown) const noexcept {
   ReportDoubts();
-  ReportChanges();
+  ReportChanges(shown);
   AbortUnfinished(s3);
 }
 
 void UploadSource::ReportDoubts() const noexcept {
-  size_t count = 0;
+  size_t small_files = 0;
   for (const std::unique_ptr<FileUpload>& upload : uploads_) {
-    if (upload && upload->object_state() == ObjectState::kUnknown) {
-      ++count;
-      if (count <= kMaxNamed) {
-        upload->PrintDoubt();
+    if (!upload || upload->object_state() != ObjectState::kUnknown) {
+      continue;
+    }
+    // Those with several parts are all named: nobody else knows their IDs.
+    if (!upload->has_several_parts()) {
+      ++small_files;
+      if (small_files > kMaxNamed) {
+        continue;
       }
     }
+    upload->PrintDoubt();
   }
-  PrintUnnamed(count);
+  if (small_files > kMaxNamed) {
+    std::fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
+                 small_files - kMaxNamed);
+  }
 }
 
-void UploadSource::ReportChanges() const noexcept {
-  size_t count = 0;
+void UploadSource::ReportChanges(const std::string& shown) const noexcept {
   for (const std::unique_ptr<FileUpload>& upload : uploads_) {
     if (!upload || upload->object_state() == ObjectState::kNotStored) {
       continue;
     }
-    // The run ended before Drain() could do this.
     try {
       upload->CheckAfterUpload();
     } catch (const std::exception& e) {
-      ++count;
-      if (count <= kMaxNamed) {
+      if (e.what() != shown) {
         std::fprintf(stderr, "verbs3: %s\n", e.what());
       }
     }
   }
-  PrintUnnamed(count);
 }
 
 void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
@@ -267,9 +266,9 @@ RunStats UploadFiles(const Session& session, const FileSet& files,
                                    .total_bytes = workload.bytes,
                                    .total_files = sizes.size()};
     return RunTransfer(session, engine, source, totals);
-  } catch (...) {
+  } catch (const std::exception& e) {
     std::printf("\n");  // Ends the line with the progress.
-    source.CleanUp(session.s3());
+    source.CleanUp(session.s3(), /*shown=*/e.what());
     throw;
   }
 }

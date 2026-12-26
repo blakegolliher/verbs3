@@ -204,6 +204,24 @@ TEST(ObjectThatStaysIsReported) {
   EXPECT(!fixture.Check().object_left);
 }
 
+// All bytes are right, but the server says that this is a part of something.
+TEST(PlainDownloadHasToBeTheWholeObject) {
+  Fixture fixture;
+  FakeStore& store = fixture.store();
+  store.set_faults([&store](const StoreRequest& request) {
+    Fault partial;
+    if (request.method == "GET" &&
+        !request.headers.contains("x-amz-rdma-token")) {
+      partial.reply = EmptyReply(206);
+      partial.reply->body = store.objects().at(request.key);
+    }
+    return partial;
+  });
+  const std::string output =
+      testing::OutputOf([&fixture] { EXPECT_EQ(fixture.Check().failed, 1); });
+  EXPECT_CONTAINS(output, "HTTP 206 instead of 200");
+}
+
 TEST(MissingDataIsNoticed) {
   Fixture fixture;
   Fault nothing_moved;

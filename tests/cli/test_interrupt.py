@@ -9,6 +9,7 @@ already published. It still cleans up. The second one ends it at once.
 import contextlib
 import os
 import pathlib
+import re
 import signal
 import threading
 import time
@@ -334,6 +335,47 @@ class UploadWithoutAnAnswer(InterruptTest):
             result.err.count("it is unknown whether the upload of"), 10,
             result.err)
         self.assertRegex(result.err, "the same goes for 10 more uploads")
+
+    def test_every_multipart_upload_is_named(self):
+        """Tests that nobody has to search for an ID that verbs3 knew."""
+        files = 12
+        root = self.tree(files=0)
+        for i in range(files):
+            (root / f"file-{i}").write_bytes(bytes(6 * cli_test.MIB))
+
+        def hook(request):
+            if request.method == "POST" and "uploadId" in request.query:
+                if len(self.store.commits()) == files:
+                    self.reached.set()
+                self.release.wait(30)
+            return None
+
+        self.store.hook = hook
+        result = self.run_interrupted("sync", root, "s3://bucket/x/",
+                                      "--part-size", "5M", "--concurrency", 20)
+        self.assert_failed(result, "interrupted", code=130)
+        named = set(re.findall("The upload ID is (.*)", result.err))
+        self.assertEqual(named, set(self.store.uploads))
+        self.assertEqual(len(named), files)
+
+    def test_change_during_a_completion(self):
+        """Tests that Ctrl-C doesn't hide what the user has to repair."""
+        path = self.file()
+
+        def hook(request):
+            if request.method == "POST" and "uploadId" in request.query:
+                os.utime(path, (1, 1))
+                self.reached.set()
+                time.sleep(1)  # Less than the 3 s that it may still take.
+            return None
+
+        self.store.hook = hook
+        result = self.run_interrupted("cp", path, "s3://bucket/a",
+                                      "--part-size", "5M")
+        self.assert_failed(result,
+                           f"{path} changed.*s3://bucket/a .*--skip-unchanged",
+                           code=130)
+        self.assertIn("a", self.store.objects)
 
 
 class SecondInterrupt(InterruptTest):

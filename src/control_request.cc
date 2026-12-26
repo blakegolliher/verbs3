@@ -72,12 +72,10 @@ ControlResult RunControlRequest(S3Connection& connection,
     result.response = connection.Run(request);
     ++result.attempts;
     Judge(result, expected_root);
-    const bool is_unclear = result.answer == Answer::kUnclear;
-    result.unclear = result.unclear || is_unclear;
-    const bool can_help =
-        is_unclear || result.answer == Answer::kTransientError;
-    if (!can_help || result.attempts == kMaxAttempts ||
-        connection.Cancelled()) {
+    result.any_unclear =
+        result.any_unclear || result.answer == Answer::kUnclear;
+    if (!CanAskAgain(result.answer, result.response) ||
+        result.attempts == kMaxAttempts || connection.Cancelled()) {
       break;
     }
     if (connection.IsVerbose()) {

@@ -88,6 +88,12 @@ std::string PayloadProblem(const S3Request& request,
 // if the server declines RDMA, or if it may still store what it already has.
 bool IsRetryable(const S3Request& request, const S3Response& response);
 
+// Returns true if asking again can lead to a better answer than this one. Only
+// for requests that move no data, and of which a second one does no harm.
+// `answer` is what the response means. The caller may know more about that than
+// Classify().
+bool CanAskAgain(Answer answer, const S3Response& response);
+
 }  // namespace verbs3
 
 #endif  // VERBS3_ANSWER_H_

@@ -192,7 +192,9 @@ void PathCheck::DownloadByHttp() {
   std::vector<char> buffer(kTestObjectSize, kPattern);
   const S3Request request =
       object_.RequestFor("GET", HttpDownload{buffer.data(), kTestObjectSize});
-  const std::string problem = PayloadProblem(request, SendUntilClear(request));
+  const S3Response response = SendUntilClear(request);
+  const std::string problem = FirstNonEmpty(
+      {PayloadProblem(request, response), WholeObjectProblem(response)});
   if (problem.empty()) {
     CheckData(step, buffer.data());
   } else {
@@ -315,10 +317,7 @@ S3Response PathCheck::Send(const S3Request& request) {
 S3Response PathCheck::SendUntilClear(const S3Request& request) {
   for (int attempt = 1;; ++attempt) {
     S3Response response = Send(request);
-    const Answer answer = Classify(response);
-    const bool can_help =
-        answer == Answer::kUnclear || answer == Answer::kTransientError;
-    if (!can_help || attempt == kMaxAttempts) {
+    if (!CanAskAgain(Classify(response), response) || attempt == kMaxAttempts) {
       return response;
     }
     WaitBeforeRetry(request, response, attempt);

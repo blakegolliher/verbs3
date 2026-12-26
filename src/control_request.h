@@ -29,8 +29,9 @@ struct ControlResult {
   // How often the request was sent: 0 if it was cancelled before the first
   // time.
   int attempts = 0;
-  // True if an attempt, not only the last one, got no answer that makes sense.
-  bool unclear = false;
+  // True if any of the attempts had Answer::kUnclear, also if a later one had a
+  // clear answer.
+  bool any_unclear = false;
 };
 
 // Returns a request for an object, or with an empty key, for the bucket.

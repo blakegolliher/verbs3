@@ -373,8 +373,9 @@ class Recovery(SyncTest):
             return None
 
         self.store.hook = hook
-        self.assert_failed(self.sync("--skip-unchanged"),
-                           self.STALE.format(path=path, name="file"))
+        result = self.sync("--skip-unchanged")
+        self.assert_failed(result, self.STALE.format(path=path, name="file"))
+        self.assertEqual(len(result.err.splitlines()), 1, "it says it twice")
         self.assertEqual(self.store.objects["x/file"].data, b"old")
         self.store.hook = None
         # This is the limit of what size and date can tell. The message and the
@@ -410,6 +411,28 @@ class Recovery(SyncTest):
         self.assertRegex(result.err, "AccessDenied")
         self.assertRegex(result.err, "unknown whether .* s3://bucket/x/2 ")
         self.assertNotRegex(result.err, "/1 changed")
+
+    def test_change_during_a_completion_while_another_file_fails(self):
+        """Tests that the failure doesn't hide what the user has to repair."""
+        self.write("1", b"data")
+        path = self.write("2", bytes(6 * cli_test.MIB))
+        in_completion = threading.Event()
+
+        def hook(request):
+            if request.key == "x/1":
+                in_completion.wait(10)
+                return fake_s3.error(403, "AccessDenied")
+            if request.method == "POST" and "uploadId" in request.query:
+                self.write("2", bytes(6 * cli_test.MIB), self.MODIFIED + 1)
+                in_completion.set()
+                time.sleep(0.5)  # Until the program knows the failure.
+            return None
+
+        self.store.hook = hook
+        result = self.sync("--part-size", "5M")
+        self.assert_failed(result, self.STALE.format(path=path, name="2"))
+        self.assertRegex(result.err, "AccessDenied")
+        self.assertEqual(len(self.store.objects["x/2"].data), 6 * cli_test.MIB)
 
     def test_change_before_anything_is_stored(self):
         """Tests that nobody has to care about an object that doesn't exist."""

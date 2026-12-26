@@ -102,6 +102,21 @@ class Put(ProofTest):
         self.file.write_bytes(bytes(PART + 1))
         self.answer_with("POST", 202, "uploadId")
         self.assert_unproven(self.upload(), "unknown whether the multipart")
+        self.assertEqual(len(self.store.commits()), 1,
+                         "the first request may still be at work")
+
+    def test_start_without_a_proof(self):
+        """Tests that this doesn't start several uploads that nobody uses."""
+        self.file.write_bytes(bytes(PART + 1))
+        for status in (201, 202, 204):
+            with self.subTest(status):
+                self.store.requests.clear()
+                self.answer_with("POST", status, "uploads")
+                self.assert_unproven(
+                    self.upload(), "may be left in the bucket.*\n.*"
+                    f"cannot start a multipart upload of .*HTTP {status}")
+                self.assertEqual([r.method for r in self.store.requests],
+                                 ["POST"])
 
 
 class Head(ProofTest):

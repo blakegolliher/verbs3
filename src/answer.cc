@@ -217,4 +217,12 @@ bool IsRetryable(const S3Request& request, const S3Response& response) {
   return Classify(response) != Answer::kPermanentError;
 }
 
+bool CanAskAgain(Answer answer, const S3Response& response) {
+  if (IsSuccessStatus(response.status) && response.status != kHttpOk) {
+    // The server understood the request, and may still be at work on it.
+    return false;
+  }
+  return answer == Answer::kUnclear || answer == Answer::kTransientError;
+}
+
 }  // namespace verbs3
