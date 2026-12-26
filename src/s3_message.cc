@@ -5,12 +5,10 @@
 #include <curl/curl.h>
 
 #include <algorithm>
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <variant>
 
-#include "protocol.h"
 #include "util.h"
 #include "xml.h"
 
@@ -75,63 +73,6 @@ std::string S3Response::ErrorText() const {
   }
   std::replace_if(text.begin(), text.end(), IsControlCharacter, ' ');
   return text;
-}
-
-std::string RdmaProblem(const S3Response& response, Direction direction,
-                        uint64_t size) {
-  const bool is_upload = direction == Direction::kUpload;
-  const bool is_2xx = IsSuccessStatus(response.status);
-  const std::string reply = response.Header(kRdmaReplyHeader);
-  const RdmaReply meaning = ClassifyReply(reply);
-  if (meaning == RdmaReply::kDeclined) {
-    return "the server declined RDMA" +
-           (is_2xx ? "" : " (" + response.ErrorText() + ")");
-  }
-  // S3Connection ends the transfer if the object comes over HTTP. The cause is
-  // the ignored token then, not the transport.
-  const bool object_in_body = is_2xx && response.curl == CURLE_WRITE_ERROR;
-  if (!response.HttpSucceeded() &&
-      !(object_in_body && meaning == RdmaReply::kAbsent)) {
-    return response.ErrorText();
-  }
-  if (meaning == RdmaReply::kAbsent) {
-    return std::string(
-               "the server doesn't support RDMA, it ignored the RDMA token") +
-           (is_upload ? ". It probably stored an empty object" : "");
-  }
-  if (meaning == RdmaReply::kFailed) {
-    return "the RDMA transfer failed, the server's reply is '" + reply + "'";
-  }
-
-  const auto moved = response.headers.find(kRdmaBytesHeader);
-  if (moved == response.headers.end()) {
-    return is_upload ? ""
-                     : "the server didn't say how many bytes it moved by RDMA";
-  }
-  if (moved->second != std::to_string(size)) {
-    return "the server moved '" + moved->second +
-           "' bytes by RDMA instead of " + std::to_string(size);
-  }
-  return "";
-}
-
-std::string PayloadProblem(const S3Request& request,
-                           const S3Response& response) {
-  if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
-    return RdmaProblem(
-        response,
-        request.method == "PUT" ? Direction::kUpload : Direction::kDownload,
-        rdma->size);
-  }
-  if (!response.HttpSucceeded()) {
-    return response.ErrorText();
-  }
-  const auto* const http = std::get_if<HttpDownload>(&request.payload);
-  if (http != nullptr && response.downloaded != http->size) {
-    return StrFormat("got %zu bytes instead of %zu", response.downloaded,
-                     http->size);
-  }
-  return "";
 }
 
 }  // namespace verbs3

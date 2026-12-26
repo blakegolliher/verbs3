@@ -12,7 +12,10 @@
 #include <string>
 
 #include "answer.h"
+#include "protocol.h"
+#include "range.h"
 #include "s3_message.h"
+#include "s3_operations.h"
 #include "s3_url.h"
 #include "scratch.h"
 #include "source.h"
@@ -160,11 +163,10 @@ FinishAction BenchSource::Finish(Task& task, const S3Response& response,
                 "benchmark would stay there after its objects are deleted. Use "
                 "a bucket without versioning.");
   }
-  if (!HasMark(buffer, object_size_, MarkOf(task.item))) {
-    throw Error(
-        task.request.method + " " + FormatS3Url(url_.bucket, task.request.key) +
-        (IsUpload() ? ": the data in the buffer changed during the upload"
-                    : " reported success, but delivered the wrong data"));
+  const std::string problem = DataProblem(task, response, buffer);
+  if (!problem.empty()) {
+    throw Error(task.request.method + " " +
+                FormatS3Url(url_.bucket, task.request.key) + ": " + problem);
   }
   SlotCounts& slot = counts_[task.slot];
   ++slot.succeeded;
@@ -173,6 +175,21 @@ FinishAction BenchSource::Finish(Task& task, const S3Response& response,
     slot.latencies.Add(response.seconds);
   }
   return FinishAction::kComplete;
+}
+
+std::string BenchSource::DataProblem(const Task& task,
+                                     const S3Response& response,
+                                     const char* buffer) const {
+  const bool has_mark = HasMark(buffer, object_size_, MarkOf(task.item));
+  if (IsUpload()) {
+    return has_mark ? "" : "the data in the buffer changed during the upload";
+  }
+  const ObjectInfo object = {.size = object_size_, .etag = ""};
+  const Transport transport =
+      UsesRdma(task.request) ? Transport::kRdma : Transport::kTcp;
+  return FirstNonEmpty(
+      {WholeProblem(object, response, transport),
+       has_mark ? "" : "reported success, but delivered the wrong data"});
 }
 
 }  // namespace verbs3

@@ -140,6 +140,10 @@ class BenchSource : public Source {
 
   // Returns true if the current phase uploads.
   bool IsUpload() const { return direction_ == Direction::kUpload; }
+  // Returns why this successful request didn't move its object, for the user,
+  // or an empty string.
+  std::string DataProblem(const Task& task, const S3Response& response,
+                          const char* buffer) const;
   // Returns how many requests of the phase succeeded.
   uint64_t Succeeded() const;
 

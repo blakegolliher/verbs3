@@ -15,18 +15,24 @@
 #include "s3_connection.h"
 #include "s3_message.h"
 #include "s3_url.h"
+#include "util.h"
 #include "xml.h"
 
 namespace verbs3 {
 namespace {
 
 // Fills in what the response means: the answer, the error and the document.
-// This is the only place that decides whether a control request succeeded.
 void Judge(ControlResult& result, const std::string& expected_root) {
   const S3Response& response = result.response;
   result.answer = Classify(response);
-  result.error = response.ErrorText();
+  result.error = AnswerProblem(response);
   if (result.answer != Answer::kSuccess || expected_root.empty()) {
+    return;
+  }
+  if (response.status != kHttpOk) {
+    result.answer = Answer::kUnclear;
+    result.error = StrFormat("HTTP %d instead of 200 with a %s",
+                             response.status, expected_root.c_str());
     return;
   }
   std::optional<XmlElement> root = ParseXml(response.body);

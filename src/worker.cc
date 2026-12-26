@@ -407,7 +407,7 @@ void Worker::HandleOutcome(Slot& slot, const Outcome& outcome) {
 void Worker::HandleFailure(Slot& slot, const Outcome& outcome) {
   ++slot.failures;
   if (slot.failures < slot.task.max_attempts &&
-      IsRetryable(outcome.response, UsesRdma(slot.task.request))) {
+      IsRetryable(slot.task.request, outcome.response)) {
     Retry(slot, outcome.problem);
     return;
   }

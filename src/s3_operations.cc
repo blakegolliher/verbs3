@@ -62,8 +62,10 @@ std::optional<ObjectInfo> HeadObject(S3Connection& connection,
     return std::nullopt;
   }
   ThrowIfCancelled(connection, result);
-  if (result.answer != Answer::kSuccess) {
-    throw Error("HEAD " + FormatS3Url(bucket, key) + ": " + result.error);
+  const std::string problem =
+      FirstNonEmpty({result.error, WholeObjectProblem(result.response)});
+  if (!problem.empty()) {
+    throw Error("HEAD " + FormatS3Url(bucket, key) + ": " + problem);
   }
   const std::string length = result.response.Header("content-length");
   const std::optional<uint64_t> size = ParseUint64(length);
@@ -131,14 +133,6 @@ VersioningStatus GetVersioningStatus(S3Connection& connection,
           .problem = "the server says '" + status + "'"};
 }
 
-std::string KeptVersionProblem(const S3Response& deletion) {
-  const bool kept = deletion.Header("x-amz-delete-marker") == "true" ||
-                    !deletion.Header("x-amz-version-id").empty();
-  return kept ? "the bucket keeps old versions of its objects, so the data can "
-                "still be there"
-              : "";
-}
-
 std::string DeleteObject(S3Connection& connection, const std::string& bucket,
                          const std::string& key, const std::string& version) {
   S3Request request = MakeRequest("DELETE", bucket, key);
@@ -146,11 +140,9 @@ std::string DeleteObject(S3Connection& connection, const std::string& bucket,
     request.query = {{"versionId", version}};
   }
   const ControlResult result = RunControlRequest(connection, request);
-  if (result.answer != Answer::kSuccess &&
-      result.response.status != kHttpNotFound) {
-    return result.error;
-  }
-  return version.empty() ? KeptVersionProblem(result.response) : "";
+  const std::string problem = DeletionProblem(request, result.response);
+  // If there was no response, only the result knows why.
+  return problem.empty() ? "" : FirstNonEmpty({result.error, problem});
 }
 
 }  // namespace verbs3

@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "answer.h"
 #include "protocol.h"
 #include "s3_message.h"
 #include "s3_operations.h"
@@ -103,22 +104,12 @@ std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
   if (!etag.empty() && !object.etag.empty() && etag != object.etag) {
     return kObjectChanged;
   }
-  const std::string sent = response.Header("content-range");
   if (transport == Transport::kTcp) {
-    if (response.status != kHttpOk) {
-      return "the server should have sent the whole object, but it answered "
-             "HTTP " +
-             std::to_string(response.status) + " instead of 200";
-    }
-    if (!sent.empty()) {
-      return "the server should have sent the whole object, but it says that "
-             "it sent the range '" +
-             sent + "'";
-    }
-    return "";
+    return WholeObjectProblem(response);
   }
   // With RDMA, the status describes the empty HTTP body here, too, and so may
   // the range. But it must not be the range of something else.
+  const std::string sent = response.Header("content-range");
   const bool is_whole =
       sent.empty() ||
       (object.size > 0 &&
@@ -126,8 +117,8 @@ std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
                                                .last = object.size - 1,
                                                .total = object.size});
   return is_whole ? ""
-                  : "the server should have moved the whole object, but it "
-                    "says that it moved the range '" +
+                  : "the answer is not for the whole object: the server moved "
+                    "the range '" +
                         sent + "'";
 }
 

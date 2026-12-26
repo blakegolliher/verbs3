@@ -15,6 +15,7 @@
 #include "bench_source.h"
 #include "cpu_usage.h"
 #include "latency_histogram.h"
+#include "protocol.h"
 #include "s3_message.h"
 #include "source.h"
 #include "support/testing.h"
@@ -85,6 +86,14 @@ class Bench {
     response.seconds = latency;
     source_.AttemptEnded(tasks_[slot], response);
     Finish(slot, response);
+  }
+  // Makes the last request of the slot one that uses this transport.
+  void SetTransport(Transport transport, size_t slot = 0) {
+    if (transport == Transport::kRdma) {
+      tasks_[slot].request.payload = RdmaTransfer{"token", kSize};
+    } else {
+      tasks_[slot].request.payload = HttpDownload{Buffer(slot), kSize};
+    }
   }
   // Ends the request with whatever is in the buffer. Throws Error.
   void Finish(size_t slot, const S3Response& response) {
@@ -229,6 +238,53 @@ TEST(WrongDataIsReportedForWhatItIs) {
   other.Start(kDownload);
   other.Begin();  // The buffer now holds something that nobody uploaded.
   EXPECT_ERROR(other.Finish(0, response), "GET s3://bucket/x/verbs3-bench-");
+}
+
+// With RDMA, the status describes the empty body. But a server that names a
+// range moved something else than the object.
+TEST(PartsAreNoObjects) {
+  const struct {
+    Transport transport;
+    int status;
+    const char* range;
+    bool is_whole;
+  } cases[] = {{Transport::kTcp, 200, "", true},
+               {Transport::kTcp, 206, "", false},
+               {Transport::kTcp, 206, "bytes 0-4095/4096", false},
+               {Transport::kTcp, 200, "bytes 0-4095/8192", false},
+               {Transport::kRdma, 200, "", true},
+               {Transport::kRdma, 206, "bytes 0-4095/4096", true},
+               {Transport::kRdma, 206, "bytes 0-4095/8192", false}};
+  for (const auto& test_case : cases) {
+    Bench bench(1);
+    bench.Start(kUpload);
+    bench.BeginAndEnd(1);
+    bench.Start(kDownload);
+    bench.Begin();
+    bench.SetTransport(test_case.transport);
+    bench.SetTime(5);
+    S3Response response;
+    response.status = test_case.status;
+    if (*test_case.range != '\0') {
+      response.headers["content-range"] = test_case.range;
+    }
+    BenchSource::PutMark(bench.Buffer(0), kSize, bench.source().MarkOf(0));
+    if (test_case.is_whole) {
+      bench.Finish(0, response);
+    } else {
+      EXPECT_ERROR(bench.Finish(0, response), "not for the whole object");
+    }
+    EXPECT_EQ(bench.source().Counts().requests, test_case.is_whole ? 1U : 0U);
+  }
+}
+
+// The server may still store what it only accepted, after its deletion.
+TEST(AcceptedUploadsAreInDoubt) {
+  Bench bench(8);
+  bench.Start(kUpload);
+  bench.Begin(0);
+  bench.EndAttempt(0, 202);
+  EXPECT(bench.source().in_doubt() == std::vector<size_t>{0});
 }
 
 // ---- What counts ----

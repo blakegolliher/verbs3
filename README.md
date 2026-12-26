@@ -255,6 +255,11 @@ The stamps are no checksum. They can't find wrong data, a gap that fits between 
 than 8 bytes. To compare every byte, use `check`, or compare a checksum of the file that you
 know from elsewhere.
 
+**Over TCP, not every success of HTTP is enough either.** The status has to say that this very thing is done: 200, 201 or
+204 for an upload, 200 for a whole object, 206 and the right range for a part of it, and 200, 204 or 404 for a deletion.
+With `202 Accepted`, a server only promises to do it. verbs3 doesn't repeat an upload with that answer, and ends with an
+error that says that its result is unknown.
+
 A buffer of a failed request is never used again, because the server might still access it. Deregistering
 alone isn't safe: the NIC tends to give the next registration the same key, which makes the old token
 valid again. verbs3 moves to a new address, and leaves the old one without access rights.

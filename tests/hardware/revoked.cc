@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "answer.h"
 #include "cancel.h"
 #include "hardware/hardware_tests.h"
 #include "hardware/owned_objects.h"

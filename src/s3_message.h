@@ -8,7 +8,6 @@
 #include <curl/curl.h>
 
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <variant>
@@ -66,8 +65,12 @@ struct S3Request {
   size_t max_body = 64 * kKib;
 };
 
-// The statuses of HTTP that mean something special here.
+// The statuses of HTTP that mean something here.
 inline constexpr int kHttpOk = 200;
+inline constexpr int kHttpCreated = 201;
+// The server may do it later, or not.
+inline constexpr int kHttpAccepted = 202;
+inline constexpr int kHttpNoContent = 204;
 inline constexpr int kHttpPartialContent = 206;
 inline constexpr int kHttpForbidden = 403;
 inline constexpr int kHttpNotFound = 404;
@@ -121,8 +124,8 @@ struct S3Response {
   std::string request_head;
   std::string response_head;
 
-  // Returns true for any 2xx. That says nothing about the operation: S3 can
-  // report an error in the body of a success.
+  // Returns true for any 2xx. That doesn't prove that the server did what it
+  // was asked for, see answer.h.
   bool HttpSucceeded() const {
     return curl == CURLE_OK && IsSuccessStatus(status);
   }
@@ -132,14 +135,6 @@ struct S3Response {
   // Returns one line for the user, or an empty string if HttpSucceeded().
   std::string ErrorText() const;
 };
-
-// Returns an empty string if the request succeeded and all of its payload
-// moved, otherwise the reason, for the user.
-std::string PayloadProblem(const S3Request& request,
-                           const S3Response& response);
-// Does the same for a payload of `size` bytes that had to move by RDMA.
-std::string RdmaProblem(const S3Response& response, Direction direction,
-                        uint64_t size);
 
 }  // namespace verbs3
 

@@ -3,7 +3,7 @@
 //
 // What a download asks for, and whether that is what the server sent. Whether
 // all of the bytes arrived is another question, see PayloadProblem() in
-// s3_message.h.
+// answer.h.
 #ifndef VERBS3_RANGE_H_
 #define VERBS3_RANGE_H_
 

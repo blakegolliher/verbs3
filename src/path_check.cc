@@ -18,6 +18,7 @@
 #include "answer.h"
 #include "buffer.h"
 #include "cancel.h"
+#include "control_request.h"
 #include "counters.h"
 #include "nic.h"
 #include "protocol.h"
@@ -103,8 +104,7 @@ class PathCheck {
   // Returns a buffer with what it needs before the request.
   std::unique_ptr<TransferBuffer> MakeBuffer(Direction direction) const;
   // Returns a request for the test object.
-  S3Request MakeRequest(const std::string& method,
-                        const Payload& payload) const;
+  S3Request RequestFor(const std::string& method, const Payload& payload) const;
   // These return the response, which can be a failure. They throw Error if
   // the request can't be started, or Interrupted. Send() sends it once, and the
   // other one until the answer is clear, but not too often. That one is only
@@ -193,11 +193,12 @@ bool PathCheck::UploadByRdma() {
 }
 
 void PathCheck::CheckStoredSize() {
-  const S3Response response = SendUntilClear(MakeRequest("HEAD", NoPayload{}));
+  const S3Response response = SendUntilClear(RequestFor("HEAD", NoPayload{}));
+  const std::string problem = WholeObjectProblem(response);
   const std::string length = response.Header("content-length");
-  AddStep(response.HttpSucceeded() && length == std::to_string(kTestObjectSize),
+  AddStep(problem.empty() && length == std::to_string(kTestObjectSize),
           "HEAD shows the full size",
-          response.HttpSucceeded() ? length + " bytes" : response.ErrorText());
+          problem.empty() ? length + " bytes" : problem);
 }
 
 void PathCheck::DownloadByRdma() {
@@ -217,7 +218,7 @@ void PathCheck::DownloadByHttp() {
   const std::string step = "Plain HTTP download matches";
   std::vector<char> buffer(kTestObjectSize, kPattern);
   const S3Request request =
-      MakeRequest("GET", HttpDownload{buffer.data(), kTestObjectSize});
+      RequestFor("GET", HttpDownload{buffer.data(), kTestObjectSize});
   const std::string problem = PayloadProblem(request, SendUntilClear(request));
   if (problem.empty()) {
     CheckData(step, buffer.data());
@@ -301,12 +302,9 @@ void PathCheck::CheckCounters(Direction direction,
 
 // ---- Requests ---------------------------------------------------------------
 
-S3Request PathCheck::MakeRequest(const std::string& method,
-                                 const Payload& payload) const {
-  S3Request request;
-  request.method = method;
-  request.bucket = target_.parent.bucket;
-  request.key = key_;
+S3Request PathCheck::RequestFor(const std::string& method,
+                                const Payload& payload) const {
+  S3Request request = MakeRequest(method, target_.parent.bucket, key_);
   request.payload = payload;
   return request;
 }
@@ -318,7 +316,7 @@ std::unique_ptr<TransferBuffer> PathCheck::MoveByRdma(Direction direction) {
         buffer->Token(kTestObjectSize, connection_.path().nic);
     LogToken(token, direction);
     const S3Request request =
-        MakeRequest(MethodOf(direction), RdmaTransfer{token, kTestObjectSize});
+        RequestFor(MethodOf(direction), RdmaTransfer{token, kTestObjectSize});
     S3Response response;
     std::string problem;
     try {
@@ -367,8 +365,9 @@ S3Response PathCheck::SendAndNote(const S3Request& request,
   maybe_stored_ = true;
   is_unclear_ = true;
   S3Response response = Send(request);
-  is_unclear_ = Classify(response) == Answer::kUnclear;
-  is_stored_ = response.HttpSucceeded();
+  const Answer answer = Classify(response);
+  is_unclear_ = answer == Answer::kUnclear;
+  is_stored_ = answer == Answer::kSuccess;
   version_ = CreatedVersion(response);
   return response;
 }
@@ -397,7 +396,7 @@ S3Response PathCheck::SendUntilClear(const S3Request& request) {
 
 void PathCheck::WaitBeforeRetry(const S3Request& request,
                                 const S3Response& response, int attempt) {
-  PrintStep("note", request.method, response.ErrorText() + ": asking again");
+  PrintStep("note", request.method, AnswerProblem(response) + ": asking again");
   connection_.Pause(RetryDelay(attempt));
 }
 

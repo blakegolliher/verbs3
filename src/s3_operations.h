@@ -13,7 +13,6 @@
 
 #include "listing.h"
 #include "s3_connection.h"
-#include "s3_message.h"
 
 namespace verbs3 {
 
@@ -59,10 +58,6 @@ struct VersioningStatus {
 // the connection was cancelled.
 VersioningStatus GetVersioningStatus(S3Connection& connection,
                                      const std::string& bucket);
-
-// Returns why the data of an object may still be there after this answer to a
-// DELETE without a version, or an empty string.
-std::string KeptVersionProblem(const S3Response& deletion);
 
 // Deletes a version of an object, or without a `version`, the current object.
 // If the bucket turns out to keep the data as an old version, that is a

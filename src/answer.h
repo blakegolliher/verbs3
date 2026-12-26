@@ -1,24 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// What the answer to a request means, and whether to ask again.
+// What the answer to a request means: whether it proves that the server did
+// what it was asked for, and whether to ask again.
+//
+// That the request succeeded as HTTP requests go is only the first condition.
+// These are all of them:
+//
+//   PUT            status 200, 201 or 204
+//   GET            status 200 for the whole object, 206 for a range, and the
+//                  headers have to name the right one, see range.h
+//   HEAD           status 200, and no word of a range
+//   DELETE         status 200 or 204, or 404, and no old version is kept
+//   POST, listing  status 200 with the right document, see control_request.h
+//   with RDMA      what RdmaProblem() looks at, in the place of the status
+//
+// Status 202 never proves anything. The server only accepted the request: it
+// may still be at work, or fail later without telling anybody.
 #ifndef VERBS3_ANSWER_H_
 #define VERBS3_ANSWER_H_
 
+#include <cstdint>
 #include <string>
 
 #include "s3_message.h"
 
 namespace verbs3 {
 
+// ---- For every request ------------------------------------------------------
+
 // What an answer says about its request.
 enum class Answer {
+  // No error. Whether that is enough depends on the request, see below.
   kSuccess,
   // The server refused, but may accept the same request later.
   kTransientError,
   kPermanentError,
-  // There was no answer, or none that makes sense, so the server may or may not
-  // have acted.
+  // There was no answer, or none that makes sense, or a promise. So the server
+  // may or may not have acted, or still do so.
   kUnclear,
 };
 
@@ -26,13 +45,48 @@ enum class Answer {
 // an error in the body of a success, and this doesn't look for one there.
 Answer Classify(const S3Response& response);
 
-// Returns true if a data request that failed is worth another attempt. It isn't
-// if the server declines RDMA.
-bool IsRetryable(const S3Response& response, bool used_rdma);
+// Returns an empty string for Answer::kSuccess, otherwise the reason, for the
+// user.
+std::string AnswerProblem(const S3Response& response);
 
 // Returns true if a server that answers with this error code may accept the
 // same request later.
 bool IsTransient(const std::string& error_code);
+
+// ---- Is it done? ------------------------------------------------------------
+//
+// Each of these looks for one proof. They return an empty string if the
+// response has it, otherwise the reason, for the user.
+
+// That the server stored the body of a PUT.
+std::string StoreProblem(const S3Response& response);
+
+// That the response to a HEAD, or to a GET without a range, is about the whole
+// object. Not for RDMA.
+std::string WholeObjectProblem(const S3Response& response);
+
+// That nothing is left of what a DELETE names. This is an object or, if the
+// query says so, one version of it. An object isn't gone if the server keeps
+// its data as an old version.
+std::string DeletionProblem(const S3Request& request,
+                            const S3Response& response);
+
+// That a payload of `size` bytes moved by RDMA. Of a download, only its buffer
+// can prove that, so this isn't enough there.
+std::string RdmaProblem(const S3Response& response, Direction direction,
+                        uint64_t size);
+
+// That all of the payload of a data request moved, with whatever transport.
+// This only counts the bytes of a download: whether they are the right ones is
+// for range.h.
+std::string PayloadProblem(const S3Request& request,
+                           const S3Response& response);
+
+// ---- Another attempt? -------------------------------------------------------
+
+// Returns true if a data request that failed is worth another attempt. It isn't
+// if the server declines RDMA, or if it may still store what it already has.
+bool IsRetryable(const S3Request& request, const S3Response& response);
 
 }  // namespace verbs3
 

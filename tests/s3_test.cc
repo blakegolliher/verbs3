@@ -154,7 +154,7 @@ TEST(SentRequestIsUnclearAlsoIfItsAddressIsGone) {
   EXPECT(Classify(response) == Answer::kPermanentError);
   response.sent = true;
   EXPECT(Classify(response) == Answer::kUnclear);
-  EXPECT(!IsRetryable(response, /*used_rdma=*/true));
+  EXPECT(!IsRetryable(MakeRequest("PUT", RdmaTransfer{"token", 1}), response));
 }
 
 // What never left can't have had an effect.
@@ -233,6 +233,74 @@ TEST(RdmaNeedsAConfirmation) {
     EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
               description + (test_case.is_accepted ? ": yes" : ": no"));
   }
+}
+
+// Returns a response with this status and, unless it is empty, this header.
+S3Response ResponseWith(int status, const std::string& header = "",
+                        const std::string& value = "") {
+  S3Response response;
+  response.status = status;
+  if (!header.empty()) {
+    response.headers[header] = value;
+  }
+  return response;
+}
+
+// Every success of HTTP that a server could send, and what it proves.
+TEST(EveryOperationHasItsOwnProof) {
+  const struct {
+    int status;
+    bool is_stored;
+    bool is_whole;
+    bool is_deleted;
+  } cases[] = {{200, true, true, true},    {201, true, false, false},
+               {202, false, false, false}, {203, false, false, false},
+               {204, true, false, true},   {205, false, false, false},
+               {206, false, false, false}, {404, false, false, true},
+               {500, false, false, false}, {0, false, false, false}};
+  const S3Request deletion = MakeRequest("DELETE", NoPayload{});
+  for (const auto& test_case : cases) {
+    const S3Response response = ResponseWith(test_case.status);
+    EXPECT_EQ(StoreProblem(response).empty(), test_case.is_stored);
+    EXPECT_EQ(WholeObjectProblem(response).empty(), test_case.is_whole);
+    EXPECT_EQ(DeletionProblem(deletion, response).empty(),
+              test_case.is_deleted);
+  }
+}
+
+TEST(HeadersCanRefuteAStatus) {
+  EXPECT_CONTAINS(
+      WholeObjectProblem(ResponseWith(200, "content-range", "bytes 0-3/8")),
+      "'bytes 0-3/8'");
+  S3Request deletion = MakeRequest("DELETE", NoPayload{});
+  const S3Response marker = ResponseWith(204, "x-amz-delete-marker", "true");
+  const S3Response version = ResponseWith(204, "x-amz-version-id", "v1");
+  EXPECT_CONTAINS(DeletionProblem(deletion, marker), "keeps old versions");
+  EXPECT_CONTAINS(DeletionProblem(deletion, version), "keeps old versions");
+  // This is the version that had to go.
+  deletion.query = {{"versionId", "v1"}};
+  EXPECT_EQ(DeletionProblem(deletion, version), "");
+}
+
+// The server may still be at work on the first attempt.
+TEST(PromisesAreNeitherSuccessesNorRepeated) {
+  const S3Request requests[] = {
+      MakeRequest("PUT", HttpUpload{"data", 4}),
+      MakeRequest("PUT", RdmaTransfer{"token", 4}),
+  };
+  for (const S3Request& request : requests) {
+    const S3Response promise = ResponseWith(202, "x-amz-rdma-reply", "200");
+    EXPECT(Classify(promise) == Answer::kUnclear);
+    EXPECT_CONTAINS(PayloadProblem(request, promise), "only accepted");
+    EXPECT(!IsRetryable(request, promise));
+  }
+  // This one isn't even a promise, but the server has all of the data.
+  EXPECT_EQ(PayloadProblem(requests[0], ResponseWith(206)),
+            "HTTP 206 instead of 200");
+  EXPECT(!IsRetryable(requests[0], ResponseWith(206)));
+  // With RDMA, the server says itself that the data didn't move.
+  EXPECT(
+      IsRetryable(requests[1], ResponseWith(200, "x-amz-rdma-reply", "500")));
 }
 
 TEST(VersioningHasFourStates) {
