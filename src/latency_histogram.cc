@@ -15,9 +15,9 @@ size_t LatencyHistogram::BucketOf(uint64_t nanoseconds) {
   if (nanoseconds < kSteps) {
     return nanoseconds;
   }
+  const int highest_bit = 63 - std::countl_zero(nanoseconds);
   // Shifted by this, the number is from kSteps to 2 * kSteps - 1.
-  const int shift =
-      static_cast<int>(std::bit_width(nanoseconds)) - 1 - kStepBits;
+  const int shift = highest_bit - kStepBits;
   return static_cast<size_t>(shift) * kSteps + (nanoseconds >> shift);
 }
 

@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "support/testing.h"
 
-#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -112,10 +111,11 @@ struct Child {
   std::FILE* output = nullptr;
 };
 
-// Starts a process that runs the test. Returns its ID. Throws Error.
-pid_t StartChild(const Child& child) {
+// Starts a process that runs the test. Returns its ID, which is an int on
+// Linux. Throws Error.
+int StartChild(const Child& child) {
   std::fflush(stdout);
-  const pid_t pid = fork();
+  const int pid = fork();
   if (pid < 0) {
     ThrowSystemError(errno, "can't start a process for a test");
   }
@@ -150,7 +150,7 @@ struct Totals {
 // Runs each test in a process of its own. Throws Error if it can't.
 Totals RunInProcesses(const std::vector<Test>& tests) {
   const size_t limit = std::clamp(std::thread::hardware_concurrency(), 2U, 8U);
-  std::map<pid_t, Child> running;
+  std::map<int, Child> running;
   Totals totals;
   size_t next = 0;
   while (next < tests.size() || !running.empty()) {
@@ -160,7 +160,7 @@ Totals RunInProcesses(const std::vector<Test>& tests) {
       continue;
     }
     int status = 0;
-    const pid_t pid = wait(&status);
+    const int pid = wait(&status);
     if (pid < 0) {
       ThrowSystemError(errno, "can't wait for the process of a test");
     }
