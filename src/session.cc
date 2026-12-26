@@ -2,9 +2,6 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "session.h"
 
-#include <sched.h>
-
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -14,6 +11,7 @@
 
 #include "memory_limits.h"
 #include "nic.h"
+#include "numa.h"
 #include "options.h"
 #include "plan.h"
 #include "rdma.h"
@@ -23,46 +21,6 @@
 
 namespace verbs3 {
 namespace {
-
-// Keeps this process, and with it the memory that it touches first, on a NUMA
-// node. Uses only CPUs that it may already use, because somebody may have
-// chosen them, for example with taskset. If none of them belongs to the node,
-// nothing changes. All of that is only faster, so a failure doesn't matter.
-void BindToNode(int node) {
-  cpu_set_t allowed;
-  if (sched_getaffinity(/*pid=*/0, sizeof(allowed), &allowed) != 0) {
-    return;
-  }
-  // Such as "0-63,128-191".
-  const std::string list = ReadLine("/sys/devices/system/node/node" +
-                                    std::to_string(node) + "/cpulist");
-  cpu_set_t cpus;
-  CPU_ZERO(&cpus);
-  for (const std::string& range : Split(list, ',')) {
-    const std::vector<std::string> ends = Split(range, '-');
-    const std::optional<int> first = ParseInt(ends.front(), 0, CPU_SETSIZE - 1);
-    const std::optional<int> last = ParseInt(ends.back(), 0, CPU_SETSIZE - 1);
-    if (!first || !last) {
-      return;
-    }
-    for (int cpu = *first; cpu <= *last; ++cpu) {
-      CPU_SET(static_cast<size_t>(cpu), &cpus);
-    }
-  }
-  CPU_AND(&cpus, &cpus, &allowed);
-  // This fails without any CPU.
-  sched_setaffinity(/*pid=*/0, sizeof(cpus), &cpus);
-}
-
-// Returns the NUMA node of the NICs, or nothing if they are on several nodes,
-// or if that isn't known. There must be at least one NIC.
-std::optional<int> CommonNode(const std::vector<Nic>& nics) {
-  const std::optional<int> node = nics.front().numa_node;
-  const bool is_common =
-      std::all_of(nics.begin(), nics.end(),
-                  [&node](const Nic& nic) { return nic.numa_node == node; });
-  return is_common ? node : std::nullopt;
-}
 
 // Returns the number for the user.
 std::string TextOf(const std::optional<int>& number) {
@@ -76,28 +34,25 @@ Session::Session(const Options& options)
       s3_(LoadS3Config(options.endpoints, options.profile, options.region)) {
   s3_.insecure = options.insecure;
   s3_.verbosity = options.verbosity;
-  const bool uses_rdma = options.UsesRdma();
-  if (uses_rdma) {
-    // Before anything else can fail because of it.
+  if (options.UsesRdma()) {
     RequireRdmaLibraries();
   }
+  FindNics();
+  StayCloseTo(nics_);
+  if (options.UsesRdma()) {
+    rdma_ = OpenRdma(nics_, options.rdma_settings);
+  }
+}
+
+void Session::FindNics() {
   try {
     ChooseNics();
   } catch (const Error&) {
-    if (uses_rdma || !options.nics.empty()) {
+    if (options_.UsesRdma() || !options_.nics.empty()) {
       throw;
     }
     // TCP works without them. Only the counters and the NUMA node stay unknown.
     nics_.clear();
-  }
-  if (!nics_.empty()) {
-    // Before any thread starts or a buffer is touched.
-    if (const std::optional<int> node = CommonNode(nics_)) {
-      BindToNode(*node);
-    }
-  }
-  if (uses_rdma) {
-    rdma_ = OpenRdma(nics_, options.rdma_settings);
   }
 }
 

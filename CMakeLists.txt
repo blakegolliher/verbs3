@@ -59,6 +59,7 @@ add_library(core STATIC
   src/memory_limits.cc
   src/multipart.cc
   src/nic.cc
+  src/numa.cc
   src/options.cc
   src/path_check.cc
   src/plan.cc
@@ -104,7 +105,7 @@ enable_testing()
 # Every header must compile alone. The second list is what the command line and the planning are made of. It has to do
 # without libcurl, so that those can be tested, and read, without the network.
 file(GLOB HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
-set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage endpoint file listing local_files memory_limits nic options
+set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage endpoint file listing local_files memory_limits nic numa options
   path_check plan protocol rdma route run_stats s3_config s3_url session signing sync util xml)
 foreach(name ${HEADERS_WITHOUT_CURL})
   if(NOT EXISTS ${CMAKE_SOURCE_DIR}/src/${name}.h)
