@@ -7,6 +7,7 @@
 #include <string>
 
 #include "cancel.h"
+#include "check_object.h"
 #include "exit_code.h"
 #include "options.h"
 #include "path_check.h"

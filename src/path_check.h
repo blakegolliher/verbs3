@@ -16,9 +16,6 @@
 
 namespace verbs3 {
 
-// The names of all test objects start with this, below what the user named.
-inline constexpr char kCheckKeyStart[] = "verbs3-check-";
-
 // What to test. What the pointers point to must outlive the test.
 struct CheckTarget {
   // None of these three may be null.

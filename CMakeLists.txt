@@ -41,6 +41,8 @@ add_library(core STATIC
   src/buffer.cc
   src/cancel.cc
   src/check.cc
+  src/check_object.cc
+  src/check_report.cc
   src/control_request.cc
   src/counters.cc
   src/cp.cc
