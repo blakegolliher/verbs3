@@ -126,16 +126,21 @@ class BenchSource : public Source {
  private:
   static constexpr size_t kCacheLineSize = 64;
 
-  // The counts of one slot, so that threads don't wait for each other. Each has
-  // cache lines of its own.
-  struct alignas(kCacheLineSize) SlotCounts {
+  // What one slot counts during a phase. StartPhase() begins it anew.
+  struct SlotPhaseCounts {
     // Requests that succeeded, in all of the phase.
     uint64_t succeeded = 0;
     // The same, but only in the measured time.
     uint64_t measured = 0;
     LatencyHistogram latencies;
+  };
+
+  // What one slot counts, so that threads don't wait for each other. Each has
+  // cache lines of its own.
+  struct alignas(kCacheLineSize) SlotCounts {
+    SlotPhaseCounts phase;
     // Uploads that succeeded without a version ID, in all phases.
-    size_t without_version = 0;
+    size_t uploads_without_version = 0;
   };
 
   // Returns true if the current phase uploads.
@@ -153,6 +158,9 @@ class BenchSource : public Source {
   const uint64_t seed_;
   double (*const clock_)();
 
+  // By the index of the slot. Each has a part for the phase and one for all.
+  std::vector<SlotCounts> counts_;
+
   // ---- The current phase ----
 
   Direction direction_ = Direction::kUpload;
@@ -160,8 +168,6 @@ class BenchSource : public Source {
   size_t in_use_ = 0;
   // How many requests it has started.
   std::atomic<size_t> issued_{0};
-  // By the index of the slot.
-  std::vector<SlotCounts> counts_;
   std::atomic<double> start_time_{0};
   std::atomic<double> deadline_{0};
 

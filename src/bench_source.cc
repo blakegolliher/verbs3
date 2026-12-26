@@ -66,9 +66,7 @@ void BenchSource::StartPhase(Direction direction, double warmup_seconds,
   in_use_ = IsUpload() ? capacity_ : written_;
   issued_ = 0;
   for (SlotCounts& slot : counts_) {
-    slot.succeeded = 0;
-    slot.measured = 0;
-    slot.latencies.Clear();
+    slot.phase = {};
   }
   start_time_ = clock_() + warmup_seconds;
   deadline_ = start_time_ + measured_seconds;
@@ -77,7 +75,7 @@ void BenchSource::StartPhase(Direction direction, double warmup_seconds,
 uint64_t BenchSource::Succeeded() const {
   uint64_t sum = 0;
   for (const SlotCounts& slot : counts_) {
-    sum += slot.succeeded;
+    sum += slot.phase.succeeded;
   }
   return sum;
 }
@@ -85,8 +83,8 @@ uint64_t BenchSource::Succeeded() const {
 PhaseCounts BenchSource::Counts() const {
   PhaseCounts counts;
   for (const SlotCounts& slot : counts_) {
-    counts.requests += slot.measured;
-    counts.latencies.Merge(slot.latencies);
+    counts.requests += slot.phase.measured;
+    counts.latencies.Merge(slot.phase.latencies);
   }
   counts.bytes = counts.requests * object_size_;
   counts.objects = std::min<size_t>(issued_, in_use_);
@@ -96,7 +94,7 @@ PhaseCounts BenchSource::Counts() const {
 size_t BenchSource::unknown_versions() const {
   size_t sum = in_doubt_.size();
   for (const SlotCounts& slot : counts_) {
-    sum += slot.without_version;
+    sum += slot.uploads_without_version;
   }
   return sum;
 }
@@ -143,7 +141,7 @@ void BenchSource::AttemptEnded(const Task& task, const S3Response& response) {
   const std::string version = CreatedVersion(response);
   if (answer == Answer::kSuccess && version.empty()) {
     // This is what almost always happens, so it takes no lock.
-    ++counts_[task.slot].without_version;
+    ++counts_[task.slot].uploads_without_version;
     return;
   }
   const std::lock_guard lock(mutex_);
@@ -168,11 +166,11 @@ FinishAction BenchSource::Finish(Task& task, const S3Response& response,
     throw Error(task.request.method + " " +
                 FormatS3Url(url_.bucket, task.request.key) + ": " + problem);
   }
-  SlotCounts& slot = counts_[task.slot];
-  ++slot.succeeded;
+  SlotPhaseCounts& counts = counts_[task.slot].phase;
+  ++counts.succeeded;
   if (time >= start_time_ && time < deadline_) {
-    ++slot.measured;
-    slot.latencies.Add(response.seconds);
+    ++counts.measured;
+    counts.latencies.Add(response.seconds);
   }
   return FinishAction::kComplete;
 }

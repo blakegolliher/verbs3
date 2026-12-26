@@ -3,14 +3,11 @@
 #include "bench.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <functional>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "bench_cleanup.h"
@@ -27,7 +24,6 @@
 #include "s3_url.h"
 #include "scratch.h"
 #include "session.h"
-#include "thread.h"
 #include "transfer.h"
 #include "util.h"
 
@@ -41,45 +37,6 @@ constexpr uint64_t kMinTotalBytes = 16384 * kMib;
 // There are at least this many objects for each request in flight, so that two
 // requests for the same one at the same time are rare.
 constexpr size_t kMinObjectsPerSlot = 2;
-
-// Sleeps until `time()`. Calls it again and again, because the time can change
-// when the phase is cancelled.
-void SleepUntil(const std::function<double()>& time) {
-  constexpr double kMaxStepSeconds = 0.05;
-  double left = time() - Now();
-  while (left > 0) {
-    std::this_thread::sleep_for(
-        std::chrono::duration<double>(std::min(left, kMaxStepSeconds)));
-    left = time() - Now();
-  }
-}
-
-// Measures the CPU use of a phase, on a thread of its own.
-class CpuSampler {
- public:
-  // `source` must outlive this. Throws Error.
-  explicit CpuSampler(const BenchSource* source)
-      : thread_(StartThread([this, source] {
-          SleepUntil([source] { return source->start_time(); });
-          before_ = SampleCpu();
-          SleepUntil([source] { return source->deadline(); });
-          after_ = SampleCpu();
-        })) {}
-  CpuSampler(const CpuSampler&) = delete;
-  CpuSampler& operator=(const CpuSampler&) = delete;
-
-  // Waits for the end of the phase. Call this only once.
-  std::optional<CpuCores> Wait() {
-    thread_.join();
-    return CoresBetween(before_, after_);
-  }
-
- private:
-  std::optional<CpuSample> before_;
-  std::optional<CpuSample> after_;
-  // Last, because it uses the others.
-  std::jthread thread_;
-};
 
 // Uploads or downloads for the time that the user chose. Throws Error or
 // Interrupted.
@@ -97,7 +54,8 @@ PhaseResult RunPhase(const Session& session, Engine& engine,
 
   engine.SetTransport(transport);
   source.StartPhase(direction, options.warmup, options.duration);
-  CpuSampler cpu_sampler(&source);
+  CpuSampler cpu_sampler([&source] { return source.start_time(); },
+                         [&source] { return source.deadline(); });
   RunStats stats;
   try {
     stats = RunTransfer(session, engine, source, std::nullopt,

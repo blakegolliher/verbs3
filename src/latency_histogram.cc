@@ -45,11 +45,6 @@ void LatencyHistogram::Merge(const LatencyHistogram& other) {
   count_ += other.count_;
 }
 
-void LatencyHistogram::Clear() {
-  std::fill(buckets_.begin(), buckets_.end(), 0);
-  count_ = 0;
-}
-
 std::optional<double> LatencyHistogram::Percentile(double share) const {
   if (count_ == 0) {
     return std::nullopt;

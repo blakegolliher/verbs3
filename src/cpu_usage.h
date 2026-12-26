@@ -5,7 +5,9 @@
 #ifndef VERBS3_CPU_USAGE_H_
 #define VERBS3_CPU_USAGE_H_
 
+#include <functional>
 #include <optional>
+#include <thread>
 
 namespace verbs3 {
 
@@ -46,6 +48,30 @@ std::optional<CpuSample> SampleCpu() noexcept;
 // if one is missing.
 std::optional<CpuCores> CoresBetween(const std::optional<CpuSample>& before,
                                      const std::optional<CpuSample>& after);
+
+// Measures the CPU use between two moments of the future, on a thread of its
+// own.
+class CpuSampler {
+ public:
+  // Return the moments, in the time of Now(). They are called again and again
+  // until Wait() returns, because the moments may still change, for example to
+  // the past if there is nothing more to measure. They must not throw. Throws
+  // Error.
+  CpuSampler(const std::function<double()>& start,
+             const std::function<double()>& end);
+  CpuSampler(const CpuSampler&) = delete;
+  CpuSampler& operator=(const CpuSampler&) = delete;
+
+  // Waits for the second moment, and returns the cores that were busy, or
+  // nothing if the system doesn't tell. Call this only once.
+  std::optional<CpuCores> Wait();
+
+ private:
+  std::optional<CpuSample> before_;
+  std::optional<CpuSample> after_;
+  // Last, because it uses the others.
+  std::jthread thread_;
+};
 
 }  // namespace verbs3
 

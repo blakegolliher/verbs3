@@ -399,6 +399,13 @@ TEST(PercentilesUseTheNearestRank) {
   EXPECT(!LatencyHistogram().Percentile(0.5).has_value());
 }
 
+// This is the example of latency_histogram.h.
+TEST(LatencyCountsAsTheMiddleOfItsBucket) {
+  LatencyHistogram histogram;
+  histogram.Add(0.001);
+  EXPECT_EQ(std::lround(histogram.Percentile(1).value() * 1e9), 1'001'472);
+}
+
 TEST(EveryLatencyIsKeptWithinHalfAPercent) {
   double seconds = 1.0e-6;
   while (seconds < 3000) {
