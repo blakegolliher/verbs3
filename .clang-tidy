@@ -81,7 +81,9 @@ CheckOptions:
   # Header guards end with an underscore.
   readability-identifier-naming.MacroDefinitionIgnoredRegexp: '^VERBS3_[A-Z0-9_]*_H_$'
   readability-identifier-naming.MethodCase: CamelCase
-  # Accessors are named like the variables that they stand for.
+  # Accessors are named like the variables that they stand for. The tool can't
+  # tell them from methods that do something, which need a name in CamelCase, so
+  # look for those in every review.
   readability-identifier-naming.MethodIgnoredRegexp: '^[a-z][a-z0-9_]*$'
   readability-identifier-naming.NamespaceCase: lower_case
   readability-identifier-naming.ParameterCase: lower_case

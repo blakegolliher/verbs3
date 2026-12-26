@@ -12,10 +12,10 @@
 #include <string>
 #include <thread>
 
+#include "answer.h"
 #include "bench_source.h"
 #include "engine.h"
 #include "s3_message.h"
-#include "s3_operations.h"
 #include "s3_url.h"
 #include "scratch.h"
 #include "source.h"
@@ -26,7 +26,8 @@ namespace {
 
 using Version = BenchSource::Version;
 
-// Deleting the objects takes a few seconds, unless the server is in trouble.
+// How long each pass over the objects may take. That is a few seconds, unless
+// the server is in trouble.
 constexpr double kCleanupSeconds = 300;
 
 // What has to go. There can be millions of objects, so this is no list of them.
@@ -67,18 +68,16 @@ class DeleteSource : public Source {
 
   FinishAction Finish(Task& task, const S3Response& response,
                       char* /*buffer*/) override {
-    const bool names_version = !task.request.query.empty();
-    const std::string problem =
-        names_version ? "" : KeptVersionProblem(response);
+    const std::string problem = DeletionProblem(task.request, response);
     if (!problem.empty()) {
       AddFailure(problem);
     }
     return FinishAction::kComplete;
   }
 
-  bool Tolerate(const Task& /*task*/, const S3Response& response,
+  bool Tolerate(const Task& task, const S3Response& response,
                 const std::string& problem) override {
-    if (response.status != kHttpNotFound) {  // Otherwise it is gone already.
+    if (!DeletionProblem(task.request, response).empty()) {
       AddFailure(problem);
     }
     return true;

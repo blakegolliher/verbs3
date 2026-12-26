@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "endpoint.h"
 #include "file.h"
 #include "protocol.h"
 #include "s3_config.h"
@@ -582,8 +583,9 @@ StoreReply FakeStore::CompleteUpload(const std::string& id,
   size_t listed = 0;
   for (const auto& [number, part] : upload.parts) {
     if (listed == list->children.size() ||
-        list->children[listed].Value("PartNumber") != std::to_string(number) ||
-        list->children[listed].Value("ETag") != FakeEtag(part)) {
+        list->children[listed].TrimmedChildText("PartNumber") !=
+            std::to_string(number) ||
+        list->children[listed].RawChildText("ETag") != FakeEtag(part)) {
       return ErrorReply(400, "InvalidPart");
     }
     data += part;

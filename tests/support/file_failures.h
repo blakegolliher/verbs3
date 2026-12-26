@@ -47,6 +47,14 @@ int ReadsAcrossParts();
 // direct I/O.
 void ShortenWrites(size_t most);
 
+// Makes the next operator new of this thread fail.
+void FailNextAllocation();
+
+// Counts from now on how often this open descriptor is closed.
+void WatchDescriptor(int descriptor);
+// Returns how often that was tried since then, also by closedir().
+int TimesClosed();
+
 // Makes the next call of this function run `action` before its work. An earlier
 // action that is still waiting for its call is forgotten.
 void BeforeFileCall(FileCall call, void (*action)());

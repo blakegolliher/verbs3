@@ -14,7 +14,10 @@
 #include "bench_report.h"
 #include "bench_source.h"
 #include "cpu_usage.h"
+#include "endpoint.h"
 #include "latency_histogram.h"
+#include "protocol.h"
+#include "s3_config.h"
 #include "s3_message.h"
 #include "source.h"
 #include "support/testing.h"
@@ -85,6 +88,14 @@ class Bench {
     response.seconds = latency;
     source_.AttemptEnded(tasks_[slot], response);
     Finish(slot, response);
+  }
+  // Makes the last request of the slot one that uses this transport.
+  void SetTransport(Transport transport, size_t slot = 0) {
+    if (transport == Transport::kRdma) {
+      tasks_[slot].request.payload = RdmaTransfer{"token", kSize};
+    } else {
+      tasks_[slot].request.payload = HttpDownload{Buffer(slot), kSize};
+    }
   }
   // Ends the request with whatever is in the buffer. Throws Error.
   void Finish(size_t slot, const S3Response& response) {
@@ -231,6 +242,53 @@ TEST(WrongDataIsReportedForWhatItIs) {
   EXPECT_ERROR(other.Finish(0, response), "GET s3://bucket/x/verbs3-bench-");
 }
 
+// With RDMA, the status describes the empty body. But a server that names a
+// range moved something else than the object.
+TEST(PartsAreNoObjects) {
+  const struct {
+    Transport transport;
+    int status;
+    const char* range;
+    bool is_whole;
+  } cases[] = {{Transport::kTcp, 200, "", true},
+               {Transport::kTcp, 206, "", false},
+               {Transport::kTcp, 206, "bytes 0-4095/4096", false},
+               {Transport::kTcp, 200, "bytes 0-4095/8192", false},
+               {Transport::kRdma, 200, "", true},
+               {Transport::kRdma, 206, "bytes 0-4095/4096", true},
+               {Transport::kRdma, 206, "bytes 0-4095/8192", false}};
+  for (const auto& test_case : cases) {
+    Bench bench(1);
+    bench.Start(kUpload);
+    bench.BeginAndEnd(1);
+    bench.Start(kDownload);
+    bench.Begin();
+    bench.SetTransport(test_case.transport);
+    bench.SetTime(5);
+    S3Response response;
+    response.status = test_case.status;
+    if (*test_case.range != '\0') {
+      response.headers["content-range"] = test_case.range;
+    }
+    BenchSource::PutMark(bench.Buffer(0), kSize, bench.source().MarkOf(0));
+    if (test_case.is_whole) {
+      bench.Finish(0, response);
+    } else {
+      EXPECT_ERROR(bench.Finish(0, response), "not for the whole object");
+    }
+    EXPECT_EQ(bench.source().Counts().requests, test_case.is_whole ? 1U : 0U);
+  }
+}
+
+// The server may still store what it only accepted, after its deletion.
+TEST(AcceptedUploadsAreInDoubt) {
+  Bench bench(8);
+  bench.Start(kUpload);
+  bench.Begin(0);
+  bench.EndAttempt(0, 202);
+  EXPECT(bench.source().in_doubt() == std::vector<size_t>{0});
+}
+
 // ---- What counts ----
 
 TEST(OnlyWhatEndsInTheWindowCounts) {
@@ -341,6 +399,13 @@ TEST(PercentilesUseTheNearestRank) {
   EXPECT(!LatencyHistogram().Percentile(0.5).has_value());
 }
 
+// This is the example of latency_histogram.h.
+TEST(LatencyCountsAsTheMiddleOfItsBucket) {
+  LatencyHistogram histogram;
+  histogram.Add(0.001);
+  EXPECT_EQ(std::lround(histogram.Percentile(1).value() * 1e9), 1'001'472);
+}
+
 TEST(EveryLatencyIsKeptWithinHalfAPercent) {
   double seconds = 1.0e-6;
   while (seconds < 3000) {
@@ -429,6 +494,62 @@ TEST(TableShowsWhatWasMeasured) {
   EXPECT_EQ(Row(table, "Different objects"), "Different objects 7 7");
   EXPECT(IsNear(FirstValue(table, "Latency p50 (ms)"), 100));
   EXPECT(IsNear(FirstValue(table, "Latency p99 (ms)"), 400));
+}
+
+// Returns a configuration with a path to each of these endpoints.
+S3Config ConfigWith(const std::vector<bool>& are_https) {
+  S3Config s3;
+  for (const bool is_https : are_https) {
+    Path path;
+    path.endpoint = s3.endpoints.size();
+    s3.paths.push_back(path);
+    Endpoint endpoint;
+    endpoint.tls = is_https;
+    s3.endpoints.push_back(endpoint);
+  }
+  return s3;
+}
+
+// Only what was really used counts, and not the first endpoint for all.
+TEST(EncryptionIsClaimedOnlyWhereItWas) {
+  constexpr size_t kEnough = 8;
+  PhaseResult tcp;
+  tcp.transport = Transport::kTcp;
+  PhaseResult rdma;
+  rdma.transport = Transport::kRdma;
+  const std::string all = "TCP payload was encrypted on the wire";
+  const std::string some = "The endpoints are mixed";
+  const std::string none = "RDMA payload was not encrypted";
+  const struct {
+    std::vector<bool> are_https;
+    size_t slot_count;
+    std::vector<PhaseResult> results;
+    // What the note says, and what it doesn't.
+    std::vector<std::string> said;
+    std::vector<std::string> unsaid;
+  } cases[] = {
+      {{true, true}, kEnough, {tcp, tcp}, {all}, {some, none}},
+      {{true, false}, kEnough, {tcp}, {some}, {all, none}},
+      {{false, true}, kEnough, {tcp}, {some}, {all, none}},
+      {{true, false}, 1, {tcp}, {all}, {some, none}},
+      {{true}, kEnough, {rdma}, {none}, {all, some}},
+      {{true}, kEnough, {rdma, tcp}, {all, none}, {some}},
+      {{false, true}, kEnough, {rdma, tcp}, {some, none}, {all}},
+  };
+  for (const auto& test_case : cases) {
+    const std::string note =
+        EncryptionNote(ConfigWith(test_case.are_https), test_case.slot_count,
+                       test_case.results);
+    for (const std::string& text : test_case.said) {
+      EXPECT_CONTAINS(note, text);
+    }
+    for (const std::string& text : test_case.unsaid) {
+      EXPECT(note.find(text) == std::string::npos);
+    }
+  }
+  EXPECT_EQ(EncryptionNote(ConfigWith({false, false}), kEnough, {tcp, rdma}),
+            "");
+  EXPECT_EQ(EncryptionNote(ConfigWith({false, true}), 1, {tcp}), "");
 }
 
 TEST(WhatIsUnknownIsNotShownAsANumber) {

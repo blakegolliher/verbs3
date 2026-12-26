@@ -20,8 +20,14 @@ namespace verbs3 {
 // everything goes over TCP, RDMA.
 class Session {
  public:
-  // Also binds the calling thread, and so all threads that it starts later, to
-  // the NUMA node of the NICs. Throws Error.
+  // Takes these steps, in this order. Throws Error.
+  // 1. Loads the configuration, and looks up the addresses of the servers.
+  // 2. For RDMA, makes sure that its libraries are there. Without them, there
+  //    may be no NIC to find either, and then this is the better message.
+  // 3. Chooses the NICs, and gives every path its NIC and its local address.
+  // 4. Moves the calling thread close to them, see StayCloseTo(). This is
+  //    before any other thread starts or anything touches a buffer.
+  // 5. For RDMA, opens the NICs.
   explicit Session(const Options& options);
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
@@ -41,9 +47,10 @@ class Session {
   BufferPlan Plan(uint64_t request_size, uint64_t requests = UINT64_MAX) const;
 
  private:
-  // Decides which NICs to use, and which one each path goes through. Throws
-  // Error.
+  // Fills in nics_, Path::nic and Path::source. Throws Error.
   void ChooseNics();
+  // Does the same, but goes on without NICs if TCP doesn't need them.
+  void ChooseNicsIfPossible();
 
   const Options options_;
   S3Config s3_;

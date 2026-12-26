@@ -5,11 +5,16 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 
+#include "thread.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -19,6 +24,17 @@ namespace {
 double Seconds(const timeval& time) {
   return static_cast<double>(time.tv_sec) +
          static_cast<double>(time.tv_usec) / 1.0e6;
+}
+
+// Sleeps until `time()`. Calls it after each step, because it can change.
+void SleepUntil(const std::function<double()>& time) {
+  constexpr double kMaxStepSeconds = 0.05;
+  double left = time() - Now();
+  while (left > 0) {
+    std::this_thread::sleep_for(
+        std::chrono::duration<double>(std::min(left, kMaxStepSeconds)));
+    left = time() - Now();
+  }
 }
 
 }  // namespace
@@ -70,6 +86,20 @@ std::optional<CpuCores> CoresBetween(const std::optional<CpuSample>& before,
   cores.interrupts = (end.interrupts - start.interrupts) / seconds;
   cores.process = (end.process - start.process) / seconds;
   return cores;
+}
+
+CpuSampler::CpuSampler(const std::function<double()>& start,
+                       const std::function<double()>& end)
+    : thread_(StartThread([this, start, end] {
+        SleepUntil(start);
+        before_ = SampleCpu();
+        SleepUntil(end);
+        after_ = SampleCpu();
+      })) {}
+
+std::optional<CpuCores> CpuSampler::Wait() {
+  thread_.join();
+  return CoresBetween(before_, after_);
 }
 
 }  // namespace verbs3

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -269,16 +270,40 @@ bool XmlParser::ReadContent(int depth, XmlElement& element) {
 
 }  // namespace
 
-const XmlElement* XmlElement::Child(std::string_view child_name) const {
+std::string XmlElement::RawChildText(std::string_view child_name) const {
   const auto found = std::find_if(
       children.begin(), children.end(),
       [&](const XmlElement& child) { return child.name == child_name; });
-  return found == children.end() ? nullptr : &*found;
+  return found == children.end() ? "" : found->text;
 }
 
-std::string XmlElement::Value(std::string_view child_name) const {
-  const XmlElement* const child = Child(child_name);
-  return child == nullptr ? "" : Trim(child->text);
+std::string XmlElement::TrimmedChildText(std::string_view child_name) const {
+  return Trim(RawChildText(child_name));
+}
+
+std::string RepetitionProblem(const XmlElement& element,
+                              std::initializer_list<std::string_view> names) {
+  for (const std::string_view name : names) {
+    const auto count = std::count_if(
+        element.children.begin(), element.children.end(),
+        [&](const XmlElement& child) { return child.name == name; });
+    if (count > 1) {
+      return "there is more than one <" + std::string(name) + "> in <" +
+             element.name + ">";
+    }
+  }
+  return "";
+}
+
+std::optional<std::string> Contradiction(const XmlElement& element,
+                                         std::string_view child_name,
+                                         const std::string& expected) {
+  for (const XmlElement& child : element.children) {
+    if (child.name == child_name && child.text != expected) {
+      return child.text;
+    }
+  }
+  return std::nullopt;
 }
 
 std::optional<XmlElement> ParseXml(std::string_view document) {

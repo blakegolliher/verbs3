@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// Access to files and directories by descriptor. Which files an upload consists
-// of is decided in local_files.h.
+// Files and directories: access by descriptor, and what is at a path. Which
+// files an upload consists of is decided in local_files.h.
 #ifndef VERBS3_FILE_H_
 #define VERBS3_FILE_H_
 
 #include <dirent.h>
 #include <sys/types.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "util.h"
 
 namespace verbs3 {
 
@@ -52,6 +55,13 @@ class FileDescriptor {
 FileDescriptor OpenAt(int directory, const std::string& name, int flags,
                       mode_t mode = 0);
 
+// Direct disk I/O takes only memory, sizes and offsets that are aligned to
+// this.
+inline constexpr uint64_t kDiskBlock = 4096;
+// The most that one call reads or writes, so that Ctrl-C doesn't have to wait
+// long.
+inline constexpr uint64_t kDiskChunk = 1 * kMib;
+
 // Makes reads and writes bypass the page cache, if the filesystem can do that.
 // They need aligned memory and offsets from then on. `path` is for the error
 // message. Throws Error.
@@ -77,8 +87,10 @@ class DirectoryReader {
     void operator()(DIR* stream) const { closedir(stream); }
   };
 
-  std::unique_ptr<DIR, CloseStream> stream_;
   std::string path_;
+  // Last, because it takes the directory over: if an earlier member failed
+  // after that, both the stream and the caller's descriptor would close it.
+  std::unique_ptr<DIR, CloseStream> stream_;
 };
 
 // Returns the names in the directory at `path`, sorted. There are none if there

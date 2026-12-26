@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "endpoint.h"
 #include "nic.h"
-#include "s3_config.h"
 
 namespace verbs3 {
 

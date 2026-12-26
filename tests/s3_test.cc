@@ -10,7 +10,9 @@
 #include <ctime>
 #include <string>
 
+#include "answer.h"
 #include "listing.h"
+#include "multipart.h"
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
@@ -75,18 +77,18 @@ TEST(OneConnectionCarriesAllKindsOfRequests) {
   const HttpDownload download{data.data(), data.size()};
   // One that is refused does no harm to those after it.
   EXPECT_ERROR(connection.Run(MakeRequest("GET", upload)), "can't carry");
-  EXPECT(connection.Run(MakeRequest("PUT", upload)).HttpSucceeded());
+  EXPECT(connection.Run(MakeRequest("PUT", upload)).HasSuccessStatus());
   EXPECT(store.objects().at("object") == "data");
   data[0] = 'x';
   EXPECT_EQ(connection.Run(MakeRequest("GET", download)).downloaded, 4U);
   EXPECT_EQ(data, "data");
   EXPECT(connection.Run(MakeRequest("PUT", HttpUpload{nullptr, 0}))
-             .HttpSucceeded());
+             .HasSuccessStatus());
   EXPECT(store.objects().at("object").empty());
   EXPECT_EQ(connection.Run(MakeRequest("GET", HttpDownload{nullptr, 0})).status,
             200);
   for (const char* method : {"HEAD", "GET", "DELETE"}) {
-    EXPECT(connection.Run(MakeRequest(method, NoPayload{})).HttpSucceeded());
+    EXPECT(connection.Run(MakeRequest(method, NoPayload{})).HasSuccessStatus());
   }
 }
 
@@ -113,13 +115,14 @@ TEST(LostRequestIsNotRepeatedInSecret) {
     const S3Response lost = connection.Run(MakeRequest(method, NoPayload{}));
     EXPECT_EQ(store.log().size(), 1 + kSent);
     EXPECT_EQ(lost.status, 0);
-    EXPECT(!lost.HttpSucceeded());
+    EXPECT(!lost.HasSuccessStatus());
     EXPECT(Classify(lost) == Answer::kUnclear);
     EXPECT_CONTAINS(lost.ErrorText(), "closed");
 
     // The next request is not affected.
     store.set_faults(nullptr);
-    EXPECT(connection.Run(MakeRequest("DELETE", NoPayload{})).HttpSucceeded());
+    EXPECT(
+        connection.Run(MakeRequest("DELETE", NoPayload{})).HasSuccessStatus());
   }
 }
 
@@ -152,7 +155,7 @@ TEST(SentRequestIsUnclearAlsoIfItsAddressIsGone) {
   EXPECT(Classify(response) == Answer::kPermanentError);
   response.sent = true;
   EXPECT(Classify(response) == Answer::kUnclear);
-  EXPECT(!IsRetryable(response, /*used_rdma=*/true));
+  EXPECT(!IsRetryable(MakeRequest("PUT", RdmaTransfer{"token", 1}), response));
 }
 
 // What never left can't have had an effect.
@@ -230,6 +233,104 @@ TEST(RdmaNeedsAConfirmation) {
     const std::string description = test_case.description;
     EXPECT_EQ(description + (is_accepted ? ": yes" : ": no"),
               description + (test_case.is_accepted ? ": yes" : ": no"));
+  }
+}
+
+// Returns a response with this status and, unless it is empty, this header.
+S3Response ResponseWith(int status, const std::string& header = "",
+                        const std::string& value = "") {
+  S3Response response;
+  response.status = status;
+  if (!header.empty()) {
+    response.headers[header] = value;
+  }
+  return response;
+}
+
+// Every success of HTTP that a server could send, and what it proves.
+TEST(EveryOperationHasItsOwnProof) {
+  const struct {
+    int status;
+    bool is_stored;
+    bool is_whole;
+    bool is_deleted;
+  } cases[] = {{200, true, true, true},    {201, true, false, false},
+               {202, false, false, false}, {203, false, false, false},
+               {204, true, false, true},   {205, false, false, false},
+               {206, false, false, false}, {404, false, false, true},
+               {500, false, false, false}, {0, false, false, false}};
+  const S3Request deletion = MakeRequest("DELETE", NoPayload{});
+  for (const auto& test_case : cases) {
+    const S3Response response = ResponseWith(test_case.status);
+    EXPECT_EQ(StoreProblem(response).empty(), test_case.is_stored);
+    EXPECT_EQ(WholeObjectProblem(response).empty(), test_case.is_whole);
+    EXPECT_EQ(DeletionProblem(deletion, response).empty(),
+              test_case.is_deleted);
+  }
+}
+
+TEST(HeadersCanRefuteAStatus) {
+  EXPECT_CONTAINS(
+      WholeObjectProblem(ResponseWith(200, "content-range", "bytes 0-3/8")),
+      "'bytes 0-3/8'");
+  S3Request deletion = MakeRequest("DELETE", NoPayload{});
+  const S3Response marker = ResponseWith(204, "x-amz-delete-marker", "true");
+  const S3Response version = ResponseWith(204, "x-amz-version-id", "v1");
+  EXPECT_CONTAINS(DeletionProblem(deletion, marker), "keeps old versions");
+  EXPECT_CONTAINS(DeletionProblem(deletion, version), "keeps old versions");
+  // This is the version that had to go.
+  deletion.query = {{"versionId", "v1"}};
+  EXPECT_EQ(DeletionProblem(deletion, version), "");
+}
+
+// The server may still be at work on the first attempt.
+TEST(PromisesAreNeitherSuccessesNorRepeated) {
+  const S3Request requests[] = {
+      MakeRequest("PUT", HttpUpload{"data", 4}),
+      MakeRequest("PUT", RdmaTransfer{"token", 4}),
+  };
+  for (const S3Request& request : requests) {
+    const S3Response promise = ResponseWith(202, "x-amz-rdma-reply", "200");
+    EXPECT(Classify(promise) == Answer::kUnclear);
+    EXPECT_CONTAINS(PayloadProblem(request, promise), "only accepted");
+    EXPECT(!IsRetryable(request, promise));
+  }
+  // This one isn't even a promise, but the server has all of the data.
+  EXPECT_EQ(PayloadProblem(requests[0], ResponseWith(206)),
+            "HTTP 206 instead of 200");
+  EXPECT(!IsRetryable(requests[0], ResponseWith(206)));
+  // With RDMA, the server says itself that the data didn't move.
+  EXPECT(
+      IsRetryable(requests[1], ResponseWith(200, "x-amz-rdma-reply", "500")));
+}
+
+TEST(VersioningHasFourStates) {
+  const struct {
+    const char* answer;
+    Versioning versioning;
+    const char* problem;
+  } cases[] = {
+      {"", Versioning::kNeverEnabled, ""},
+      {"<Status>Enabled</Status>", Versioning::kEnabled, ""},
+      {"<Status>Suspended</Status>", Versioning::kSuspended, ""},
+      {"<Status>Perhaps</Status>", Versioning::kUnknown, "'Perhaps'"},
+      {"<Status/><Status>Enabled</Status>", Versioning::kUnknown,
+       "more than one <Status>"},
+  };
+  for (const auto& test_case : cases) {
+    FakeStore store;
+    store.set_faults([&](const StoreRequest& /*request*/) {
+      Fault fault;
+      fault.reply = EmptyReply(200);
+      fault.reply->body = std::string("<VersioningConfiguration>") +
+                          test_case.answer + "</VersioningConfiguration>";
+      return fault;
+    });
+    const S3Config config = store.Config();
+    S3Connection connection(&config, 0);
+    const VersioningStatus status = GetVersioningStatus(connection, "bucket");
+    EXPECT(status.versioning == test_case.versioning);
+    EXPECT_CONTAINS(status.problem, test_case.problem);
   }
 }
 

@@ -30,11 +30,11 @@ struct FileState {
 
 // Returns true if nothing at all happened to the file in between.
 bool operator==(const FileState& left, const FileState& right);
-// Returns true if both are the same file with the same size and modification
-// time. Unlike the operator, it doesn't mind other changes, such as new
-// permissions. But a program can set the time back after it changed the
-// content.
-bool SameContent(const FileState& left, const FileState& right);
+// Returns true if this is still the same file, with the same size and
+// modification time. Unlike the operator, it doesn't mind other changes, such
+// as new permissions. It can't see that the content changed if a program set
+// the time back afterwards.
+bool SameFileSizeAndTime(const FileState& left, const FileState& right);
 
 // A regular file of an upload. A directory can have millions of them, and most
 // of them may be skipped. So this is small, and has no descriptor.

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "support/file_failures.h"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/types.h>
 
@@ -11,6 +12,9 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
+#include <utility>
 
 namespace verbs3 {
 namespace {
@@ -35,6 +39,21 @@ std::atomic<size_t> most_per_write{0};
 // What BeforeFileCall() got, or kNone once that has happened.
 std::atomic<FileCall> awaited_call{FileCall::kNone};
 void (*action_before)() = nullptr;
+
+// Whether FailNextAllocation() still waits for one.
+constinit thread_local bool must_fail_allocation = false;
+
+// What WatchDescriptor() got, or -1.
+std::atomic<int> watched_descriptor{-1};
+// What TimesClosed() returns.
+std::atomic<int> times_closed{0};
+
+// Counts this descriptor if somebody watches it.
+void NoteClose(int descriptor) {
+  if (descriptor == watched_descriptor) {
+    ++times_closed;
+  }
+}
 
 // Returns true if this call has to fail, and sets errno then.
 bool MustFail(FileCall call) {
@@ -94,6 +113,15 @@ int ReadsAcrossParts() { return reads_across_parts; }
 
 void ShortenWrites(size_t most) { most_per_write = most; }
 
+void FailNextAllocation() { must_fail_allocation = true; }
+
+void WatchDescriptor(int descriptor) {
+  times_closed = 0;
+  watched_descriptor = descriptor;
+}
+
+int TimesClosed() { return times_closed; }
+
 void BeforeFileCall(FileCall call, void (*action)()) {
   action_before = action;
   awaited_call = call;
@@ -120,6 +148,8 @@ ssize_t __real_pwrite(int, const void*, size_t, off_t);
 int __real_ftruncate(int, off_t);
 int __real_fsync(int);
 int __real_rename(const char*, const char*);
+int __real_close(int);
+int __real_closedir(DIR*);
 
 int __wrap_openat(int directory, const char* path, int flags, ...) {
   va_list arguments;
@@ -184,5 +214,29 @@ int __wrap_rename(const char* from, const char* to) {
   return MustFail(FileCall::kRename) ? -1 : __real_rename(from, to);
 }
 
+int __wrap_close(int file) {
+  verbs3::NoteClose(file);
+  return __real_close(file);
+}
+
+int __wrap_closedir(DIR* directory) {
+  verbs3::NoteClose(dirfd(directory));
+  return __real_closedir(directory);
+}
+
 }  // extern "C"
 // NOLINTEND(bugprone-reserved-identifier,readability-identifier-naming)
+
+// All other forms of new and delete end up in these, except those for types
+// with a special alignment. Nothing here uses them.
+void* operator new(size_t size) {
+  void* const memory = std::exchange(verbs3::must_fail_allocation, false)
+                           ? nullptr
+                           : std::malloc(size);
+  if (memory == nullptr) {
+    throw std::bad_alloc();
+  }
+  return memory;
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }

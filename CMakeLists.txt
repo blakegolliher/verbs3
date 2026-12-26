@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 cmake_minimum_required(VERSION 3.20)
-project(verbs3 VERSION 0.4.0 LANGUAGES CXX)
+project(verbs3 VERSION 0.4.1 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -32,6 +32,7 @@ endif()
 find_path(VERBS_INCLUDE infiniband/mlx5dv.h REQUIRED)
 
 add_library(core STATIC
+  src/answer.cc
   src/arrival.cc
   src/bench.cc
   src/bench_cleanup.cc
@@ -40,18 +41,25 @@ add_library(core STATIC
   src/buffer.cc
   src/cancel.cc
   src/check.cc
+  src/check_object.cc
+  src/check_report.cc
+  src/control_request.cc
   src/counters.cc
   src/cp.cc
   src/cpu_usage.cc
   src/download.cc
+  src/endpoint.cc
   src/engine.cc
   src/file.cc
+  src/file_upload.cc
   src/io_pool.cc
   src/latency_histogram.cc
   src/listing.cc
   src/local_files.cc
   src/memory_limits.cc
+  src/multipart.cc
   src/nic.cc
+  src/numa.cc
   src/options.cc
   src/path_check.cc
   src/plan.cc
@@ -59,7 +67,9 @@ add_library(core STATIC
   src/protocol.cc
   src/range.cc
   src/rdma.cc
+  src/rdma_device.cc
   src/request_log.cc
+  src/response_parser.cc
   src/route.cc
   src/run_state.cc
   src/run_stats.cc
@@ -77,6 +87,7 @@ add_library(core STATIC
   src/upload.cc
   src/util.cc
   src/verbs_loader.cc
+  src/wire_request.cc
   src/worker.cc
   src/xml.cc)
 target_compile_options(core PRIVATE ${WARNINGS})
@@ -95,7 +106,7 @@ enable_testing()
 # Every header must compile alone. The second list is what the command line and the planning are made of. It has to do
 # without libcurl, so that those can be tested, and read, without the network.
 file(GLOB HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
-set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage file listing local_files memory_limits nic options
+set(HEADERS_WITHOUT_CURL bench buffer check counters cp cpu_usage endpoint file listing local_files memory_limits nic numa options
   path_check plan protocol rdma route run_stats s3_config s3_url session signing sync util xml)
 foreach(name ${HEADERS_WITHOUT_CURL})
   if(NOT EXISTS ${CMAKE_SOURCE_DIR}/src/${name}.h)
@@ -145,6 +156,7 @@ set(TESTS
   engine_lifecycle_test
   engine_test
   file_failure_test
+  file_upload_test
   hardware_model_test
   local_files_test
   memory_limits_test
@@ -216,7 +228,7 @@ if(NOT STATIC_DEPS)
   endforeach()
   set_tests_properties(engine_failure_test PROPERTIES TIMEOUT 300)
   target_sources(file_failure_test PRIVATE tests/support/file_failures.cc)
-  foreach(f openat fcntl fstat fallocate pread pwrite ftruncate fsync rename)
+  foreach(f openat fcntl fstat fallocate pread pwrite ftruncate fsync rename close closedir)
     target_link_options(file_failure_test PRIVATE LINKER:--wrap=${f})
   endforeach()
 

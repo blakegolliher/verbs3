@@ -39,13 +39,14 @@ FileState StateFrom(const struct stat& status) {
 
 }  // namespace
 
-bool SameContent(const FileState& left, const FileState& right) {
+bool SameFileSizeAndTime(const FileState& left, const FileState& right) {
   return left.device == right.device && left.inode == right.inode &&
          left.size == right.size && SameTime(left.modified, right.modified);
 }
 
 bool operator==(const FileState& left, const FileState& right) {
-  return SameContent(left, right) && SameTime(left.changed, right.changed);
+  return SameFileSizeAndTime(left, right) &&
+         SameTime(left.changed, right.changed);
 }
 
 FileState StateOf(const FileDescriptor& file, const std::string& path) {
@@ -187,7 +188,7 @@ OpenedFile FileSet::Open(const LocalFile& file) const {
   // the place of one would block us until somebody writes to it.
   opened.descriptor = OpenByName(file, O_RDONLY | O_NONBLOCK);
   opened.state = StateOf(opened.descriptor, path);
-  if (!SameContent(opened.state, file.state)) {
+  if (!SameFileSizeAndTime(opened.state, file.state)) {
     throw Error(path + " changed before it was uploaded");
   }
   UseDirectIo(opened.descriptor, path);

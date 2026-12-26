@@ -13,6 +13,7 @@
 #include <string>
 
 #include "cancel.h"
+#include "endpoint.h"
 #include "s3_config.h"
 #include "s3_message.h"
 #include "signing.h"
@@ -20,10 +21,11 @@
 
 namespace verbs3 {
 
-// One connection, which carries one request at a time and stays open in
-// between. If it closes, the next request opens another one. A request that got
-// no answer isn't repeated here: whether that is safe is for the caller to
-// decide.
+// Sends one request at a time to one address of the server. The connection
+// stays open in between, and if it closes, the next request opens another one.
+// With Run() it is a connection of its own. With curl_multi, all requests that
+// run in the same multi handle share its connections. A request that got no
+// answer isn't repeated here: whether that is safe is for the caller to decide.
 //
 // Only one thread at a time may call the functions.
 //
@@ -56,7 +58,7 @@ class S3Connection {
   CURL* handle() const { return easy_.get(); }
   // Returns true, between Start() and Finish(), if the server can have the
   // request.
-  bool sent() const { return send_count_ > 0; }
+  bool sent() const { return flight_.send_count > 0; }
 
   // Once `*flag` is true or the time (see Now()) is over, requests that only
   // read end within a second. Others have 3 more seconds, which is enough for a
@@ -78,11 +80,17 @@ class S3Connection {
   const Path& path() const { return path_; }
 
  private:
-  // The request line in the form that is signed, which must be the form that is
-  // sent: encoded, and the query without a '?'.
-  struct Target {
-    std::string path;
-    std::string query;
+  // The request between Start() and Finish(), and what is known about it.
+  struct Flight {
+    const S3Request* request = nullptr;
+    S3Response response;
+    double started_at = 0;
+    // When it was first seen that it is cancelled, or 0.
+    double cancelled_at = 0;
+    // How often libcurl wanted to send it.
+    int send_count = 0;
+    // True if there was no memory for a piece of the response.
+    bool callback_failed = false;
   };
 
   struct EasyDeleter {
@@ -108,23 +116,17 @@ class S3Connection {
   void ConfigureTls();
   void ConfigureCallbacks();
 
-  const Endpoint& endpoint() const {
-    return config_->endpoints.at(path_.endpoint);
-  }
+  // ---- The steps of Start(). All throw Error. ----
+  //
+  // They set everything that can differ between requests, every time. So
+  // nothing is left of the request before.
 
-  // ---- The steps of Start(). All but the first throw Error. ----
-
-  // Resets everything that is known about the request before.
-  void ForgetLastRequest();
-  // Returns all headers of the request, including the signature.
-  StringMap SignedHeaders(const S3Request& request, const Target& target);
   // Makes libcurl send exactly these headers.
   void SetHeaders(const StringMap& headers);
-  // Tells libcurl everything else that differs between requests. All of it is
-  // set every time, so nothing is left of the request before.
-  void Configure(const S3Request& request, const Target& target);
-  // Sets the sizes of libcurl's buffers and the time limit. Large buffers make
-  // TCP fast, but they are a waste for the many requests that have no body.
+  // Sets the method and the body.
+  void ConfigureMethod(const S3Request& request);
+  // Sets the sizes of libcurl's buffers. Large ones make TCP fast, but they are
+  // a waste for the many requests that have no body.
   void ConfigureSizes(const Payload& payload);
 
   // ---- The steps of Finish() ----
@@ -161,12 +163,9 @@ class S3Connection {
   // Takes a copy of what libcurl sends.
   static int OnDebug(CURL* easy, curl_infotype type, char* data, size_t size,
                      void* self);
-  // Adds a line of the head to the response.
-  void AddHeader(const std::string& line);
-  // Adds a piece of the body to the response, or to the memory for the payload.
-  // Returns false if this is not what we asked for.
-  bool AddBody(const char* data, size_t size);
-  // Returns true if the request in flight has to end now.
+  // Returns true if the request in flight has to end now. The first call after
+  // it was cancelled starts the time that a request which may change something
+  // still has.
   bool MustEnd();
 
   const S3Config* const config_;
@@ -180,16 +179,7 @@ class S3Connection {
   const CancelFlag* cancel_flag_ = nullptr;
   double deadline_ = std::numeric_limits<double>::infinity();
 
-  // The request in flight, and what is known about it.
-  const S3Request* request_ = nullptr;
-  S3Response response_;
-  double started_at_ = 0;
-  // When it was first seen that it is cancelled, or 0.
-  double cancelled_at_ = 0;
-  // How often libcurl wanted to send it.
-  int send_count_ = 0;
-  bool callback_failed_ = false;
-
+  Flight flight_;
   double busy_seconds_ = 0;
 };
 

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <string>
 
+#include "endpoint.h"
 #include "support/fake_home.h"
 #include "support/testing.h"
 

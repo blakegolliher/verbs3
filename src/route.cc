@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "endpoint.h"
 #include "nic.h"
-#include "s3_config.h"
 #include "util.h"
 
 namespace verbs3 {

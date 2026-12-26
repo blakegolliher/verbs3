@@ -35,9 +35,6 @@ struct Task {
   // How often the request is sent at most, if it fails for a reason that may
   // pass.
   int max_attempts = kMaxAttempts;
-  // Set by the engine: no attempt succeeded, but after one of them the server
-  // may have done what the task asks for, completely or not.
-  bool unclear = false;
 };
 
 // What has to happen after a request that succeeded.
@@ -48,13 +45,28 @@ enum class FinishAction {
   kDrain,
 };
 
-// Where the engine gets its work from. The functions that move data between
-// buffers and disks, Fill() and Drain(), run on I/O threads. They may block,
-// but have to return soon after `control.Cancelled()`. files_done() and
-// IsComplete() run on the thread that called Engine::Run(), and all others on
-// worker threads. These must not block. All can be called from several threads
-// at once, but only by one for the same task. None is called after
-// Engine::Run() has returned.
+// Where the engine gets its work from. For example, this is what happens to one
+// part of a file that is uploaded, if the server is too busy at first:
+//
+//   Next()          worker  "Part 3 of this file." NeedsFill() says yes.
+//   Fill()          I/O     reads the part into the buffer
+//   AttemptEnded()  worker  the server answered 503, so the engine waits
+//   AttemptEnded()  worker  the server answered 200
+//   Finish()        worker  notes the part. If it was the last one, kDrain.
+//   Drain()         I/O     completes the upload
+//
+// Every task ends in one of these ways:
+// - Finish() returned kComplete, or Drain() returned.
+// - The request failed for good, and Tolerate() returned true.
+// - The run ended. If the server may have done what the task asks for, the last
+//   call is Abandoned(), also after a Tolerate() that returned false.
+//
+// Fill() and Drain() move data between buffers and disks, and run on I/O
+// threads. They may block, but have to return soon after `control.Cancelled()`.
+// files_done() and IsComplete() run on the thread that called Engine::Run(),
+// and all others on worker threads. These must not block. All can be called
+// from several threads at once, but only by one for the same task. None is
+// called after Engine::Run() has returned.
 //
 // All may throw Error, which ends the run, except UsesBuffers(), files_done()
 // and IsComplete().
@@ -67,6 +79,10 @@ class Source {
   // Returns false if no task has a payload. Such work can be done even if
   // memory is short, and `buffer` may be null everywhere.
   virtual bool UsesBuffers() const { return true; }
+
+  // In all of these, `buffer` is the memory of the task. It is aligned to
+  // kDiskBlock, also at its end, so a source may use it up to the end of the
+  // last block that the task touches. Direct I/O needs that.
 
   // Fills in the next task. Returns false if there is nothing left to do.
   virtual bool Next(Task& task, char* buffer) = 0;

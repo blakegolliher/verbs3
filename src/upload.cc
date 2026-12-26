@@ -2,13 +2,8 @@
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 #include "upload.h"
 
-#include <sys/types.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
-#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,20 +12,19 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "cancel.h"
 #include "engine.h"
-#include "file.h"
+#include "file_upload.h"
 #include "local_files.h"
+#include "multipart.h"
 #include "plan.h"
 #include "progress.h"
 #include "run_stats.h"
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
-#include "s3_operations.h"
 #include "s3_url.h"
 #include "session.h"
 #include "source.h"
@@ -43,196 +37,19 @@ namespace {
 // How long the cleanup after a failed upload may take, for all files together.
 constexpr double kAbortSeconds = 60;
 
-// How many objects in doubt are named to the user.
+// How many small files are named to the user if nobody knows whether they are
+// stored. After Ctrl-C there can be one for each request in flight.
 constexpr size_t kMaxNamed = 10;
-
-// One file while it is being uploaded. Several slots work on it at the same
-// time, and its parts can end in any order. So each function that ends a part
-// counts down, and whoever gets to 0 does what has to happen once, after all
-// others. That needs no lock: the countdown is atomic, so the last one sees
-// everything that the others did before they counted, and none of them touches
-// it afterwards.
-class FileUpload {
- public:
-  // `files` must outlive this, and `file` belongs to it.
-  FileUpload(const FileSet* files, const LocalFile* file, const S3Url& to,
-             uint32_t part_count)
-      : files_(files),
-        file_(file),
-        path_(files->PathOf(*file)),
-        bucket_(to.bucket),
-        key_(to.key + file->name),
-        part_count_(part_count),
-        parts_left_to_read_(part_count),
-        parts_left_to_finish_(part_count) {}
-  FileUpload(const FileUpload&) = delete;
-  FileUpload& operator=(const FileUpload&) = delete;
-
-  const std::string& key() const { return key_; }
-  bool has_several_parts() const { return part_count_ > 1; }
-  // Empty if there is only one part, or before Begin().
-  const std::string& upload_id() const { return upload_id_; }
-  // Returns true if nobody knows whether the multipart upload was completed.
-  bool is_in_doubt() const { return is_in_doubt_; }
-
-  // Opens the file and, if it has several parts, starts a multipart upload. The
-  // first slot that comes here does this for all. Throws Error.
-  void Begin(S3Connection& control);
-
-  // Reads the part of the task. Returns false if `control` was cancelled before
-  // the end, and doesn't use it for anything else. Throws Error.
-  bool Read(const Task& task, char* buffer, const S3Connection& control) const;
-  // Notes that a part was read. The last one makes sure that the file didn't
-  // change in the meantime, because then the object could be a mix, and closes
-  // it. Throws Error.
-  void EndRead();
-  // Makes sure that the file still didn't change now that its object is stored.
-  // Otherwise the object would be newer than a change that it doesn't have, and
-  // `sync --skip-unchanged` would skip the file from then on. Throws Error.
-  void CheckAfterUpload() const;
-
-  // Notes that the server stored a part. Returns true if it was the last one.
-  // Throws Error if the upload can't be completed with this ETag.
-  bool EndPart(uint32_t part, const std::string& etag);
-  // Makes one object of all parts. Only for several, after the last one. Throws
-  // Error, or OutcomeUnknown.
-  void Complete(S3Connection& control);
-
- private:
-  // Reads at least one byte, unless the file ends before `offset`. Returns how
-  // many it were. Throws Error.
-  size_t ReadSome(char* buffer, size_t size, uint64_t offset) const;
-  // Throws Error if there is data in a file that says it is empty, as those in
-  // /proc do. The buffer is only for that.
-  void RequireNoData(char* buffer) const;
-  // Throws Error if this isn't the state of the file when it was opened.
-  void RequireUnchanged(const FileState& state) const;
-
-  const FileSet* const files_;
-  const LocalFile* const file_;
-  const std::string path_;
-  const std::string bucket_;
-  const std::string key_;
-  const uint32_t part_count_;
-
-  // Lets only one Begin() at a time look at opened_ and upload_id_, and set
-  // them and the size of etags_. After its own Begin(), a slot can read them
-  // without it.
-  std::mutex begin_mutex_;
-  OpenedFile opened_;
-  std::string upload_id_;
-  // By the index of the part. Each slot writes only that of its own part.
-  std::vector<std::string> etags_;
-
-  std::atomic<uint32_t> parts_left_to_read_;
-  std::atomic<uint32_t> parts_left_to_finish_;
-  std::atomic<bool> is_in_doubt_{false};
-};
-
-void FileUpload::Begin(S3Connection& control) {
-  const std::lock_guard lock(begin_mutex_);
-  if (!opened_.descriptor.is_open()) {
-    opened_ = files_->Open(*file_);
-  }
-  if (has_several_parts() && upload_id_.empty()) {
-    etags_.resize(part_count_);
-    upload_id_ = CreateUpload(control, bucket_, key_);
-  }
-}
-
-bool FileUpload::Read(const Task& task, char* buffer,
-                      const S3Connection& control) const {
-  if (task.size == 0) {
-    RequireNoData(buffer);
-    return true;
-  }
-  // Direct I/O needs whole blocks, also at the end of the file.
-  const size_t size = RoundUp(task.size, kDiskBlock);
-  size_t done = 0;
-  while (done < task.size) {
-    if (control.Cancelled()) {
-      return false;
-    }
-    // A read can return less than it could, and then `done` is anywhere in a
-    // block. So the end has to be exact, not the size of each read.
-    const size_t count = ReadSome(
-        buffer + done, std::min(kDiskChunk, size - done), task.offset + done);
-    if (count == 0) {
-      throw Error(path_ + " got shorter while it was being uploaded");
-    }
-    done += count;
-  }
-  return true;
-}
-
-size_t FileUpload::ReadSome(char* buffer, size_t size, uint64_t offset) const {
-  ssize_t count = 0;
-  do {
-    count = pread(opened_.descriptor.get(), buffer, size,
-                  static_cast<off_t>(offset));
-  } while (count < 0 && errno == EINTR);
-  if (count < 0) {
-    ThrowSystemError(errno, "cannot read " + path_);
-  }
-  return static_cast<size_t>(count);
-}
-
-void FileUpload::RequireNoData(char* buffer) const {
-  if (ReadSome(buffer, kDiskBlock, /*offset=*/0) > 0) {
-    throw Error(path_ +
-                " has data, although its size says that it is empty. Copy it "
-                "to another file first, and upload that");
-  }
-}
-
-void FileUpload::EndRead() {
-  if (--parts_left_to_read_ > 0) {
-    return;
-  }
-  RequireUnchanged(StateOf(opened_.descriptor, path_));
-  opened_.descriptor.Close();
-}
-
-void FileUpload::CheckAfterUpload() const {
-  // The name may lead to another file by now.
-  RequireUnchanged(files_->CurrentState(*file_));
-}
-
-void FileUpload::RequireUnchanged(const FileState& state) const {
-  if (state != opened_.state) {
-    throw Error(path_ + " changed while it was being uploaded");
-  }
-}
-
-bool FileUpload::EndPart(uint32_t part, const std::string& etag) {
-  if (has_several_parts()) {
-    if (etag.empty()) {
-      throw Error(StrFormat("the server stored part %" PRIu32
-                            " of s3://%s/%s, but sent no ETag, so the upload "
-                            "can't be completed",
-                            part + 1, bucket_.c_str(), key_.c_str()));
-    }
-    etags_[part] = etag;
-  }
-  return --parts_left_to_finish_ == 0;
-}
-
-void FileUpload::Complete(S3Connection& control) {
-  try {
-    CompleteUpload(control, bucket_, key_, upload_id_, etags_);
-  } catch (const OutcomeUnknown&) {
-    is_in_doubt_ = true;
-    throw;
-  }
-}
 
 // Hands out the files part by part, in order. The way of a part:
 // - Next() makes the FileUpload together with its first part.
 // - Fill() reads the part from the file.
 // - Finish() notes that it is stored.
 // - Drain(), only for the last part, completes the multipart upload if there is
-//   one, destroys the FileUpload, and counts the file as uploaded. A FileUpload
-//   that still exists after an error has to be aborted.
+//   one, destroys the FileUpload, and counts the file as uploaded.
+//
+// A FileUpload that still exists after an error is unfinished business, and
+// CleanUp() takes care of it.
 class UploadSource : public Source {
  public:
   // `files` must outlive this.
@@ -254,17 +71,21 @@ class UploadSource : public Source {
   size_t files_done() const override { return files_done_; }
   bool IsComplete() const override { return files_done_ == uploads_.size(); }
 
-  // ---- After an error or Ctrl-C ----
-  //
-  // These don't throw, so that this error stays the one that the user sees at
-  // the end.
-
-  // Names the objects that may be stored or not.
-  void ReportInDoubt() const noexcept;
-  // Aborts every multipart upload that isn't complete.
-  void AbortUnfinished(const S3Config& s3) const noexcept;
+  // Leaves the bucket in order after an error or Ctrl-C, and tells the user
+  // about every object that isn't what it should be:
+  // - Nobody knows whether it is stored.
+  // - It is stored, or may be, but its file has changed meanwhile.
+  // - It isn't stored, but its parts are. They get deleted.
+  // `shown` is the error that the user gets to see anyway, so this doesn't say
+  // the same again. Doesn't throw, so that this error stays the one that
+  // counts.
+  void CleanUp(const S3Config& s3, const std::string& shown) const noexcept;
 
  private:
+  // These do the three parts of CleanUp().
+  void ReportDoubts() const noexcept;
+  void ReportChanges(const std::string& shown) const noexcept;
+  void AbortUnfinished(const S3Config& s3) const noexcept;
   // Aborts one multipart upload, and tells the user what became of it. Opens
   // the connection if there is none yet.
   void Abort(const FileUpload& upload, const S3Config& s3,
@@ -274,13 +95,11 @@ class UploadSource : public Source {
   const S3Url to_;  // The key is the beginning of every key.
   const uint64_t part_size_;
 
-  // Guards next_file_, next_part_ and files_in_doubt_.
+  // Guards next_file_ and next_part_, which are what Next() hands out: the
+  // index of the file, and its part.
   std::mutex mutex_;
-  // What Next() hands out: the index of the file, and its part.
   size_t next_file_ = 0;
   uint32_t next_part_ = 0;
-  // The indexes of files with one part, whose request had no clear result.
-  std::vector<size_t> files_in_doubt_;
 
   // By the index of the file. Null before and after its upload. Next() makes
   // one before it hands out a part, and then only the slots with its parts use
@@ -340,53 +159,67 @@ void UploadSource::Drain(Task& task, char* /*buffer*/, S3Connection& control) {
   if (upload->has_several_parts()) {
     upload->Complete(control);
   }
-  // From here on, there is nothing left to abort.
-  const std::unique_ptr<FileUpload> complete = std::move(upload);
-  complete->CheckAfterUpload();
+  // If this throws, CleanUp() still has to see the upload: the run may already
+  // have another failure, and only one of them reaches the user by itself.
+  upload->CheckAfterUpload();
+  upload.reset();
   ++files_done_;
 }
 
 void UploadSource::Abandoned(const Task& task) {
-  // If a file has several parts, it doesn't matter what became of one of them:
-  // no object has it before Complete().
-  if (!uploads_[task.item]->has_several_parts()) {
-    const std::lock_guard lock(mutex_);
-    files_in_doubt_.push_back(task.item);
+  uploads_[task.item]->AbandonPart();
+}
+
+void UploadSource::CleanUp(const S3Config& s3,
+                           const std::string& shown) const noexcept {
+  ReportDoubts();
+  ReportChanges(shown);
+  AbortUnfinished(s3);
+}
+
+void UploadSource::ReportDoubts() const noexcept {
+  size_t small_files = 0;
+  for (const std::unique_ptr<FileUpload>& upload : uploads_) {
+    if (!upload || upload->object_state() != ObjectState::kUnknown) {
+      continue;
+    }
+    // Those with several parts are all named: nobody else knows their IDs.
+    if (!upload->has_several_parts()) {
+      ++small_files;
+      if (small_files > kMaxNamed) {
+        continue;
+      }
+    }
+    upload->PrintDoubt();
+  }
+  if (small_files > kMaxNamed) {
+    std::fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
+                 small_files - kMaxNamed);
   }
 }
 
-void UploadSource::ReportInDoubt() const noexcept {
-  const size_t named = std::min(files_in_doubt_.size(), kMaxNamed);
-  for (size_t i = 0; i < named; ++i) {
-    std::fprintf(stderr,
-                 "verbs3: it is unknown whether the upload of s3://%s/%s "
-                 "succeeded. Check the object before you use it.\n",
-                 to_.bucket.c_str(),
-                 uploads_[files_in_doubt_[i]]->key().c_str());
-  }
-  if (files_in_doubt_.size() > named) {
-    std::fprintf(stderr, "verbs3: the same goes for %zu more uploads\n",
-                 files_in_doubt_.size() - named);
+void UploadSource::ReportChanges(const std::string& shown) const noexcept {
+  for (const std::unique_ptr<FileUpload>& upload : uploads_) {
+    if (!upload || upload->object_state() == ObjectState::kNotStored) {
+      continue;
+    }
+    try {
+      upload->CheckAfterUpload();
+    } catch (const std::exception& e) {
+      if (e.what() != shown) {
+        std::fprintf(stderr, "verbs3: %s\n", e.what());
+      }
+    }
   }
 }
 
 void UploadSource::AbortUnfinished(const S3Config& s3) const noexcept {
   std::unique_ptr<S3Connection> connection;
   for (const std::unique_ptr<FileUpload>& upload : uploads_) {
-    if (!upload || upload->upload_id().empty()) {
-      continue;
+    if (upload && !upload->upload_id().empty() &&
+        upload->object_state() == ObjectState::kNotStored) {
+      Abort(*upload, s3, connection);
     }
-    if (upload->is_in_doubt()) {
-      // Another error may have come first, so this has to say everything.
-      std::fprintf(stderr,
-                   "verbs3: it is unknown whether the upload of s3://%s/%s was "
-                   "completed, so it was left alone. Check the object before "
-                   "you use it. The upload ID is %s\n",
-                   to_.bucket.c_str(), upload->key().c_str(),
-                   upload->upload_id().c_str());
-      continue;
-    }
-    Abort(*upload, s3, connection);
   }
 }
 
@@ -433,10 +266,9 @@ RunStats UploadFiles(const Session& session, const FileSet& files,
                                    .total_bytes = workload.bytes,
                                    .total_files = sizes.size()};
     return RunTransfer(session, engine, source, totals);
-  } catch (...) {
+  } catch (const std::exception& e) {
     std::printf("\n");  // Ends the line with the progress.
-    source.ReportInDoubt();
-    source.AbortUnfinished(session.s3());
+    source.CleanUp(session.s3(), /*shown=*/e.what());
     throw;
   }
 }

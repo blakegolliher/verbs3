@@ -93,8 +93,19 @@ class Worker {
   //                          v   |
   //                        kBackoff
   //
-  // Without a need to fill or drain, those are left out. Enter() is the only
-  // place that changes the state.
+  // Without a need to fill or drain, those are left out. Between two of these
+  // states a slot is kIdle for a moment, except after kBackoff. Enter() is the
+  // only place that changes the state, and only these call it:
+  //
+  //   Submit()               to kFilling or kDraining. An I/O thread gets the
+  //                          slot.
+  //   HandleReturnedSlots()  back to kIdle, once that thread has put the slot
+  //                          into returned_
+  //   StartRequest()         to kSending, from kIdle or kBackoff
+  //   TakeAnswer()           to kIdle. Then HandleOutcome() decides what comes
+  //                          next.
+  //   Retry()                to kBackoff, until StartDueRetries() ends it
+  //   GiveUpTasks()          to kIdle, whatever the state was, after the loop
   enum class SlotState {
     // Has no task, or the worker is just deciding what comes next.
     kIdle,
@@ -121,6 +132,9 @@ class Worker {
     SlotState state = SlotState::kIdle;
     // How many attempts of the request have failed.
     int failures = 0;
+    // True if no attempt succeeded, but after one of them the server may have
+    // done what the task asks for, completely or not.
+    bool is_unclear = false;
     // When the last kBackoff began, and when it ends: times of Now().
     double backoff_since = 0;
     double retry_at = 0;

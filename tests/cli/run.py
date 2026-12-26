@@ -27,6 +27,7 @@ MODULES = [
     "test_options",
     "test_permissions",
     "test_plan",
+    "test_proof",
     "test_rdma_libraries",
     "test_runner",
     "test_scripts",

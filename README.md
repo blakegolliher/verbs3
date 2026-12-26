@@ -185,13 +185,19 @@ they are complete.
 It doesn't follow symlinks below the directory, also not one that takes the place of a file or a directory while it
 runs, and it lists everything it skipped. At the end it lists the prefix and
 checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
-example because both dates are the same second, it uploads the file.
+example because both dates are the same second, it uploads the file. But a newer object with the same size is no proof
+that it has the contents of the file, see the next paragraph.
 
 **A file that changes while it is being uploaded** ends `cp` and `sync` with an error, also if only its permissions
 change or it gets another name. If verbs3 notices it before the object is stored, there is no new object, because that
 could be a mix of both versions. Otherwise the object has the file's content from before the change. verbs3 looks for
-the last time after the server has stored the object. A file that has data although its size says that it is empty, such
-as those in `/proc`, is an error, too.
+the last time after the server has stored the object, or after an error if the server may have stored it. A file that
+has data although its size says that it is empty, such as those in `/proc`, is an error, too.
+
+Such an object is newer than the change that it lacks, so `--skip-unchanged` would skip the file from then on. The error
+names the file and the object. Stop what writes to the file, and then upload it again: with `cp`, or with `sync` without
+`--skip-unchanged`. **A script that repeats a `sync` after an error has to leave out `--skip-unchanged`**, whatever the
+error was. The same goes after Ctrl-C, and if verbs3 was killed and couldn't say anything.
 
 **`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
 requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt
@@ -224,7 +230,9 @@ whether the abort removed all of them. `bench` opens its connections with HEAD r
 
 **If the answer to the last step of a multipart upload gets lost**, the server may or may not have completed it, and
 an object with that name can be an older one. verbs3 says so, exits with an error, and leaves the object and the
-upload as they are. The message has the upload ID.
+upload as they are. The message has the upload ID. If the answer to the first step is lost, or is about another object,
+an empty unfinished upload can be left whose ID verbs3 doesn't know or can't trust. It says that, too, and uses no such
+ID for anything.
 
 **Traffic class.** On uploads the payload leaves *this* NIC, as the answer to the server's RDMA READ. So its
 priority is decided here, and it must be the lossless one. If the administrator has set a traffic class for
@@ -235,8 +243,9 @@ nothing can or needs to be done here. Otherwise ask which value your network exp
 **Several NICs.** Each connection sends its HTTP requests and receives its RDMA data through the same NIC.
 Every NIC needs its own IPv4 address with working routing for that source address.
 
-**TLS.** With an `https://` endpoint the requests are encrypted, but RDMA payload never is. The CA certificates
-are the system's; `AWS_CA_BUNDLE` or `SSL_CERT_FILE` select another file.
+**TLS.** With an `https://` endpoint the requests are encrypted, but RDMA payload never is. If you name several
+endpoints, this goes for each of them on its own. The CA certificates are the system's; `AWS_CA_BUNDLE` or
+`SSL_CERT_FILE` select another file.
 
 ## What counts as success
 
@@ -254,6 +263,11 @@ are the system's; `AWS_CA_BUNDLE` or `SSL_CERT_FILE` select another file.
 The stamps are no checksum. They can't find wrong data, a gap that fits between two of them, or a missing end of less
 than 8 bytes. To compare every byte, use `check`, or compare a checksum of the file that you
 know from elsewhere.
+
+**Over TCP, not every success of HTTP is enough either.** The status has to say that this very thing is done: 200, 201 or
+204 for an upload, 200 for a whole object, 206 and the right range for a part of it, and 200, 204 or 404 for a deletion.
+With `202 Accepted`, a server only promises to do it. verbs3 doesn't repeat an upload with that answer, and ends with an
+error that says that its result is unknown.
 
 A buffer of a failed request is never used again, because the server might still access it. Deregistering
 alone isn't safe: the NIC tends to give the next registration the same key, which makes the old token

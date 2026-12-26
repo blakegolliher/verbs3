@@ -80,8 +80,10 @@ struct Options {
 // Returns what the arguments of the program say. Throws Error for everything
 // that isn't clear: options that don't exist or that the command doesn't have,
 // values that are missing, wrong or not expected, and options that contradict
-// each other. If an option is there more than once, the last one counts.
-// Nothing else is ignored.
+// each other. If an option is there more than once, the last one counts. What
+// follows a question such as --help is ignored. If the first word is no
+// command, all words are returned as `arguments`, and nothing is checked
+// against them.
 Options ParseArguments(const std::vector<std::string>& arguments);
 
 // Returns what --help prints.

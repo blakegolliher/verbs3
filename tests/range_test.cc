@@ -113,21 +113,23 @@ TEST(WholeObjectsOverHttpNeedStatus200AndNoRange) {
   for (const uint64_t size : {uint64_t{0}, uint64_t{4}}) {
     const ObjectInfo object = {.size = size, .etag = "\"a\""};
     for (const char* etag : {"\"a\"", ""}) {
-      EXPECT_EQ(WholeProblem(object, Response(200, "", etag), Transport::kTcp),
+      EXPECT_EQ(WholeDownloadProblem(object, Response(200, "", etag),
+                                     Transport::kTcp),
                 "");
     }
     for (const int status : {201, 203, 204, 206}) {
-      EXPECT(
-          !WholeProblem(object, Response(status, "", "\"a\""), Transport::kTcp)
-               .empty());
+      EXPECT(!WholeDownloadProblem(object, Response(status, "", "\"a\""),
+                                   Transport::kTcp)
+                  .empty());
     }
     for (const char* interval :
          {"bytes 4-7/8", "bytes 0-3/4", "bytes */0", "x"}) {
-      EXPECT(!WholeProblem(object, Response(200, interval, "\"a\""),
-                           Transport::kTcp)
+      EXPECT(!WholeDownloadProblem(object, Response(200, interval, "\"a\""),
+                                   Transport::kTcp)
                   .empty());
     }
-    EXPECT(!WholeProblem(object, Response(200, "", "\"b\""), Transport::kTcp)
+    EXPECT(!WholeDownloadProblem(object, Response(200, "", "\"b\""),
+                                 Transport::kTcp)
                 .empty());
   }
 }
@@ -138,19 +140,20 @@ TEST(WholeObjectsOverRdmaMustNotBeParts) {
   const ObjectInfo object = {.size = 4, .etag = "\"a\""};
   for (const int status : {200, 204, 206}) {
     for (const char* interval : {"", "bytes 0-3/4"}) {
-      EXPECT_EQ(WholeProblem(object, Response(status, interval, "\"a\""),
-                             Transport::kRdma),
-                "");
+      EXPECT_EQ(
+          WholeDownloadProblem(object, Response(status, interval, "\"a\""),
+                               Transport::kRdma),
+          "");
     }
     for (const char* interval :
          {"bytes 4-7/8", "bytes 0-3/8", "bytes 0-2/4", "bytes */4", "x"}) {
-      EXPECT(!WholeProblem(object, Response(status, interval, "\"a\""),
-                           Transport::kRdma)
+      EXPECT(!WholeDownloadProblem(object, Response(status, interval, "\"a\""),
+                                   Transport::kRdma)
                   .empty());
     }
-    EXPECT(
-        !WholeProblem(object, Response(status, "", "\"b\""), Transport::kRdma)
-             .empty());
+    EXPECT(!WholeDownloadProblem(object, Response(status, "", "\"b\""),
+                                 Transport::kRdma)
+                .empty());
   }
 }
 

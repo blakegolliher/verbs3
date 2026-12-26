@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
 //
-// The client side of S3 over RDMA: register memory and describe it to the
-// server in a token.
+// The client side of S3 over RDMA: it registers memory, and describes it to the
+// server in a token. The rest is passive. Every NIC gets a DC target, through
+// which the server reads and writes that memory by itself. Nothing is sent,
+// received or polled for here.
 #ifndef VERBS3_RDMA_H_
 #define VERBS3_RDMA_H_
 
