@@ -52,7 +52,7 @@ Context OpenDevice(const Nic& nic) {
   }
   if (!Verbs().is_supported(*device)) {
     throw NicError(nic,
-                   "not supported by mlx5. S3 over RDMA takes an "
+                   "not supported by mlx5. S3 over RDMA needs an "
                    "NVIDIA/Mellanox ConnectX");
   }
   return Context(Require(nic, "could not open the device",
@@ -98,7 +98,7 @@ std::array<uint8_t, 16> QueryGid(const Nic& nic, ibv_context* context) {
 // ---- The DC target ----------------------------------------------------------
 
 // The end of the error messages.
-constexpr char kTargetText[] = "a DC target, which takes a ConnectX-5 or later";
+constexpr char kTargetText[] = "a DC target, which needs a ConnectX-5 or later";
 
 // The most routers between the server and us. It is the usual start value of
 // IP.

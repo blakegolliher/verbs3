@@ -25,7 +25,7 @@ namespace {
 
 // A new option needs a member of Options, which has its default, a line in
 // kUsage, and an element of kOptions, which says who has it and how its value
-// is read. What it can't be combined with belongs into CheckOptions().
+// is read. What it can't be combined with belongs in CheckOptions().
 
 // A limit of S3 for all parts but the last.
 constexpr uint64_t kMinPartSize = 5 * kMib;
@@ -50,10 +50,10 @@ constexpr char kUsage[] =
 
 Connection:
   --endpoint URL     http(s)://host[:port], or a comma-separated list
-  --profile NAME     AWS profile for credentials
-  --region NAME      signing region (default us-east-1)
+  --profile NAME     AWS profile for credentials, endpoint and region
+  --region NAME      signing region (default: AWS_REGION, that of the profile, or us-east-1)
   --insecure         skip TLS certificate checks
-Direction, not for check:
+Transfer, not for check:
   --transport T      rdma (default) or tcp. verbs3 never switches to TCP by itself.
   --threads N        worker threads, at most (default %d, or fewer if memory is short)
   --concurrency N    requests in flight per thread, at most (default 8 to 32: more for smaller

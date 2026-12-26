@@ -130,7 +130,7 @@ TEST(DefaultsAreThoseOfTheHelp) {
   EXPECT_EQ(options.verbosity, 0);
   const std::string help = Usage();
   for (const char* part : {"default 8, or fewer", "default 128M", "default 10",
-                           "default us-east-1", "default 0xffeeddcc"}) {
+                           "or us-east-1)", "default 0xffeeddcc"}) {
     EXPECT_CONTAINS(help, part);
   }
 }
