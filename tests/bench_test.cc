@@ -14,6 +14,7 @@
 #include "bench_report.h"
 #include "bench_source.h"
 #include "cpu_usage.h"
+#include "endpoint.h"
 #include "latency_histogram.h"
 #include "protocol.h"
 #include "s3_config.h"

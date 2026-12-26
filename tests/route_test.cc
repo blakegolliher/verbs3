@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "endpoint.h"
 #include "engine.h"
 #include "nic.h"
 #include "s3_config.h"

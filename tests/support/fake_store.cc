@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "endpoint.h"
 #include "file.h"
 #include "protocol.h"
 #include "s3_config.h"

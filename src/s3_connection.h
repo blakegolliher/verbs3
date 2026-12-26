@@ -13,6 +13,7 @@
 #include <string>
 
 #include "cancel.h"
+#include "endpoint.h"
 #include "s3_config.h"
 #include "s3_message.h"
 #include "signing.h"

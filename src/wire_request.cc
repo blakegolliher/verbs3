@@ -8,6 +8,7 @@
 #include <utility>
 #include <variant>
 
+#include "endpoint.h"
 #include "protocol.h"
 #include "s3_config.h"
 #include "s3_message.h"
