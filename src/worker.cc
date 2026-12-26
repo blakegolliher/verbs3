@@ -138,7 +138,8 @@ void Worker::Loop() {
   while (HasTasks() && !config_.run->stopped()) {
     HandleReturnedSlots();
     StartDueRetries();
-    if (!HandleFinishedRequests()) {
+    // After the last task there is nothing to wait for.
+    if (!HandleFinishedRequests() && HasTasks()) {
       WaitForEvents();
     }
   }

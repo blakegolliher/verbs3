@@ -3,6 +3,7 @@
 //
 // Where the engine says that the time of its slots went. Each test delays one
 // thing, and exactly that number has to grow.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -214,6 +215,37 @@ TEST(RunsDoNotAddUp) {
   EXPECT_GE(engine.Run(slow).slot_seconds.files, kTasks * kDelaySeconds);
   Uploads fast([](S3Connection& /*control*/) {});
   EXPECT_LT(engine.Run(fast).slot_seconds.files, kTasks * kDelaySeconds);
+}
+
+// Uploads with something to do on an I/O thread after each request.
+class UploadsWithDrain : public Uploads {
+ public:
+  UploadsWithDrain() : Uploads([](S3Connection& /*control*/) {}) {}
+
+  FinishAction Finish(Task& /*task*/, const S3Response& /*response*/,
+                      char* /*buffer*/) override {
+    return FinishAction::kDrain;
+  }
+  void Drain(Task& /*task*/, char* /*buffer*/,
+             S3Connection& /*control*/) override {}
+};
+
+// A worker that waits for events does that for 0.05 s. After its last task
+// there is nothing to wait for. A busy machine can make one run slow, but not
+// all.
+TEST(RunsEndWithTheirLastTask) {
+  const FakeStore store;
+  EngineConfig config;
+  config.buffer_plan.threads = 1;
+  config.buffer_plan.request_size = 100;
+  const S3Config s3 = store.Config();
+  Engine engine(&s3, config, nullptr);
+  double fastest = 1;
+  for (int i = 0; i < 20 && fastest >= 0.04; ++i) {
+    UploadsWithDrain source;
+    fastest = std::min(fastest, engine.Run(source).seconds);
+  }
+  EXPECT_LT(fastest, 0.04);
 }
 
 TEST(TextHasItsUnitAndDenominator) {
