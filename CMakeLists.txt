@@ -67,6 +67,7 @@ add_library(core STATIC
   src/protocol.cc
   src/range.cc
   src/rdma.cc
+  src/rdma_device.cc
   src/request_log.cc
   src/response_parser.cc
   src/route.cc
