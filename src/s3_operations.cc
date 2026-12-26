@@ -43,9 +43,8 @@ ListingPage GetListingPage(S3Connection& connection, const std::string& bucket,
   if (result.answer != Answer::kSuccess) {
     throw Error(result.error);
   }
-  const std::optional<std::string> other =
-      Contradiction(result.document, "Name", bucket);
-  if (other && !IsAccessPoint(bucket)) {
+  if (const std::optional<std::string> other =
+          OtherBucket(result.document, "Name", bucket)) {
     throw Error("the server listed the bucket '" + *other + "' instead");
   }
   return ParseListingPage(result.document);

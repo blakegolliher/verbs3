@@ -51,18 +51,13 @@ ControlResult RunControlRequest(S3Connection& connection,
 void ThrowIfCancelled(const S3Connection& connection,
                       const ControlResult& result);
 
-// Returns true if this is the alias of an access point. S3 answers with the
-// name of the bucket behind it, never with the alias that was asked for. No
-// bucket can have such a name:
-// https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html
-bool IsAccessPoint(const std::string& bucket);
-
-// Returns what else than `expected` the elements with this name contain, or
-// nothing. Not every server sends them, so they may be missing. Spaces matter,
-// because they can be a part of a key.
-std::optional<std::string> Contradiction(const XmlElement& answer,
-                                         std::string_view element,
-                                         const std::string& expected);
+// Returns the name of the bucket that an answer is about, if it isn't this one.
+// `element` is where the answer has it. Not every server sends it. This also
+// returns nothing if `bucket` is the alias of an access point, because S3
+// answers with the name of the bucket behind it.
+std::optional<std::string> OtherBucket(const XmlElement& answer,
+                                       std::string_view element,
+                                       const std::string& bucket);
 
 }  // namespace verbs3
 

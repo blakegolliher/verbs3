@@ -8,6 +8,7 @@
 #include <string>
 
 #include "buffer.h"
+#include "file.h"
 #include "memory_limits.h"
 #include "protocol.h"
 #include "util.h"

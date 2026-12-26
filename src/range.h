@@ -39,8 +39,9 @@ std::string RangeProblem(const ObjectRange& range, const S3Response& response,
                          Transport transport);
 // Does the same for the response to a request for a whole object. `object` is
 // what the server said about it before.
-std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
-                         Transport transport);
+std::string WholeDownloadProblem(const ObjectInfo& object,
+                                 const S3Response& response,
+                                 Transport transport);
 
 // Returns true if this value of an ETag header, together with If-Match, pins
 // one version of an object. It must be exactly one strong entity tag. A server

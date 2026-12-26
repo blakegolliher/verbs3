@@ -37,14 +37,14 @@ Session::Session(const Options& options)
   if (options.UsesRdma()) {
     RequireRdmaLibraries();
   }
-  FindNics();
+  ChooseNicsIfPossible();
   StayCloseTo(nics_);
   if (options.UsesRdma()) {
     rdma_ = OpenRdma(nics_, options.rdma_settings);
   }
 }
 
-void Session::FindNics() {
+void Session::ChooseNicsIfPossible() {
   try {
     ChooseNics();
   } catch (const Error&) {
@@ -52,7 +52,6 @@ void Session::FindNics() {
       throw;
     }
     // TCP works without them. Only the counters and the NUMA node stay unknown.
-    nics_.clear();
   }
 }
 

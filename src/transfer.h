@@ -21,12 +21,8 @@
 #include "s3_connection.h"
 #include "session.h"
 #include "source.h"
-#include "util.h"
 
 namespace verbs3 {
-
-// The size of one read or write call.
-inline constexpr uint64_t kDiskChunk = 1 * kMib;
 
 // How much there is to transfer, and in which pieces.
 struct Workload {

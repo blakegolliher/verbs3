@@ -52,6 +52,17 @@ void Judge(ControlResult& result, const std::string& expected_root) {
   result.error = "the server's answer is not a " + expected_root;
 }
 
+// Returns true if this is the alias of an access point. No bucket can have such
+// a name:
+// https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html
+bool IsAccessPoint(const std::string& bucket) {
+  constexpr std::string_view kReservedEndings[] = {
+      "-s3alias", "--op-s3", "--ol-s3", "--xa-s3", ".mrap"};
+  return std::any_of(
+      std::begin(kReservedEndings), std::end(kReservedEndings),
+      [&bucket](std::string_view ending) { return bucket.ends_with(ending); });
+}
+
 }  // namespace
 
 S3Request MakeRequest(const std::string& method, const std::string& bucket,
@@ -95,23 +106,11 @@ void ThrowIfCancelled(const S3Connection& connection,
   }
 }
 
-bool IsAccessPoint(const std::string& bucket) {
-  constexpr std::string_view kReservedEndings[] = {
-      "-s3alias", "--op-s3", "--ol-s3", "--xa-s3", ".mrap"};
-  return std::any_of(
-      std::begin(kReservedEndings), std::end(kReservedEndings),
-      [&bucket](std::string_view ending) { return bucket.ends_with(ending); });
-}
-
-std::optional<std::string> Contradiction(const XmlElement& answer,
-                                         std::string_view element,
-                                         const std::string& expected) {
-  for (const XmlElement& child : answer.children) {
-    if (child.name == element && child.text != expected) {
-      return child.text;
-    }
-  }
-  return std::nullopt;
+std::optional<std::string> OtherBucket(const XmlElement& answer,
+                                       std::string_view element,
+                                       const std::string& bucket) {
+  return IsAccessPoint(bucket) ? std::nullopt
+                               : Contradiction(answer, element, bucket);
 }
 
 }  // namespace verbs3

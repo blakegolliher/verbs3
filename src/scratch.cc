@@ -6,23 +6,10 @@
 #include <string>
 
 #include "s3_connection.h"
-#include "s3_message.h"
 #include "s3_operations.h"
 #include "util.h"
 
 namespace verbs3 {
-namespace {
-
-// Throws Error that says why the bucket can't be used. `status` is what S3
-// calls the state of its versioning.
-[[noreturn]] void ThrowVersioned(const std::string& bucket,
-                                 const std::string& status) {
-  throw Error("versioning is '" + status + "' for s3://" + bucket +
-              ", so the data of this test would stay there after its objects "
-              "are deleted. Use a bucket without versioning.");
-}
-
-}  // namespace
 
 void RequireUnversionedBucket(S3Connection& connection,
                               const std::string& bucket,
@@ -40,15 +27,16 @@ void RequireUnversionedBucket(S3Connection& connection,
           prefix.c_str());
       return;
     case Versioning::kEnabled:
-      ThrowVersioned(bucket, "Enabled");
+      RefuseVersionedBucket("versioning is 'Enabled' for s3://" + bucket);
     case Versioning::kSuspended:
-      ThrowVersioned(bucket, "Suspended");
+      RefuseVersionedBucket("versioning is 'Suspended' for s3://" + bucket);
   }
 }
 
-std::string CreatedVersion(const S3Response& response) {
-  return IsSuccessStatus(response.status) ? response.Header("x-amz-version-id")
-                                          : "";
+void RefuseVersionedBucket(const std::string& reason) {
+  throw Error(reason +
+              ", so the data of this test would stay there after its objects "
+              "are deleted. Use a bucket without versioning.");
 }
 
 }  // namespace verbs3

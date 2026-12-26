@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,11 +16,9 @@
 #include "file.h"
 #include "local_files.h"
 #include "multipart.h"
-#include "plan.h"
 #include "s3_connection.h"
 #include "s3_url.h"
 #include "source.h"
-#include "transfer.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -118,10 +115,9 @@ void FileUpload::CheckAfterUpload() const {
 bool FileUpload::EndPart(uint32_t part, const std::string& etag) {
   if (has_several_parts()) {
     if (etag.empty()) {
-      throw Error(StrFormat("the server stored part %" PRIu32
-                            " of s3://%s/%s, but sent no ETag, so the upload "
-                            "can't be completed",
-                            part + 1, bucket_.c_str(), key_.c_str()));
+      throw Error("the server stored part " + std::to_string(part + 1) +
+                  " of " + FormatS3Url(bucket_, key_) +
+                  ", but sent no ETag, so the upload can't be completed");
     }
     etags_[part] = etag;
   } else {

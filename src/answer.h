@@ -87,6 +87,12 @@ std::string RdmaProblem(const S3Response& response, Direction direction,
 std::string PayloadProblem(const S3Request& request,
                            const S3Response& response);
 
+// ---- What else it says ------------------------------------------------------
+
+// Returns the ID of the version that an upload created, also if the rest of the
+// answer got lost. That is an empty string in a bucket without versioning.
+std::string CreatedVersion(const S3Response& response);
+
 // ---- Another attempt? -------------------------------------------------------
 
 // Returns true if a data request that failed is worth another attempt. It isn't

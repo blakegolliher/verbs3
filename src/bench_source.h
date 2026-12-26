@@ -115,8 +115,6 @@ class BenchSource : public Source {
   uint64_t MarkOf(size_t object) const { return SpreadBits(seed_ ^ object); }
   // Puts the mark at both ends. There must be space for at least one.
   static void PutMark(char* data, size_t size, uint64_t mark);
-  // Returns true if the mark is at both ends.
-  static bool HasMark(const char* data, size_t size, uint64_t mark);
 
   bool Next(Task& task, char* buffer) override;
   void AttemptEnded(const Task& task, const S3Response& response) override;
@@ -145,6 +143,8 @@ class BenchSource : public Source {
 
   // Returns true if the current phase uploads.
   bool IsUpload() const { return direction_ == Direction::kUpload; }
+  // Returns true if the mark is at both ends.
+  static bool HasMark(const char* data, size_t size, uint64_t mark);
   // Returns why this successful request didn't move its object, for the user,
   // or an empty string.
   std::string DataProblem(const Task& task, const S3Response& response,

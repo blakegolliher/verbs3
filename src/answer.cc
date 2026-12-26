@@ -33,7 +33,7 @@ bool NamesVersion(const S3Request& request) {
 // deleted.
 bool KeepsVersion(const S3Response& response) {
   return response.Header("x-amz-delete-marker") == "true" ||
-         !response.Header("x-amz-version-id").empty();
+         !CreatedVersion(response).empty();
 }
 
 }  // namespace
@@ -187,6 +187,13 @@ std::string PayloadProblem(const S3Request& request,
                      http->size);
   }
   return "";
+}
+
+// ---- What else it says ------------------------------------------------------
+
+std::string CreatedVersion(const S3Response& response) {
+  return IsSuccessStatus(response.status) ? response.Header("x-amz-version-id")
+                                          : "";
 }
 
 // ---- Another attempt? -------------------------------------------------------

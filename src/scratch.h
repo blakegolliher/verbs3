@@ -10,7 +10,6 @@
 #include <string>
 
 #include "s3_connection.h"
-#include "s3_message.h"
 
 namespace verbs3 {
 
@@ -23,9 +22,9 @@ void RequireUnversionedBucket(S3Connection& connection,
                               const std::string& bucket,
                               const std::string& prefix);
 
-// Returns the ID of the version that an upload created, also if the rest of the
-// answer got lost. That is an empty string in a bucket without versioning.
-std::string CreatedVersion(const S3Response& response);
+// Throws Error that says why such a bucket can't be used. `reason` is how
+// verbs3 knows that it keeps old versions.
+[[noreturn]] void RefuseVersionedBucket(const std::string& reason);
 
 // A server can finish an upload after its connection is gone, and store the
 // object again that was just deleted. So whoever deletes the object of an

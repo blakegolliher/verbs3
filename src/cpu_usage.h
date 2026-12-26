@@ -61,6 +61,8 @@ class CpuSampler {
              const std::function<double()>& end);
   CpuSampler(const CpuSampler&) = delete;
   CpuSampler& operator=(const CpuSampler&) = delete;
+  // Also waits for the second moment.
+  ~CpuSampler() = default;
 
   // Waits for the second moment, and returns the cores that were busy, or
   // nothing if the system doesn't tell. Call this only once.

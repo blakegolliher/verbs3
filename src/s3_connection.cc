@@ -64,6 +64,26 @@ void CheckPayload(const S3Request& request) {
   }
 }
 
+// Returns the head of a request or response without the parts that would allow
+// to replay or forge a request.
+std::string WithoutSecrets(const std::string& head) {
+  std::string output;
+  size_t start = 0;
+  while (start < head.size()) {
+    // Without a line end, the rest is the last line.
+    const size_t end = std::min(head.find('\n', start), head.size() - 1) + 1;
+    std::string line = head.substr(start, end - start);
+    for (const char* secret : {"authorization:", "x-amz-security-token:"}) {
+      if (ToLower(line).starts_with(secret)) {
+        line = std::string(secret) + " [removed]\r\n";
+      }
+    }
+    output += line;
+    start = end;
+  }
+  return output;
+}
+
 }  // namespace
 
 // ---- Setting up -------------------------------------------------------------

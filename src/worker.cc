@@ -223,7 +223,7 @@ void Worker::DetachRunningRequests() noexcept {
       continue;
     }
     if (slot->connection->sent()) {
-      slot->task.unclear = true;
+      slot->is_unclear = true;
       config_.run->Contain(
           [&] { source_->AttemptEnded(slot->task, S3Response()); });
     }
@@ -247,10 +247,11 @@ void Worker::GiveUpTasks() noexcept {
   for (const auto& slot : slots_) {
     Enter(*slot, SlotState::kIdle);
     config_.run->Contain([&] { slot->buffer.RetireIfExposed(); });
-    if (slot->task.unclear) {
+    if (slot->is_unclear) {
       config_.run->Contain([&] { source_->Abandoned(slot->task); });
     }
     slot->task = {};  // The next run has nothing to do with it.
+    slot->is_unclear = false;
   }
 }
 
@@ -265,6 +266,7 @@ void Worker::Enter(Slot& slot, SlotState state) {
 void Worker::Begin(Slot& slot) {
   slot.task = {};
   slot.failures = 0;
+  slot.is_unclear = false;
   if (config_.run->stopped()) {
     return;
   }
@@ -356,8 +358,8 @@ std::optional<Worker::FinishedRequest> Worker::NextFinished() {
 
 Worker::Outcome Worker::TakeAnswer(const FinishedRequest& finished) {
   Slot& slot = *finished.slot;
-  Task& task = slot.task;
-  const bool was_unclear = std::exchange(task.unclear, true);
+  const Task& task = slot.task;
+  const bool was_unclear = std::exchange(slot.is_unclear, true);
   CheckMulti(curl_multi_remove_handle(multi_.get(), slot.connection->handle()),
              "end a request");
   Enter(slot, SlotState::kIdle);
@@ -378,11 +380,11 @@ Worker::Outcome Worker::TakeAnswer(const FinishedRequest& finished) {
   if (outcome.problem.empty()) {
     // The server says that it is done, and all of the data is there.
     slot.buffer.EndExposure();
-    task.unclear = false;
+    slot.is_unclear = false;
   } else {
-    // After a success, only the data didn't arrive completely.
-    task.unclear = was_unclear || response.HasSuccessStatus() ||
-                   Classify(response) == Answer::kUnclear;
+    // After a 2xx, the server did act, but the data or the proof is incomplete.
+    slot.is_unclear = was_unclear || response.HasSuccessStatus() ||
+                      Classify(response) == Answer::kUnclear;
     outcome.problem = Describe(task) + ": " + outcome.problem;
   }
   return outcome;

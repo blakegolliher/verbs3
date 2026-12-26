@@ -295,6 +295,17 @@ std::string RepetitionProblem(const XmlElement& element,
   return "";
 }
 
+std::optional<std::string> Contradiction(const XmlElement& element,
+                                         std::string_view child_name,
+                                         const std::string& expected) {
+  for (const XmlElement& child : element.children) {
+    if (child.name == child_name && child.text != expected) {
+      return child.text;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<XmlElement> ParseXml(std::string_view document) {
   return XmlParser(document).Parse();
 }

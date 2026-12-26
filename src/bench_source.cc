@@ -92,6 +92,9 @@ PhaseCounts BenchSource::Counts() const {
 }
 
 size_t BenchSource::unknown_versions() const {
+  if (versions_.empty()) {
+    return 0;
+  }
   size_t sum = in_doubt_.size();
   for (const SlotCounts& slot : counts_) {
     sum += slot.uploads_without_version;
@@ -156,10 +159,8 @@ FinishAction BenchSource::Finish(Task& task, const S3Response& response,
                                  char* buffer) {
   const double time = clock_();
   if (IsUpload() && !CreatedVersion(response).empty()) {
-    throw Error("s3://" + url_.bucket +
-                " keeps old versions of its objects, so the data of a "
-                "benchmark would stay there after its objects are deleted. Use "
-                "a bucket without versioning.");
+    RefuseVersionedBucket("s3://" + url_.bucket +
+                          " keeps old versions of its objects");
   }
   const std::string problem = DataProblem(task, response, buffer);
   if (!problem.empty()) {
@@ -186,7 +187,7 @@ std::string BenchSource::DataProblem(const Task& task,
   const Transport transport =
       UsesRdma(task.request) ? Transport::kRdma : Transport::kTcp;
   return FirstNonEmpty(
-      {WholeProblem(object, response, transport),
+      {WholeDownloadProblem(object, response, transport),
        has_mark ? "" : "reported success, but delivered the wrong data"});
 }
 

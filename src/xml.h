@@ -36,6 +36,12 @@ struct XmlElement {
 std::string RepetitionProblem(const XmlElement& element,
                               std::initializer_list<std::string_view> names);
 
+// Returns the raw text of the first child with this name that has another one
+// than `expected`, or nothing. So a missing child is no contradiction.
+std::optional<std::string> Contradiction(const XmlElement& element,
+                                         std::string_view child_name,
+                                         const std::string& expected);
+
 // Returns the root element, or nothing unless the whole document is there and
 // well-formed.
 std::optional<XmlElement> ParseXml(std::string_view document);

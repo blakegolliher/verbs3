@@ -50,7 +50,7 @@ class Session {
   // Fills in nics_, Path::nic and Path::source. Throws Error.
   void ChooseNics();
   // Does the same, but goes on without NICs if TCP doesn't need them.
-  void FindNics();
+  void ChooseNicsIfPossible();
 
   const Options options_;
   S3Config s3_;

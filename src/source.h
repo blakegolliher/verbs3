@@ -35,9 +35,6 @@ struct Task {
   // How often the request is sent at most, if it fails for a reason that may
   // pass.
   int max_attempts = kMaxAttempts;
-  // Set by the engine: no attempt succeeded, but after one of them the server
-  // may have done what the task asks for, completely or not.
-  bool unclear = false;
 };
 
 // What has to happen after a request that succeeded.
@@ -80,12 +77,12 @@ class Source {
   virtual ~Source() = default;
 
   // Returns false if no task has a payload. Such work can be done even if
+  // memory is short, and `buffer` may be null everywhere.
+  virtual bool UsesBuffers() const { return true; }
+
   // In all of these, `buffer` is the memory of the task. It is aligned to
   // kDiskBlock, also at its end, so a source may use it up to the end of the
   // last block that the task touches. Direct I/O needs that.
-
-  // memory is short, and `buffer` may be null everywhere.
-  virtual bool UsesBuffers() const { return true; }
 
   // Fills in the next task. Returns false if there is nothing left to do.
   virtual bool Next(Task& task, char* buffer) = 0;

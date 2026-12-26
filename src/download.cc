@@ -226,7 +226,7 @@ FinishAction DownloadSource::Finish(Task& task, const S3Response& response,
       UsesRdma(task.request) ? Transport::kRdma : Transport::kTcp;
   const std::string problem =
       has_several_parts() ? RangeProblem(RangeOf(task), response, transport)
-                          : WholeProblem(object_, response, transport);
+                          : WholeDownloadProblem(object_, response, transport);
   if (!problem.empty()) {
     throw Error("GET " + FormatS3Url(url_.bucket, url_.key) + ": " + problem);
   }

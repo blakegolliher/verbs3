@@ -14,6 +14,7 @@
 #include "cancel.h"
 #include "counters.h"
 #include "engine.h"
+#include "file.h"
 #include "options.h"
 #include "plan.h"
 #include "progress.h"

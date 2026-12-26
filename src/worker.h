@@ -132,6 +132,9 @@ class Worker {
     SlotState state = SlotState::kIdle;
     // How many attempts of the request have failed.
     int failures = 0;
+    // True if no attempt succeeded, but after one of them the server may have
+    // done what the task asks for, completely or not.
+    bool is_unclear = false;
     // When the last kBackoff began, and when it ends: times of Now().
     double backoff_since = 0;
     double retry_at = 0;

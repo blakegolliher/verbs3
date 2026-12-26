@@ -9,10 +9,13 @@
 #include <dirent.h>
 #include <sys/types.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "util.h"
 
 namespace verbs3 {
 
@@ -51,6 +54,13 @@ class FileDescriptor {
 // why.
 FileDescriptor OpenAt(int directory, const std::string& name, int flags,
                       mode_t mode = 0);
+
+// Direct disk I/O takes only memory, sizes and offsets that are aligned to
+// this.
+inline constexpr uint64_t kDiskBlock = 4096;
+// The most that one call reads or writes, so that Ctrl-C doesn't have to wait
+// long.
+inline constexpr uint64_t kDiskChunk = 1 * kMib;
 
 // Makes reads and writes bypass the page cache, if the filesystem can do that.
 // They need aligned memory and offsets from then on. `path` is for the error

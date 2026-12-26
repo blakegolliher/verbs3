@@ -16,8 +16,6 @@
 namespace verbs3 {
 
 inline constexpr int kDefaultThreads = 8;
-// Direct disk I/O takes only memory and offsets that are aligned to this.
-inline constexpr uint64_t kDiskBlock = 4096;
 // A limit of S3 for one object.
 inline constexpr uint64_t kMaxParts = 10000;
 

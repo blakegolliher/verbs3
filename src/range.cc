@@ -96,8 +96,9 @@ std::string RangeProblem(const ObjectRange& range, const S3Response& response,
   return "";
 }
 
-std::string WholeProblem(const ObjectInfo& object, const S3Response& response,
-                         Transport transport) {
+std::string WholeDownloadProblem(const ObjectInfo& object,
+                                 const S3Response& response,
+                                 Transport transport) {
   // One response is always one version. This only matters because the size of
   // that version was looked up before.
   const std::string etag = response.Header("etag");

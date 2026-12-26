@@ -48,8 +48,8 @@ std::string CompletionDocument(const std::vector<std::string>& etags) {
 std::string IdentityProblem(const XmlElement& document,
                             const std::string& bucket, const std::string& key) {
   std::optional<std::string> other = Contradiction(document, "Key", key);
-  if (!other && !IsAccessPoint(bucket)) {
-    other = Contradiction(document, "Bucket", bucket);
+  if (!other) {
+    other = OtherBucket(document, "Bucket", bucket);
   }
   return other ? "the server's answer is about '" + *other + "' instead" : "";
 }
@@ -79,7 +79,9 @@ std::string CompletionDoubt(const ControlResult& result,
   // Then an earlier attempt may have completed the upload, so it is gone.
   const bool gone_after_retry =
       result.response.status == kHttpNotFound && result.attempts > 1;
-  if (!gone_after_retry && (!result.any_unclear || ProvesIncomplete(result))) {
+  const bool certainly_failed =
+      !gone_after_retry && (!result.any_unclear || ProvesIncomplete(result));
+  if (certainly_failed) {
     throw Error("cannot complete the multipart upload of " +
                 FormatS3Url(bucket, key) + ": " + result.error);
   }

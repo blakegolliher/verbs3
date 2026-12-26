@@ -26,10 +26,6 @@ void AddHeadLine(const std::string& line, bool keeps_head,
 bool AddBodyPiece(const S3Request& request, const char* data, size_t size,
                   S3Response& response);
 
-// Returns the head of a request or response without the parts that would allow
-// to replay or forge a request.
-std::string WithoutSecrets(const std::string& head);
-
 }  // namespace verbs3
 
 #endif  // VERBS3_RESPONSE_PARSER_H_
