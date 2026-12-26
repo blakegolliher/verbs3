@@ -113,7 +113,7 @@ VersioningStatus GetVersioningStatus(S3Connection& connection,
     return {.status = std::nullopt, .problem = result.error};
   }
   // There is none if it was never enabled.
-  const std::string status = result.document.Value("Status");
+  const std::string status = result.document.TrimmedChildText("Status");
   if (status.empty() || status == "Enabled" || status == "Suspended") {
     return {.status = status, .problem = ""};
   }

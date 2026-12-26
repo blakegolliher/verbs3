@@ -484,6 +484,38 @@ class Listings(SyncTest):
         self.answer(page=self.PAGE.replace("<Key>x/file</Key>", ""))
         self.assert_refused("without a name")
 
+    def test_two_values_for_one_field(self):
+        """Tests both orders, because the first one could win, or the last."""
+        entry = (("Key", "x/file", "x/other"), ("Size", "4", "3"),
+                 ("LastModified", "{date}", "2001-01-01T00:00:00Z"))
+        for name, right, wrong in entry:
+            one = f"<{name}>{right}</{name}>".replace("4", "{size}")
+            other = f"<{name}>{wrong}</{name}>"
+            self.assertIn(one, self.PAGE)
+            for both in (one + other, other + one, one + one):
+                with self.subTest(both):
+                    self.answer(page=self.PAGE.replace(one, both))
+                    self.assert_refused(f"more than one <{name}>")
+        for more in ("<IsTruncated>true</IsTruncated>",
+                     "<EncodingType>url</EncodingType><EncodingType/>",
+                     "<NextContinuationToken>a</NextContinuationToken>" * 2):
+            with self.subTest(more):
+                self.answer(more=more + self.LAST)
+                name = re.match("<([A-Za-z]+)>", more)[1]
+                self.assert_refused(f"more than one <{name}>")
+
+    def test_spaces_belong_to_the_token(self):
+        """Tests a store whose tokens are its keys. Nobody else reads them."""
+        for name in (" a", "b ", " "):
+            self.file(name)
+        self.store.page_size = 1
+        self.assert_succeeded(self.sync())
+        tokens = {
+            r.query["continuation-token"]
+            for r in self.store.sent("GET", "continuation-token")
+        }
+        self.assertEqual(tokens, {"x/ ", "x/ a"})
+
     def test_wrong_size_after_the_upload(self):
         self.answer(size="3")
         self.file("file")

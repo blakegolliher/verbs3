@@ -13,39 +13,58 @@
 namespace verbs3 {
 namespace {
 
-// Returns the text of this child of the root element.
-std::string Value(const std::string& document, const char* child) {
+// Returns the text of this child of the root element, without spaces around it.
+std::string TextIn(const std::string& document, const char* child) {
   const std::optional<XmlElement> root = ParseXml(document);
-  return root ? root->Value(child) : "(broken)";
+  return root ? root->TrimmedChildText(child) : "(broken)";
 }
 
 TEST(ElementsAreFoundWhateverTheirPrefix) {
-  EXPECT_EQ(Value("<A><Code>NoSuchKey</Code></A>", "Code"), "NoSuchKey");
-  EXPECT_EQ(Value("<A xmlns='u'><Code>x</Code></A>", "Code"), "x");
+  EXPECT_EQ(TextIn("<A><Code>NoSuchKey</Code></A>", "Code"), "NoSuchKey");
+  EXPECT_EQ(TextIn("<A xmlns='u'><Code>x</Code></A>", "Code"), "x");
   EXPECT_EQ(
-      Value("<s:A xmlns:s=\"u\" a = 'b>' ><s:Code >x</s:Code ></s:A>", "Code"),
+      TextIn("<s:A xmlns:s=\"u\" a = 'b>' ><s:Code >x</s:Code ></s:A>", "Code"),
       "x");
-  EXPECT_EQ(Value("<A><KeyCount>1</KeyCount><Key>k</Key></A>", "Key"), "k");
-  EXPECT_EQ(Value("<A><B><Code>inner</Code></B></A>", "Code"), "");
-  EXPECT_EQ(Value("<A><Code/><Code>second</Code></A>", "Code"), "");
+  EXPECT_EQ(TextIn("<A><KeyCount>1</KeyCount><Key>k</Key></A>", "Key"), "k");
+  EXPECT_EQ(TextIn("<A><B><Code>inner</Code></B></A>", "Code"), "");
+  EXPECT_EQ(TextIn("<A><Code/><Code>second</Code></A>", "Code"), "");
   EXPECT_EQ(ParseXml("<x:Name/>")->name, "Name");
 }
 
 TEST(WhatSurroundsTheRootIsSkipped) {
-  EXPECT_EQ(Value("\xef\xbb\xbf<?xml version=\"1.0\"?>\n<!-- <A> --><A><B>x</B>"
-                  "</A>\n<!-- end -->\n",
-                  "B"),
-            "x");
-  EXPECT_EQ(Value("  \r\n <?xml version=\"1.0\"?> <A><B> x\n</B></A>", "B"),
+  EXPECT_EQ(
+      TextIn("\xef\xbb\xbf<?xml version=\"1.0\"?>\n<!-- <A> --><A><B>x</B>"
+             "</A>\n<!-- end -->\n",
+             "B"),
+      "x");
+  EXPECT_EQ(TextIn("  \r\n <?xml version=\"1.0\"?> <A><B> x\n</B></A>", "B"),
             "x");
 }
 
 TEST(TextIsDecoded) {
-  EXPECT_EQ(Value("<A><B>&lt;a&gt; &amp;amp; &quot;&apos;</B></A>", "B"),
+  EXPECT_EQ(TextIn("<A><B>&lt;a&gt; &amp;amp; &quot;&apos;</B></A>", "B"),
             "<a> &amp; \"'");
-  EXPECT_EQ(Value("<A><B>&#65;&#x42;&#xe9;&#x20AC;&#x1F600;</B></A>", "B"),
+  EXPECT_EQ(TextIn("<A><B>&#65;&#x42;&#xe9;&#x20AC;&#x1F600;</B></A>", "B"),
             "AB\u00e9\u20ac\U0001F600");
-  EXPECT_EQ(Value("<A><B>1<![CDATA[<&]]>2<!-- 3 -->4</B></A>", "B"), "1<&24");
+  EXPECT_EQ(TextIn("<A><B>1<![CDATA[<&]]>2<!-- 3 -->4</B></A>", "B"), "1<&24");
+}
+
+TEST(OnlyTheRawTextHasAllSpaces) {
+  const XmlElement root =
+      ParseXml("<A><B> x&#32;\n</B><B>y</B><C> </C></A>").value();
+  EXPECT_EQ(root.RawChildText("B"), " x \n");
+  EXPECT_EQ(root.TrimmedChildText("B"), "x");
+  EXPECT_EQ(root.RawChildText("C"), " ");
+  EXPECT_EQ(root.TrimmedChildText("C"), "");
+  EXPECT_EQ(root.RawChildText("D"), "");
+  EXPECT_EQ(root.TrimmedChildText("D"), "");
+}
+
+TEST(RepeatedChildrenAreNamed) {
+  const XmlElement root = ParseXml("<A><B/><s:C/><C>x</C><D/></A>").value();
+  EXPECT_EQ(RepetitionProblem(root, {"B", "D", "E"}), "");
+  EXPECT_EQ(RepetitionProblem(root, {"B", "C"}),
+            "there is more than one <C> in <A>");
 }
 
 constexpr const char* kBrokenDocuments[] = {"",

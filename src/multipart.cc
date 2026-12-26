@@ -88,7 +88,7 @@ std::string CreateUpload(S3Connection& connection, const std::string& bucket,
         "empty unfinished upload may be left in the bucket.\n",
         FormatS3Url(bucket, key).c_str());
   }
-  const std::string id = result.document.Value("UploadId");
+  const std::string id = result.document.TrimmedChildText("UploadId");
   if (result.answer != Answer::kSuccess || id.empty()) {
     throw Error(
         "cannot start a multipart upload of " + FormatS3Url(bucket, key) +

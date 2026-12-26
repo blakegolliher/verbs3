@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -94,29 +95,33 @@ std::optional<time_t> ParseTime(std::string_view text) {
   return time.time_since_epoch().count();
 }
 
-// Returns the text of a child, with all of its spaces, or "" without a child.
-std::string RawValue(const XmlElement& element, std::string_view child_name) {
-  const XmlElement* const child = element.Child(child_name);
-  return child != nullptr ? child->text : "";
+// Throws Error if the element has several children with one of these names.
+void RequireSingle(const XmlElement& element,
+                   std::initializer_list<std::string_view> names) {
+  const std::string problem = RepetitionProblem(element, names);
+  if (!problem.empty()) {
+    throw Error(problem);
+  }
 }
 
 // Reads a <Contents> element. Throws Error.
 ListedObject ParseListedObject(const XmlElement& item, bool is_encoded) {
-  const std::string name = RawValue(item, "Key");  // A key can end in spaces.
+  RequireSingle(item, {"Key", "Size", "LastModified"});
+  const std::string name = item.RawChildText("Key");
   if (name.empty()) {
     throw Error("there is an object without a name");
   }
   ListedObject object;
   object.key = is_encoded ? UrlDecode(name) : name;
 
-  const std::string stated_size = RawValue(item, "Size");
+  const std::string stated_size = item.RawChildText("Size");
   const std::optional<uint64_t> size = ParseUint64(stated_size);
   if (!size) {
     throw Error("the size of " + object.key + " is '" + stated_size + "'");
   }
   object.size = *size;
 
-  const std::string stated_time = item.Value("LastModified");
+  const std::string stated_time = item.TrimmedChildText("LastModified");
   const std::optional<time_t> modified = ParseTime(stated_time);
   if (!modified) {
     throw Error("the date of " + object.key + " is '" + stated_time + "'");
@@ -128,19 +133,20 @@ ListedObject ParseListedObject(const XmlElement& item, bool is_encoded) {
 }  // namespace
 
 ListingPage ParseListingPage(const XmlElement& root) {
+  RequireSingle(root, {"EncodingType", "IsTruncated", "NextContinuationToken"});
   ListingPage page;
-  const bool is_encoded = root.Value("EncodingType") == "url";
+  const bool is_encoded = root.TrimmedChildText("EncodingType") == "url";
   for (const XmlElement& item : root.children) {
     if (item.name == "Contents") {
       page.objects.push_back(ParseListedObject(item, is_encoded));
     }
   }
-  const std::string has_more = root.Value("IsTruncated");
+  const std::string has_more = root.TrimmedChildText("IsTruncated");
   if (has_more != "true" && has_more != "false") {
     throw Error("the server doesn't say whether there are more objects");
   }
   if (has_more == "true") {
-    page.next_token = root.Value("NextContinuationToken");
+    page.next_token = root.RawChildText("NextContinuationToken");
     if (page.next_token.empty()) {
       throw Error(
           "there are more objects, but the server doesn't say how to get them");

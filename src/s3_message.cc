@@ -39,7 +39,8 @@ std::optional<ServerError> ParseServerError(const std::string& body) {
   if (!root || root->name != "Error") {
     return std::nullopt;
   }
-  return ServerError{root->Value("Code"), root->Value("Message")};
+  return ServerError{root->TrimmedChildText("Code"),
+                     root->TrimmedChildText("Message")};
 }
 
 std::string S3Response::Header(const std::string& name) const {
