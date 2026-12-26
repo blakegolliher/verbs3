@@ -10,11 +10,12 @@
 #include <ctime>
 #include <string>
 
+#include "answer.h"
 #include "listing.h"
+#include "multipart.h"
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
-#include "s3_operations.h"
 #include "support/fake_store.h"
 #include "support/testing.h"
 #include "xml.h"

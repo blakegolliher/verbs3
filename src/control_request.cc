@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Blake Golliher (github.com/blakegolliher)
+#include "control_request.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "answer.h"
+#include "cancel.h"
+#include "s3_connection.h"
+#include "s3_message.h"
+#include "s3_url.h"
+#include "xml.h"
+
+namespace verbs3 {
+namespace {
+
+// Fills in what the response means: the answer, the error and the document.
+// This is the only place that decides whether a control request succeeded.
+void Judge(ControlResult& result, const std::string& expected_root) {
+  const S3Response& response = result.response;
+  result.answer = Classify(response);
+  result.error = response.ErrorText();
+  if (result.answer != Answer::kSuccess || expected_root.empty()) {
+    return;
+  }
+  std::optional<XmlElement> root = ParseXml(response.body);
+  if (root && root->name == expected_root) {
+    result.document = std::move(*root);
+    return;
+  }
+  // S3 may notice an error only after it sent the status.
+  if (const std::optional<ServerError> stated =
+          ParseServerError(response.body)) {
+    result.answer = IsTransient(stated->code) ? Answer::kTransientError
+                                              : Answer::kPermanentError;
+    result.error = stated->Text();
+    return;
+  }
+  result.answer = Answer::kUnclear;
+  result.error = "the server's answer is not a " + expected_root;
+}
+
+}  // namespace
+
+S3Request MakeRequest(const std::string& method, const std::string& bucket,
+                      const std::string& key) {
+  S3Request request;
+  request.method = method;
+  request.bucket = bucket;
+  request.key = key;
+  return request;
+}
+
+ControlResult RunControlRequest(S3Connection& connection,
+                                const S3Request& request,
+                                const std::string& expected_root) {
+  ControlResult result;
+  result.error = "cancelled";
+  while (!connection.Cancelled()) {
+    result.response = connection.Run(request);
+    ++result.attempts;
+    Judge(result, expected_root);
+    const bool is_unclear = result.answer == Answer::kUnclear;
+    result.unclear = result.unclear || is_unclear;
+    const bool can_help =
+        is_unclear || result.answer == Answer::kTransientError;
+    if (!can_help || result.attempts == kMaxAttempts ||
+        connection.Cancelled()) {
+      break;
+    }
+    if (connection.IsVerbose()) {
+      std::fprintf(stderr, "retrying %s %s: %s\n", request.method.c_str(),
+                   FormatS3Url(request.bucket, request.key).c_str(),
+                   result.error.c_str());
+    }
+    connection.Pause(RetryDelay(result.attempts));
+  }
+  return result;
+}
+
+void ThrowIfCancelled(const S3Connection& connection,
+                      const ControlResult& result) {
+  if (result.answer != Answer::kSuccess && connection.Cancelled()) {
+    throw Interrupted();
+  }
+}
+
+bool IsAccessPoint(const std::string& bucket) {
+  constexpr std::string_view kReservedEndings[] = {
+      "-s3alias", "--op-s3", "--ol-s3", "--xa-s3", ".mrap"};
+  return std::any_of(
+      std::begin(kReservedEndings), std::end(kReservedEndings),
+      [&bucket](std::string_view ending) { return bucket.ends_with(ending); });
+}
+
+std::optional<std::string> Contradiction(const XmlElement& answer,
+                                         std::string_view element,
+                                         const std::string& expected) {
+  for (const XmlElement& child : answer.children) {
+    if (child.name == element && child.text != expected) {
+      return child.text;
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace verbs3

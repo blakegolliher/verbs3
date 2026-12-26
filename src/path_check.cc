@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "answer.h"
 #include "buffer.h"
 #include "cancel.h"
 #include "counters.h"

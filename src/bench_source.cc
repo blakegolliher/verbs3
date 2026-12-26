@@ -11,8 +11,8 @@
 #include <mutex>
 #include <string>
 
+#include "answer.h"
 #include "s3_message.h"
-#include "s3_operations.h"
 #include "s3_url.h"
 #include "scratch.h"
 #include "source.h"

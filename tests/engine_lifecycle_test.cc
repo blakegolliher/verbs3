@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "answer.h"
 #include "cancel.h"
 #include "engine.h"
 #include "protocol.h"
@@ -24,7 +25,6 @@
 #include "s3_config.h"
 #include "s3_connection.h"
 #include "s3_message.h"
-#include "s3_operations.h"
 #include "source.h"
 #include "support/fake_nic.h"
 #include "support/fake_store.h"

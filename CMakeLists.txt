@@ -32,6 +32,7 @@ endif()
 find_path(VERBS_INCLUDE infiniband/mlx5dv.h REQUIRED)
 
 add_library(core STATIC
+  src/answer.cc
   src/arrival.cc
   src/bench.cc
   src/bench_cleanup.cc
@@ -40,6 +41,7 @@ add_library(core STATIC
   src/buffer.cc
   src/cancel.cc
   src/check.cc
+  src/control_request.cc
   src/counters.cc
   src/cp.cc
   src/cpu_usage.cc
@@ -51,6 +53,7 @@ add_library(core STATIC
   src/listing.cc
   src/local_files.cc
   src/memory_limits.cc
+  src/multipart.cc
   src/nic.cc
   src/options.cc
   src/path_check.cc

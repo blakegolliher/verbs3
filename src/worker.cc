@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include "answer.h"
 #include "cancel.h"
 #include "io_pool.h"
 #include "protocol.h"
@@ -20,7 +21,6 @@
 #include "run_stats.h"
 #include "s3_connection.h"
 #include "s3_message.h"
-#include "s3_operations.h"
 #include "slot_buffer.h"
 #include "source.h"
 #include "util.h"
