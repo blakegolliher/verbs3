@@ -54,7 +54,8 @@ almost every error ends the command. So verbs3 uses them, with these rules:
 - No destructor throws. What has to be released has an owner whose destructor does that.
 - `noexcept` marks functions that an exception must not leave, because a thread, a C library or a cleanup is behind
   them. The guide wants it mainly for speed.
-- `main()` catches everything, and turns it into a message and an exit code.
+- `main()` installs the signal handlers, and then turns every `std::exception` into a message and an exit code. The
+  code throws nothing else.
 
 ### Smaller exceptions
 
