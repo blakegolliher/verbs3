@@ -27,6 +27,10 @@ bool UsesRdma(const S3Request& request) {
   return std::holds_alternative<RdmaTransfer>(request.payload);
 }
 
+bool HasBody(const S3Request& request) {
+  return request.method == "PUT" || request.method == "POST";
+}
+
 std::string ServerError::Text() const {
   const std::string name = code.empty() ? "an error without a code" : code;
   return message.empty() ? name : name + ": " + message;

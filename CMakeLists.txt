@@ -66,6 +66,7 @@ add_library(core STATIC
   src/range.cc
   src/rdma.cc
   src/request_log.cc
+  src/response_parser.cc
   src/route.cc
   src/run_state.cc
   src/run_stats.cc
@@ -83,6 +84,7 @@ add_library(core STATIC
   src/upload.cc
   src/util.cc
   src/verbs_loader.cc
+  src/wire_request.cc
   src/worker.cc
   src/xml.cc)
 target_compile_options(core PRIVATE ${WARNINGS})

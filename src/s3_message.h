@@ -87,6 +87,9 @@ constexpr bool IsSuccessStatus(int status) { return status / 100 == 2; }
 // Returns true if the payload moves by RDMA.
 bool UsesRdma(const S3Request& request);
 
+// Returns true if the method is one with an HTTP body. It may be empty.
+bool HasBody(const S3Request& request);
+
 // What one of S3's error documents says. Either can be empty.
 struct ServerError {
   std::string code;

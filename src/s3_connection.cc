@@ -8,18 +8,17 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
-#include <ctime>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
 
-#include "protocol.h"
+#include "response_parser.h"
 #include "s3_config.h"
 #include "s3_message.h"
-#include "signing.h"
 #include "util.h"
+#include "wire_request.h"
 
 namespace verbs3 {
 namespace {
@@ -34,9 +33,6 @@ constexpr CurlLong kConnectTimeoutSeconds = 5;
 // cancelled.
 constexpr double kCancelGraceSeconds = 3;
 
-// The most of a body that is hashed for the signature.
-constexpr size_t kMaxHashedBytes = kMib;
-
 // Older versions of libcurl tell only the debug callback about a request, and
 // only once it is sent. So OnSend() can't stop the second one there, but
 // Finish() still discards the answer.
@@ -45,11 +41,6 @@ constexpr bool kDebugCountsSends = false;
 #else
 constexpr bool kDebugCountsSends = true;
 #endif
-
-// Returns true for the methods that have a body. It may be empty.
-bool HasBody(const S3Request& request) {
-  return request.method == "PUT" || request.method == "POST";
-}
 
 // Throws Error if the method can't carry the payload. libcurl would leave it
 // out, or put it where nobody looks for it.
@@ -71,58 +62,6 @@ void CheckPayload(const S3Request& request) {
   if (!is_possible) {
     throw Error("a " + method + " request can't carry this payload");
   }
-}
-
-// Returns the time in the form that x-amz-date needs.
-std::string CurrentTime() {
-  const std::time_t now = std::time(nullptr);
-  std::tm utc = {};
-  gmtime_r(&now, &utc);
-  char text[sizeof("20261231T235959Z")];
-  std::strftime(text, sizeof(text), "%Y%m%dT%H%M%SZ", &utc);
-  return text;
-}
-
-// Returns the hash of the body, or the text that says that there is none.
-// Hashing a large body would make TCP look slower than it is, and RDMA moves
-// data that isn't in the body.
-std::string ContentHash(const Payload& payload) {
-  const auto* const upload = std::get_if<HttpUpload>(&payload);
-  const size_t size = upload != nullptr ? upload->size : 0;
-  if (std::holds_alternative<RdmaTransfer>(payload) || size > kMaxHashedBytes) {
-    return "UNSIGNED-PAYLOAD";
-  }
-  return Sha256Hex(size == 0 ? "" : upload->data, size);
-}
-
-// Returns the head of a request or response without the parts that would allow
-// to replay or forge a request.
-std::string WithoutSecrets(const std::string& head) {
-  std::string output;
-  size_t start = 0;
-  while (start < head.size()) {
-    // Without a line end, the rest is the last line.
-    const size_t end = std::min(head.find('\n', start), head.size() - 1) + 1;
-    std::string line = head.substr(start, end - start);
-    for (const char* secret : {"authorization:", "x-amz-security-token:"}) {
-      if (ToLower(line).starts_with(secret)) {
-        line = std::string(secret) + " [removed]\r\n";
-      }
-    }
-    output += line;
-    start = end;
-  }
-  return output;
-}
-
-// Returns the number in a line like "HTTP/1.1 200 OK", or 0 if there is none.
-int ParseStatusLine(const std::string& line) {
-  constexpr size_t kDigits = 3;
-  const size_t space = line.find(' ');
-  if (space == std::string::npos) {
-    return 0;
-  }
-  return ParseInt(line.substr(space + 1, kDigits), 100, 999).value_or(0);
 }
 
 }  // namespace
@@ -216,55 +155,22 @@ void S3Connection::ConfigureCallbacks() {
 
 CURL* S3Connection::Start(const S3Request& request) {
   CheckPayload(request);
-  ForgetLastRequest();
-  request_ = &request;
-
-  Target target;
-  target.path = "/" + UriEncode(request.bucket);
-  if (!request.key.empty()) {
-    target.path += "/" + UriEncodePath(request.key);
-  }
-  target.query = CanonicalQuery(request.query);
-  SetHeaders(SignedHeaders(request, target));
-  Configure(request, target);
-  started_at_ = Now();
-  return easy_.get();
-}
-
-void S3Connection::ForgetLastRequest() {
-  response_ = {};
-  response_.server_ip = path_.ip;
   error_buffer_[0] = '\0';
-  cancelled_at_ = 0;
-  send_count_ = 0;
-  callback_failed_ = false;
-}
+  flight_ = {};
+  flight_.request = &request;
+  flight_.response.server_ip = path_.ip;
 
-StringMap S3Connection::SignedHeaders(const S3Request& request,
-                                      const Target& target) {
-  StringMap headers;
-  for (const auto& [name, value] : request.headers) {
-    const auto [header, added] = headers.emplace(ToLower(name), Trim(value));
-    if (!added) {
-      header->second += "," + Trim(value);
-    }
-  }
-  if (HasBody(request)) {
-    headers.emplace("content-type", "application/octet-stream");
-  }
-  headers["x-amz-content-sha256"] = ContentHash(request.payload);
-  headers["x-amz-date"] = CurrentTime();
-  // This isn't left to libcurl, because what is signed must be what is sent.
-  headers["host"] = endpoint().Authority();
-  if (!config_->session_token.empty()) {
-    headers["x-amz-security-token"] = config_->session_token;
-  }
-  if (const auto* const rdma = std::get_if<RdmaTransfer>(&request.payload)) {
-    headers[kRdmaTokenHeader] = rdma->token;
-  }
-  headers["authorization"] =
-      signer_.Authorization(request.method, target.path, target.query, headers);
-  return headers;
+  const WireRequest wire = SignRequest(
+      request, *config_, config_->endpoints.at(path_.endpoint), signer_);
+  Set(CURLOPT_URL, wire.url.c_str());
+  SetHeaders(wire.headers);
+  ConfigureMethod(request);
+  ConfigureSizes(request.payload);
+  // These two belong together: less than a byte per second for so long.
+  Set(CURLOPT_LOW_SPEED_LIMIT, 1L);
+  Set(CURLOPT_LOW_SPEED_TIME, CurlLong{request.patience_seconds});
+  flight_.started_at = Now();
+  return easy_.get();
 }
 
 void S3Connection::SetHeaders(const StringMap& headers) {
@@ -279,14 +185,7 @@ void S3Connection::SetHeaders(const StringMap& headers) {
   header_list_ = std::move(list);
 }
 
-void S3Connection::Configure(const S3Request& request, const Target& target) {
-  std::string url = (endpoint().tls ? "https://" : "http://") +
-                    endpoint().Authority() + target.path;
-  if (!target.query.empty()) {
-    url += "?" + target.query;
-  }
-  Set(CURLOPT_URL, url.c_str());
-
+void S3Connection::ConfigureMethod(const S3Request& request) {
   Set(CURLOPT_HTTPGET, 1L);  // Also undoes the settings for a body or HEAD.
   if (HasBody(request)) {
     const auto* const upload = std::get_if<HttpUpload>(&request.payload);
@@ -299,10 +198,6 @@ void S3Connection::Configure(const S3Request& request, const Target& target) {
     Set(CURLOPT_NOBODY, 1L);
   }
   Set(CURLOPT_CUSTOMREQUEST, request.method.c_str());
-  // These two belong together: less than a byte per second for so long.
-  Set(CURLOPT_LOW_SPEED_LIMIT, 1L);
-  Set(CURLOPT_LOW_SPEED_TIME, CurlLong{request.patience_seconds});
-  ConfigureSizes(request.payload);
 }
 
 void S3Connection::ConfigureSizes(const Payload& payload) {
@@ -320,42 +215,43 @@ void S3Connection::ConfigureSizes(const Payload& payload) {
 // ---- Finishing a request ----------------------------------------------------
 
 S3Response S3Connection::Finish(CURLcode result) {
-  if (send_count_ > 1) {
+  S3Response& response = flight_.response;
+  if (flight_.send_count > 1) {
     // An answer to the second one says nothing about the first.
     result = CURLE_GOT_NOTHING;
-    response_ = {};
-    response_.server_ip = path_.ip;
+    response = {};
+    response.server_ip = path_.ip;
   }
-  response_.sent = send_count_ > 0;
-  response_.curl = result;
+  response.sent = flight_.send_count > 0;
+  response.curl = result;
   ExplainFailure(result);
-  if (response_.status < kHttpOk) {
+  if (response.status < kHttpOk) {
     // The connection broke after a 100 Continue.
-    response_.status = 0;
-    response_.headers.clear();
+    response.status = 0;
+    response.headers.clear();
   }
   CheckLocalAddress();
-  response_.seconds = Now() - started_at_;
-  busy_seconds_ += response_.seconds;
-  response_.request_head = WithoutSecrets(response_.request_head);
-  response_.response_head = WithoutSecrets(response_.response_head);
-  return std::move(response_);
+  response.seconds = Now() - flight_.started_at;
+  busy_seconds_ += response.seconds;
+  response.request_head = WithoutSecrets(response.request_head);
+  response.response_head = WithoutSecrets(response.response_head);
+  return std::move(response);
 }
 
 void S3Connection::ExplainFailure(CURLcode result) {
-  if (callback_failed_) {
-    response_.curl = CURLE_OUT_OF_MEMORY;
-    response_.curl_error =
-        "there was not enough memory for the server's answer";
+  S3Response& response = flight_.response;
+  if (flight_.callback_failed) {
+    response.curl = CURLE_OUT_OF_MEMORY;
+    response.curl_error = "there was not enough memory for the server's answer";
   } else if (result == CURLE_GOT_NOTHING) {
-    response_.curl_error = "the server closed the connection without an answer";
+    response.curl_error = "the server closed the connection without an answer";
   } else if (result != CURLE_OK) {
-    response_.curl_error = FirstNonEmpty(
-        {response_.curl_error, error_buffer_, curl_easy_strerror(result)});
+    response.curl_error = FirstNonEmpty(
+        {response.curl_error, error_buffer_, curl_easy_strerror(result)});
   }
   if (result == CURLE_INTERFACE_FAILED) {
-    response_.curl_error = "can't connect from the local address " +
-                           path_.source + ": " + response_.curl_error;
+    response.curl_error = "can't connect from the local address " +
+                          path_.source + ": " + response.curl_error;
   }
 }
 
@@ -368,9 +264,10 @@ void S3Connection::CheckLocalAddress() {
   if (!was_connected || path_.source.empty() || path_.source == used) {
     return;
   }
-  response_.curl = CURLE_INTERFACE_FAILED;
-  response_.curl_error = std::string("the connection uses the local address ") +
-                         used + " instead of " + path_.source;
+  flight_.response.curl = CURLE_INTERFACE_FAILED;
+  flight_.response.curl_error =
+      std::string("the connection uses the local address ") + used +
+      " instead of " + path_.source;
 }
 
 void S3Connection::Pause(double seconds) {
@@ -393,7 +290,7 @@ size_t S3Connection::Contain(const Callback& callback) noexcept {
   try {
     return callback();
   } catch (...) {
-    callback_failed_ = true;
+    flight_.callback_failed = true;
     return 0;  // This ends the transfer.
   }
 }
@@ -401,71 +298,30 @@ size_t S3Connection::Contain(const Callback& callback) noexcept {
 int S3Connection::OnSend(void* self, char* /*server_ip*/, char* /*local_ip*/,
                          int /*server_port*/, int /*local_port*/) {
   S3Connection& connection = *static_cast<S3Connection*>(self);
-  ++connection.send_count_;
+  ++connection.flight_.send_count;
   constexpr int kGoOn = 0;   // CURL_PREREQFUNC_OK
   constexpr int kAbort = 1;  // CURL_PREREQFUNC_ABORT
-  return connection.send_count_ == 1 ? kGoOn : kAbort;
+  return connection.flight_.send_count == 1 ? kGoOn : kAbort;
 }
 
 size_t S3Connection::OnHeader(char* data, size_t size, size_t count,
                               void* self) {
   S3Connection& connection = *static_cast<S3Connection*>(self);
   return connection.Contain([&] {
-    connection.AddHeader(std::string(data, size * count));
+    AddHeadLine(std::string(data, size * count), connection.IsVerbose(),
+                connection.flight_.response);
     return size * count;
   });
-}
-
-void S3Connection::AddHeader(const std::string& line) {
-  const size_t colon = line.find(':');
-  if (line.starts_with("HTTP/")) {
-    // This is a new response. The one before was a 100 Continue.
-    response_.status = ParseStatusLine(line);
-    response_.headers.clear();
-    response_.response_head.clear();
-  } else if (colon != std::string::npos) {
-    const std::string value = Trim(line.substr(colon + 1));
-    const auto [header, added] =
-        response_.headers.emplace(ToLower(Trim(line.substr(0, colon))), value);
-    if (!added) {  // It means the same as a list, see RFC 9110, section 5.3.
-      header->second += ", " + value;
-    }
-  }
-  if (IsVerbose()) {
-    response_.response_head += line;
-  }
 }
 
 size_t S3Connection::OnBody(char* data, size_t size, size_t count, void* self) {
   S3Connection& connection = *static_cast<S3Connection*>(self);
   return connection.Contain([&]() -> size_t {
-    return connection.AddBody(data, size * count) ? size * count : 0;
+    Flight& flight = connection.flight_;
+    const bool is_expected =
+        AddBodyPiece(*flight.request, data, size * count, flight.response);
+    return is_expected ? size * count : 0;
   });
-}
-
-bool S3Connection::AddBody(const char* data, size_t size) {
-  std::string& body = response_.body;
-  const size_t space = request_->max_body - body.size();
-  const bool is_success = IsSuccessStatus(response_.status);
-  if (is_success && UsesRdma(*request_) && size > space) {
-    response_.curl_error =
-        "the server sent the object over HTTP instead of RDMA";
-    return false;
-  }
-  const auto* const download = std::get_if<HttpDownload>(&request_->payload);
-  if (!is_success || download == nullptr) {  // Then the body is a message.
-    body.append(data, std::min(size, space));
-    return true;
-  }
-  if (size > download->size - response_.downloaded) {
-    response_.curl_error = StrFormat(
-        "the server sent more than the expected %zu bytes", download->size);
-    return false;
-  }
-  std::memcpy(static_cast<char*>(download->data) + response_.downloaded, data,
-              size);
-  response_.downloaded += size;
-  return true;
 }
 
 int S3Connection::OnProgress(void* self, curl_off_t /*download_total*/,
@@ -477,7 +333,7 @@ int S3Connection::OnProgress(void* self, curl_off_t /*download_total*/,
     return 0;
   }
   // The text is short enough to need no memory.
-  connection.response_.curl_error = "cancelled";
+  connection.flight_.response.curl_error = "cancelled";
   return 1;
 }
 
@@ -486,12 +342,12 @@ bool S3Connection::MustEnd() {
     return false;
   }
   const double now = Now();
-  if (cancelled_at_ == 0) {
-    cancelled_at_ = now;
+  if (flight_.cancelled_at == 0) {
+    flight_.cancelled_at = now;
   }
   const bool only_reads =
-      request_->method == "GET" || request_->method == "HEAD";
-  return only_reads || now - cancelled_at_ >= kCancelGraceSeconds;
+      flight_.request->method == "GET" || flight_.request->method == "HEAD";
+  return only_reads || now - flight_.cancelled_at >= kCancelGraceSeconds;
 }
 
 int S3Connection::OnDebug(CURL* /*easy*/, curl_infotype type, char* data,
@@ -502,12 +358,13 @@ int S3Connection::OnDebug(CURL* /*easy*/, curl_infotype type, char* data,
   }
   const std::string_view text(data, size);
   // The head can come in several pieces.
-  if (kDebugCountsSends && text.starts_with(connection.request_->method)) {
-    ++connection.send_count_;
+  if (kDebugCountsSends &&
+      text.starts_with(connection.flight_.request->method)) {
+    ++connection.flight_.send_count;
   }
   if (connection.IsVerbose()) {
     connection.Contain([&] {
-      connection.response_.request_head += text;
+      connection.flight_.response.request_head += text;
       return size;
     });
   }
