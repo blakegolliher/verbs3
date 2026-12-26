@@ -16,6 +16,7 @@
 #include "cpu_usage.h"
 #include "latency_histogram.h"
 #include "protocol.h"
+#include "s3_config.h"
 #include "s3_message.h"
 #include "source.h"
 #include "support/testing.h"
@@ -485,6 +486,62 @@ TEST(TableShowsWhatWasMeasured) {
   EXPECT_EQ(Row(table, "Different objects"), "Different objects 7 7");
   EXPECT(IsNear(FirstValue(table, "Latency p50 (ms)"), 100));
   EXPECT(IsNear(FirstValue(table, "Latency p99 (ms)"), 400));
+}
+
+// Returns a configuration with a path to each of these endpoints.
+S3Config ConfigWith(const std::vector<bool>& are_https) {
+  S3Config s3;
+  for (const bool is_https : are_https) {
+    Path path;
+    path.endpoint = s3.endpoints.size();
+    s3.paths.push_back(path);
+    Endpoint endpoint;
+    endpoint.tls = is_https;
+    s3.endpoints.push_back(endpoint);
+  }
+  return s3;
+}
+
+// Only what was really used counts, and not the first endpoint for all.
+TEST(EncryptionIsClaimedOnlyWhereItWas) {
+  constexpr size_t kEnough = 8;
+  PhaseResult tcp;
+  tcp.transport = Transport::kTcp;
+  PhaseResult rdma;
+  rdma.transport = Transport::kRdma;
+  const std::string all = "TCP payload was encrypted on the wire";
+  const std::string some = "The endpoints are mixed";
+  const std::string none = "RDMA payload was not encrypted";
+  const struct {
+    std::vector<bool> are_https;
+    size_t slot_count;
+    std::vector<PhaseResult> results;
+    // What the note says, and what it doesn't.
+    std::vector<std::string> said;
+    std::vector<std::string> unsaid;
+  } cases[] = {
+      {{true, true}, kEnough, {tcp, tcp}, {all}, {some, none}},
+      {{true, false}, kEnough, {tcp}, {some}, {all, none}},
+      {{false, true}, kEnough, {tcp}, {some}, {all, none}},
+      {{true, false}, 1, {tcp}, {all}, {some, none}},
+      {{true}, kEnough, {rdma}, {none}, {all, some}},
+      {{true}, kEnough, {rdma, tcp}, {all, none}, {some}},
+      {{false, true}, kEnough, {rdma, tcp}, {some, none}, {all}},
+  };
+  for (const auto& test_case : cases) {
+    const std::string note =
+        EncryptionNote(ConfigWith(test_case.are_https), test_case.slot_count,
+                       test_case.results);
+    for (const std::string& text : test_case.said) {
+      EXPECT_CONTAINS(note, text);
+    }
+    for (const std::string& text : test_case.unsaid) {
+      EXPECT(note.find(text) == std::string::npos);
+    }
+  }
+  EXPECT_EQ(EncryptionNote(ConfigWith({false, false}), kEnough, {tcp, rdma}),
+            "");
+  EXPECT_EQ(EncryptionNote(ConfigWith({false, true}), 1, {tcp}), "");
 }
 
 TEST(WhatIsUnknownIsNotShownAsANumber) {

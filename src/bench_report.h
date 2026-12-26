@@ -5,6 +5,7 @@
 #ifndef VERBS3_BENCH_REPORT_H_
 #define VERBS3_BENCH_REPORT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -12,6 +13,8 @@
 
 #include "bench_source.h"
 #include "cpu_usage.h"
+#include "protocol.h"
+#include "s3_config.h"
 
 namespace verbs3 {
 
@@ -19,6 +22,7 @@ namespace verbs3 {
 struct PhaseResult {
   // Such as "RDMA PUT".
   std::string name;
+  Transport transport = Transport::kRdma;
   // The measured time.
   double seconds = 0;
   PhaseCounts counts;
@@ -31,6 +35,12 @@ struct PhaseResult {
 // Returns a table with a column for each phase, and notes. What wasn't measured
 // is "n/a" there, and never a number.
 std::string ResultTable(const std::vector<PhaseResult>& results);
+
+// Returns which payload of these phases was encrypted on the wire, for the
+// user, or an empty string if no endpoint is HTTPS. Each of the `slot_count`
+// request slots had a path of its own, or shared one if there weren't enough.
+std::string EncryptionNote(const S3Config& s3, size_t slot_count,
+                           const std::vector<PhaseResult>& results);
 
 }  // namespace verbs3
 

@@ -3,6 +3,7 @@
 #include "bench_report.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -10,6 +11,8 @@
 #include <vector>
 
 #include "cpu_usage.h"
+#include "protocol.h"
+#include "s3_config.h"
 #include "util.h"
 
 namespace verbs3 {
@@ -133,6 +136,15 @@ std::string Notes(const std::vector<PhaseResult>& results) {
   return notes;
 }
 
+// Returns true if a phase used this transport.
+bool HasPhaseWith(const std::vector<PhaseResult>& results,
+                  Transport transport) {
+  return std::any_of(results.begin(), results.end(),
+                     [transport](const PhaseResult& result) {
+                       return result.transport == transport;
+                     });
+}
+
 }  // namespace
 
 std::string ResultTable(const std::vector<PhaseResult>& results) {
@@ -151,6 +163,36 @@ std::string ResultTable(const std::vector<PhaseResult>& results) {
     table += "\n";
   }
   return table + Notes(results);
+}
+
+std::string EncryptionNote(const S3Config& s3, size_t slot_count,
+                           const std::vector<PhaseResult>& results) {
+  // S3Connection takes the paths in order, so the last ones can be unused.
+  const size_t used = std::min(slot_count, s3.paths.size());
+  size_t encrypted = 0;
+  for (size_t i = 0; i < used; ++i) {
+    if (s3.endpoints[s3.paths[i].endpoint].tls) {
+      ++encrypted;
+    }
+  }
+  if (encrypted == 0) {
+    return "";
+  }
+  std::string note;
+  if (HasPhaseWith(results, Transport::kTcp)) {
+    note += encrypted == used
+                ? "\nThe TCP payload was encrypted on the wire, because the "
+                  "endpoint is HTTPS.\n"
+                : "\nThe endpoints are mixed: TCP payload was encrypted on its "
+                  "way to and from those with HTTPS, and not for those with "
+                  "HTTP.\n";
+  }
+  if (HasPhaseWith(results, Transport::kRdma)) {
+    note +=
+        "\nThe RDMA payload was not encrypted. HTTPS only protects the "
+        "requests.\n";
+  }
+  return note;
 }
 
 }  // namespace verbs3

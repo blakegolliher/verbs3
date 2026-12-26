@@ -90,6 +90,7 @@ PhaseResult RunPhase(const Session& session, Engine& engine,
   PhaseResult result;
   result.name = std::string(NameOf(transport)) +
                 (direction == Direction::kUpload ? " PUT" : " GET");
+  result.transport = transport;
   result.seconds = options.duration;
   std::printf("%s for %.0f s...\n", result.name.c_str(), options.duration);
   std::fflush(stdout);
@@ -150,17 +151,6 @@ void PrintBenchSetup(const Session& session, const Engine& engine,
   PrintLimit(plan);
 }
 
-// Prints the results of all phases, and what to know about them.
-void PrintResults(const Session& session,
-                  const std::vector<PhaseResult>& results) {
-  std::fputs(ResultTable(results).c_str(), stdout);
-  if (session.s3().endpoints.front().tls) {
-    std::printf(
-        "\nThe endpoint is HTTPS: the TCP payload was encrypted on the wire, "
-        "the RDMA payload was not.\n");
-  }
-}
-
 // Runs all phases, deletes the objects, also after a failure, and prints the
 // results. Throws Error, also if objects are left over, or Interrupted.
 void MeasureAndCleanUp(const Session& session, const S3Url& url, Engine& engine,
@@ -177,7 +167,9 @@ void MeasureAndCleanUp(const Session& session, const S3Url& url, Engine& engine,
     throw;
   }
   const std::string left_over = DeleteBenchObjects(engine, source, url);
-  PrintResults(session, results);
+  std::fputs(ResultTable(results).c_str(), stdout);
+  std::fputs(EncryptionNote(session.s3(), engine.slots(), results).c_str(),
+             stdout);
   if (!left_over.empty()) {
     throw Error(left_over);
   }

@@ -243,8 +243,9 @@ nothing can or needs to be done here. Otherwise ask which value your network exp
 **Several NICs.** Each connection sends its HTTP requests and receives its RDMA data through the same NIC.
 Every NIC needs its own IPv4 address with working routing for that source address.
 
-**TLS.** With an `https://` endpoint the requests are encrypted, but RDMA payload never is. The CA certificates
-are the system's; `AWS_CA_BUNDLE` or `SSL_CERT_FILE` select another file.
+**TLS.** With an `https://` endpoint the requests are encrypted, but RDMA payload never is. If you name several
+endpoints, this goes for each of them on its own. The CA certificates are the system's; `AWS_CA_BUNDLE` or
+`SSL_CERT_FILE` select another file.
 
 ## What counts as success
 
