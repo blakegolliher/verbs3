@@ -94,7 +94,17 @@ class Worker {
   //                        kBackoff
   //
   // Without a need to fill or drain, those are left out. Enter() is the only
-  // place that changes the state.
+  // place that changes the state, and only these call it:
+  //
+  //   Submit()               to kFilling or kDraining. An I/O thread gets the
+  //                          slot.
+  //   HandleReturnedSlots()  back to kIdle, once that thread has put the slot
+  //                          into returned_
+  //   StartRequest()         to kSending, from kIdle or kBackoff
+  //   TakeAnswer()           to kIdle. Then HandleOutcome() decides what comes
+  //                          next.
+  //   Retry()                to kBackoff, until StartDueRetries() ends it
+  //   GiveUpTasks()          to kIdle, whatever the state was, after the loop
   enum class SlotState {
     // Has no task, or the worker is just deciding what comes next.
     kIdle,

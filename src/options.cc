@@ -23,6 +23,10 @@
 namespace verbs3 {
 namespace {
 
+// A new option needs a member of Options, which has its default, a line in
+// kUsage, and an element of kOptions, which says who has it and how its value
+// is read. What it can't be combined with belongs into CheckOptions().
+
 // A limit of S3 for all parts but the last.
 constexpr uint64_t kMinPartSize = 5 * kMib;
 constexpr uint64_t kMinBenchRequestSize = 4096;

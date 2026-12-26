@@ -48,7 +48,21 @@ enum class FinishAction {
   kDrain,
 };
 
-// Where the engine gets its work from. The functions that move data between
+// Where the engine gets its work from. For example, this is what happens to one
+// part of a file that is uploaded, if the server is too busy at first:
+//
+//   Next()          worker  "Part 3 of this file." NeedsFill() says yes.
+//   Fill()          I/O     reads the part into the buffer
+//   AttemptEnded()  worker  the server answered 503, so the engine waits
+//   AttemptEnded()  worker  the server answered 200
+//   Finish()        worker  notes the part. If it was the last one, kDrain.
+//   Drain()         I/O     completes the upload
+//
+// Without a Drain(), Finish() is the last call. Tolerate() comes instead of
+// Finish() if all attempts failed, and Abandoned() if the run ended before the
+// server gave a clear answer.
+//
+// The functions that move data between
 // buffers and disks, Fill() and Drain(), run on I/O threads. They may block,
 // but have to return soon after `control.Cancelled()`. files_done() and
 // IsComplete() run on the thread that called Engine::Run(), and all others on

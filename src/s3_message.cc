@@ -51,7 +51,7 @@ std::string S3Response::Header(const std::string& name) const {
 }
 
 std::string S3Response::ErrorText() const {
-  if (HttpSucceeded()) {
+  if (HasSuccessStatus()) {
     return "";
   }
   std::string text;

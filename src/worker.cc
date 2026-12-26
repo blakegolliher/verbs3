@@ -381,7 +381,7 @@ Worker::Outcome Worker::TakeAnswer(const FinishedRequest& finished) {
     task.unclear = false;
   } else {
     // After a success, only the data didn't arrive completely.
-    task.unclear = was_unclear || response.HttpSucceeded() ||
+    task.unclear = was_unclear || response.HasSuccessStatus() ||
                    Classify(response) == Answer::kUnclear;
     outcome.problem = Describe(task) + ": " + outcome.problem;
   }

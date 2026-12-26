@@ -77,18 +77,18 @@ TEST(OneConnectionCarriesAllKindsOfRequests) {
   const HttpDownload download{data.data(), data.size()};
   // One that is refused does no harm to those after it.
   EXPECT_ERROR(connection.Run(MakeRequest("GET", upload)), "can't carry");
-  EXPECT(connection.Run(MakeRequest("PUT", upload)).HttpSucceeded());
+  EXPECT(connection.Run(MakeRequest("PUT", upload)).HasSuccessStatus());
   EXPECT(store.objects().at("object") == "data");
   data[0] = 'x';
   EXPECT_EQ(connection.Run(MakeRequest("GET", download)).downloaded, 4U);
   EXPECT_EQ(data, "data");
   EXPECT(connection.Run(MakeRequest("PUT", HttpUpload{nullptr, 0}))
-             .HttpSucceeded());
+             .HasSuccessStatus());
   EXPECT(store.objects().at("object").empty());
   EXPECT_EQ(connection.Run(MakeRequest("GET", HttpDownload{nullptr, 0})).status,
             200);
   for (const char* method : {"HEAD", "GET", "DELETE"}) {
-    EXPECT(connection.Run(MakeRequest(method, NoPayload{})).HttpSucceeded());
+    EXPECT(connection.Run(MakeRequest(method, NoPayload{})).HasSuccessStatus());
   }
 }
 
@@ -115,13 +115,14 @@ TEST(LostRequestIsNotRepeatedInSecret) {
     const S3Response lost = connection.Run(MakeRequest(method, NoPayload{}));
     EXPECT_EQ(store.log().size(), 1 + kSent);
     EXPECT_EQ(lost.status, 0);
-    EXPECT(!lost.HttpSucceeded());
+    EXPECT(!lost.HasSuccessStatus());
     EXPECT(Classify(lost) == Answer::kUnclear);
     EXPECT_CONTAINS(lost.ErrorText(), "closed");
 
     // The next request is not affected.
     store.set_faults(nullptr);
-    EXPECT(connection.Run(MakeRequest("DELETE", NoPayload{})).HttpSucceeded());
+    EXPECT(
+        connection.Run(MakeRequest("DELETE", NoPayload{})).HasSuccessStatus());
   }
 }
 

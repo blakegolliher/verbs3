@@ -306,7 +306,7 @@ S3Response PathCheck::SendAndNote(const S3Request& request,
 S3Response PathCheck::Send(const S3Request& request) {
   S3Response response = connection_.Run(request);
   report_.LogResponse(request, response);
-  if (connection_.Cancelled() && !response.HttpSucceeded()) {
+  if (connection_.Cancelled() && !response.HasSuccessStatus()) {
     throw Interrupted();
   }
   return response;

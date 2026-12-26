@@ -49,7 +49,7 @@ Answer Classify(const S3Response& response) {
   if (response.status == kHttpAccepted) {
     return Answer::kUnclear;
   }
-  if (response.HttpSucceeded()) {
+  if (response.HasSuccessStatus()) {
     return Answer::kSuccess;
   }
   if (!response.sent) {
@@ -74,7 +74,7 @@ Answer Classify(const S3Response& response) {
 }
 
 std::string AnswerProblem(const S3Response& response) {
-  if (response.HttpSucceeded() && response.status == kHttpAccepted) {
+  if (response.HasSuccessStatus() && response.status == kHttpAccepted) {
     return "the server only accepted the request, and doesn't say that it is "
            "done (HTTP 202)";
   }
@@ -96,7 +96,7 @@ std::string StoreProblem(const S3Response& response) {
 }
 
 std::string WholeObjectProblem(const S3Response& response) {
-  if (!response.HttpSucceeded()) {
+  if (!response.HasSuccessStatus()) {
     return response.ErrorText();
   }
   constexpr char kNotWhole[] = "the answer is not for the whole object: ";
@@ -139,7 +139,7 @@ std::string RdmaProblem(const S3Response& response, Direction direction,
   // S3Connection ends the transfer if the object comes over HTTP. The cause is
   // the ignored token then, not the transport.
   const bool object_in_body = is_2xx && response.curl == CURLE_WRITE_ERROR;
-  if (!response.HttpSucceeded() &&
+  if (!response.HasSuccessStatus() &&
       !(object_in_body && meaning == RdmaReply::kAbsent)) {
     return response.ErrorText();
   }
@@ -178,7 +178,7 @@ std::string PayloadProblem(const S3Request& request,
   if (std::holds_alternative<HttpUpload>(request.payload)) {
     return StoreProblem(response);
   }
-  if (!response.HttpSucceeded()) {
+  if (!response.HasSuccessStatus()) {
     return response.ErrorText();
   }
   const auto* const http = std::get_if<HttpDownload>(&request.payload);
@@ -210,7 +210,7 @@ bool IsRetryable(const S3Request& request, const S3Response& response) {
     if (reply == RdmaReply::kDeclined || knows_no_rdma) {
       return false;
     }
-  } else if (request.method == "PUT" && response.HttpSucceeded()) {
+  } else if (request.method == "PUT" && response.HasSuccessStatus()) {
     return false;  // The server has all of the data, but doesn't say more.
   }
   // After a success the payload was incomplete, so that is worth it, too.

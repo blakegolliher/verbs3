@@ -113,7 +113,7 @@ std::string Changes(const char* buffer) {
 bool TriedRdma(const S3Response& response) {
   const RdmaReply reply = ClassifyReply(response.Header(kRdmaReplyHeader));
   return response.status == 500 ||
-         (response.HttpSucceeded() &&
+         (response.HasSuccessStatus() &&
           (reply == RdmaReply::kMoved || reply == RdmaReply::kFailed));
 }
 
@@ -121,7 +121,7 @@ std::string Describe(const S3Response& response, double seconds) {
   std::string text =
       StrFormat("HTTP %d, x-amz-rdma-reply '%s' (%.3f s)", response.status,
                 response.Header(kRdmaReplyHeader).c_str(), seconds);
-  if (!response.HttpSucceeded()) {
+  if (!response.HasSuccessStatus()) {
     text += " - " + response.ErrorText();
   }
   return text;

@@ -46,21 +46,30 @@ void ForEachStoredFile(
   });
 }
 
-// Removes the files that the bucket has with the same size and a later date.
-// That is all it looks at, and a file can still change afterwards. Returns how
-// many files that were. Throws Error or Interrupted.
+// Returns true if --skip-unchanged can leave this file out: the object has its
+// size and is newer. The same second isn't enough, because nobody knows which
+// of the two came first.
+//
+// This proves nothing about the contents. An upload that a change of the file
+// came too late for leaves an object that is newer than this change, too. So
+// FileUpload::CheckAfterUpload() tells the user about every one of those.
+bool LooksUnchanged(const FileState& local, const ListedObject& object) {
+  return object.size == local.size && object.modified > local.modified.tv_sec;
+}
+
+// Removes the files that look unchanged. Returns how many that were. Throws
+// Error or Interrupted.
 size_t RemoveUnchanged(FileSet& files, S3Connection& connection,
                        const S3Url& to) {
-  std::vector<bool> is_stored(files.files().size());
-  ForEachStoredFile(
-      files, connection, to, [&](size_t index, const ListedObject& object) {
-        const FileState& local = files.files()[index].state;
-        is_stored[index] = object.size == local.size &&
-                           object.modified > local.modified.tv_sec;
-      });
+  std::vector<bool> is_unchanged(files.files().size());
+  ForEachStoredFile(files, connection, to,
+                    [&](size_t index, const ListedObject& object) {
+                      is_unchanged[index] =
+                          LooksUnchanged(files.files()[index].state, object);
+                    });
   // The listing can take minutes, and what changed since then has to be
   // uploaded.
-  return files.RemoveUnchanged(is_stored);
+  return files.RemoveUnchanged(is_unchanged);
 }
 
 // Prints every object that is missing or has the wrong size. Returns how many

@@ -129,13 +129,13 @@ struct S3Response {
 
   // Returns true for any 2xx. That doesn't prove that the server did what it
   // was asked for, see answer.h.
-  bool HttpSucceeded() const {
+  bool HasSuccessStatus() const {
     return curl == CURLE_OK && IsSuccessStatus(status);
   }
   // Returns the value of a header, or an empty string. The name can have any
   // case.
   std::string Header(const std::string& name) const;
-  // Returns one line for the user, or an empty string if HttpSucceeded().
+  // Returns one line for the user, or an empty string if HasSuccessStatus().
   std::string ErrorText() const;
 };
 
