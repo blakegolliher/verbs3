@@ -224,7 +224,9 @@ whether the abort removed all of them. `bench` opens its connections with HEAD r
 
 **If the answer to the last step of a multipart upload gets lost**, the server may or may not have completed it, and
 an object with that name can be an older one. verbs3 says so, exits with an error, and leaves the object and the
-upload as they are. The message has the upload ID.
+upload as they are. The message has the upload ID. If the answer to the first step is lost, or is about another object,
+an empty unfinished upload can be left whose ID verbs3 doesn't know or can't trust. It says that, too, and uses no such
+ID for anything.
 
 **Traffic class.** On uploads the payload leaves *this* NIC, as the answer to the server's RDMA READ. So its
 priority is decided here, and it must be the lossless one. If the administrator has set a traffic class for

@@ -42,34 +42,49 @@ std::string CompletionDocument(const std::vector<std::string>& etags) {
   return xml + "</CompleteMultipartUpload>";
 }
 
-// Returns why it is unknown whether the upload was completed, or nothing if it
-// certainly was. Throws Error if it certainly wasn't.
-std::optional<std::string> CompletionDoubt(const ControlResult& result,
-                                           const std::string& bucket,
-                                           const std::string& key) {
-  if (result.answer != Answer::kSuccess) {
-    // If the upload is gone, that can be the work of an earlier attempt. An
-    // object with this name proves nothing: it can be older, even if it has the
-    // same size.
-    const bool gone_after_retry =
-        result.response.status == kHttpNotFound && result.attempts > 1;
-    if (!gone_after_retry && (!result.unclear || ProvesIncomplete(result))) {
-      throw Error("cannot complete the multipart upload of " +
-                  FormatS3Url(bucket, key) + ": " + result.error);
-    }
-    return result.error;
-  }
-  // An answer about something else, say from a confused proxy, says nothing
-  // about this object. An older one with the same name and size may still be
-  // there.
-  std::optional<std::string> other = Contradiction(result.document, "Key", key);
+// Returns why this document isn't about this object, or an empty string. An
+// answer about something else, say from a confused proxy, says nothing about
+// what became of ours.
+std::string IdentityProblem(const XmlElement& document,
+                            const std::string& bucket, const std::string& key) {
+  std::optional<std::string> other = Contradiction(document, "Key", key);
   if (!other && !IsAccessPoint(bucket)) {
-    other = Contradiction(result.document, "Bucket", bucket);
+    other = Contradiction(document, "Bucket", bucket);
   }
-  if (other) {
-    return "the server's answer is about '" + *other + "' instead";
+  return other ? "the server's answer is about '" + *other + "' instead" : "";
+}
+
+// Returns why the answer to a request that starts an upload has no ID that can
+// be used, or an empty string. Another object's ID must not be used for
+// anything, not even to abort that upload: it may be somebody else's.
+std::string StartProblem(const ControlResult& result, const std::string& bucket,
+                         const std::string& key) {
+  const std::string problem = FirstNonEmpty(
+      {result.error, IdentityProblem(result.document, bucket, key),
+       RepetitionProblem(result.document, {"UploadId"})});
+  const bool has_id = !result.document.RawChildText("UploadId").empty();
+  return problem.empty() && !has_id ? "the server's answer has no upload ID"
+                                    : problem;
+}
+
+// Returns why it is unknown whether the upload was completed, or an empty
+// string if it certainly was. Throws Error if it certainly wasn't.
+std::string CompletionDoubt(const ControlResult& result,
+                            const std::string& bucket, const std::string& key) {
+  if (result.answer == Answer::kSuccess) {
+    // An older object with the same name and size may still be there.
+    return IdentityProblem(result.document, bucket, key);
   }
-  return std::nullopt;
+  // If the upload is gone, that can be the work of an earlier attempt. An
+  // object with this name proves nothing: it can be older, even if it has the
+  // same size.
+  const bool gone_after_retry =
+      result.response.status == kHttpNotFound && result.attempts > 1;
+  if (!gone_after_retry && (!result.unclear || ProvesIncomplete(result))) {
+    throw Error("cannot complete the multipart upload of " +
+                FormatS3Url(bucket, key) + ": " + result.error);
+  }
+  return result.error;
 }
 
 }  // namespace
@@ -80,22 +95,22 @@ std::string CreateUpload(S3Connection& connection, const std::string& bucket,
   request.query = {{"uploads", ""}};
   const ControlResult result =
       RunControlRequest(connection, request, "InitiateMultipartUploadResult");
-  if (result.unclear) {
-    // Nobody ever learned its ID, so it can't be aborted.
-    std::fprintf(
-        stderr,
-        "verbs3: a request to start a multipart upload of %s got no answer. An "
-        "empty unfinished upload may be left in the bucket.\n",
-        FormatS3Url(bucket, key).c_str());
+  const std::string problem = StartProblem(result, bucket, key);
+  // The server may have started an upload whose ID nobody here knows.
+  const bool may_be_left =
+      result.unclear || (result.answer == Answer::kSuccess && !problem.empty());
+  const std::string url = FormatS3Url(bucket, key);
+  if (may_be_left) {
+    std::fprintf(stderr,
+                 "verbs3: a request to start a multipart upload of %s got no "
+                 "clear answer. An empty unfinished upload may be left in the "
+                 "bucket.\n",
+                 url.c_str());
   }
-  const std::string id = result.document.TrimmedChildText("UploadId");
-  if (result.answer != Answer::kSuccess || id.empty()) {
-    throw Error(
-        "cannot start a multipart upload of " + FormatS3Url(bucket, key) +
-        ": " +
-        FirstNonEmpty({result.error, "the server's answer has no upload ID"}));
+  if (!problem.empty()) {
+    throw Error("cannot start a multipart upload of " + url + ": " + problem);
   }
-  return id;
+  return result.document.RawChildText("UploadId");
 }
 
 void CompleteUpload(S3Connection& connection, const std::string& bucket,
@@ -110,11 +125,10 @@ void CompleteUpload(S3Connection& connection, const std::string& bucket,
   request.payload = HttpUpload{document.data(), document.size()};
   const ControlResult result =
       RunControlRequest(connection, request, "CompleteMultipartUploadResult");
-  const std::optional<std::string> doubt = CompletionDoubt(result, bucket, key);
-  if (doubt) {
+  const std::string doubt = CompletionDoubt(result, bucket, key);
+  if (!doubt.empty()) {
     throw OutcomeUnknown("it is unknown whether the multipart upload of " +
-                         FormatS3Url(bucket, key) +
-                         " was completed: " + *doubt +
+                         FormatS3Url(bucket, key) + " was completed: " + doubt +
                          ". Check the object before you use it or upload it "
                          "again. The upload ID is " +
                          id);

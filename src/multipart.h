@@ -13,9 +13,10 @@
 
 namespace verbs3 {
 
-// Starts a multipart upload. Returns its ID. Throws Error. If an attempt gets
-// no answer, there may be an upload with an unknown ID, which nobody can abort.
-// This prints a warning then, also if a later attempt succeeds.
+// Starts a multipart upload. Returns its ID, which only the server understands.
+// Throws Error, also if the answer is about another object. If an attempt gets
+// no clear answer, there may be an upload with an unknown ID, which nobody can
+// abort. This prints a warning then, also if a later attempt succeeds.
 std::string CreateUpload(S3Connection& connection, const std::string& bucket,
                          const std::string& key);
 

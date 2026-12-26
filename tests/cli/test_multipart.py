@@ -279,27 +279,29 @@ class Completion(MultipartTest):
         self.assert_aborted()
 
 
+# What an answer about another object than s3://bucket/key can contain.
+CONTRADICTIONS = (
+    [("Bucket", "bucket"), ("Key", "different")],
+    [("Bucket", "different"), ("Key", "key")],
+    [("Key", "different")],
+    [("Bucket", "different")],
+    [("Key", " key")],
+    [("Key", "key ")],
+    [("Key", "KEY")],
+    [("Key", "")],
+    [("Key", "key"), ("Key", "different")],
+)
+
+
 class CompletionIdentity(MultipartTest):
     """An answer that names another object confirms nothing about this one."""
-
-    CONTRADICTIONS = (
-        [("Bucket", "bucket"), ("Key", "different")],
-        [("Bucket", "different"), ("Key", "key")],
-        [("Key", "different")],
-        [("Bucket", "different")],
-        [("Key", " key")],
-        [("Key", "key ")],
-        [("Key", "KEY")],
-        [("Key", "")],
-        [("Key", "key"), ("Key", "different")],
-    )
 
     def result(self, *names):
         return fake_s3.Reply(
             body=fake_s3.xml(COMPLETED, *names, ("ETag", '"x"')))
 
     def test_answer_for_another_object(self):
-        for names in self.CONTRADICTIONS:
+        for names in CONTRADICTIONS:
             with self.subTest(names=names):
                 self.reset()
                 self.answer_commits(self.result(*names))
@@ -308,7 +310,7 @@ class CompletionIdentity(MultipartTest):
                 self.assertEqual(len(self.store.commits()), 1)
 
     def test_answer_for_another_object_after_a_lost_one(self):
-        for names in self.CONTRADICTIONS:
+        for names in CONTRADICTIONS:
             with self.subTest(names=names):
                 self.reset()
                 self.answer_commits(fake_s3.NO_ANSWER, self.result(*names))
@@ -397,20 +399,71 @@ class Start(MultipartTest):
                                   "AccessDenied: no")
         self.assertEqual(len(self.store.sent("POST", "uploads")), 1)
 
-    def test_special_characters_in_the_upload_id(self):
+    # An upload ID with special characters, also at both ends, and how it stands
+    # in the answer. The server alone knows what such an ID means.
+    SPECIAL_ID = " <&>+/ é\n"
+    ESCAPED_ID = " &lt;&amp;&#62;+/&#x20;é&#10;"
+
+    def use_special_id(self, also=None):
+        """Gives the next upload this ID. The hook `also` sees the rest."""
 
         def hook(request):
             if "uploads" not in request.query:
-                return None
+                return also(request) if also else None
             reply = self.store.perform(request)
             upload_id, upload = self.store.uploads.popitem()
-            self.store.uploads["<&>+/ é"] = upload
-            text = reply.body.decode()
-            text = text.replace(upload_id, "&lt;&amp;&#62;+/&#x20;é")
+            self.store.uploads[self.SPECIAL_ID] = upload
+            text = reply.body.decode().replace(upload_id, self.ESCAPED_ID)
             return dataclasses.replace(reply, body=text.encode())
 
         self.store.hook = hook
+
+    def test_special_characters_in_the_upload_id(self):
+        self.use_special_id()
         self.assert_uploaded(self.upload())
+
+    def test_abort_of_an_upload_with_a_special_id(self):
+        refusal = fake_s3.error(403, "AccessDenied")
+        self.use_special_id(
+            also=lambda r: refusal if r.method == "PUT" else None)
+        result = self.upload()
+        self.assert_upload_failed(result, "AccessDenied")
+        self.assertIn("aborted the unfinished upload", result.err)
+        self.assert_aborted()
+
+    def answer_with_id(self, *others):
+        """Returns the answer with an ID and these other elements."""
+        return fake_s3.xml("InitiateMultipartUploadResult", *others,
+                           ("UploadId", "id-of-somebody"))
+
+    def assert_not_used(self, result, reason):
+        """Checks that nothing happened to the upload that the ID belongs to."""
+        self.assert_upload_failed(
+            result, "s3://bucket/key got no clear answer.*may be left.*\n.*"
+            f"cannot start a multipart upload of s3://bucket/key: .*{reason}")
+        sent = [str(r) for r in self.store.requests if "uploadId" in r.query]
+        self.assertEqual(sent, [])
+        self.assertEqual(self.store.objects["key"].data, OLD)
+
+    def test_answer_for_another_object(self):
+        for names in CONTRADICTIONS:
+            with self.subTest(names=names):
+                self.reset()
+                self.answer_start(self.answer_with_id(*names))
+                self.assert_not_used(self.upload(), "'.*' instead")
+
+    def test_answer_with_two_ids(self):
+        self.answer_start(self.answer_with_id(("UploadId", "other")))
+        self.assert_not_used(self.upload(), "more than one <UploadId>")
+
+    def test_access_points_have_another_name_than_their_bucket(self):
+        alias = "mine-0123456789abcdef-s3alias"
+        self.store.aliases = {alias}
+        command = ("cp", self.file, f"s3://{alias}/key", "--part-size", "5M")
+        self.assert_uploaded(self.tcp(*command))
+        self.answer_start(
+            self.answer_with_id(("Bucket", "bucket"), ("Key", "different")))
+        self.assert_upload_failed(self.tcp(*command), "'different' instead")
 
 
 class LostAnswers(MultipartTest):
