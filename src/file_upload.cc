@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <mutex>
 #include <string>
 
@@ -27,10 +28,22 @@ namespace verbs3 {
 
 void FileUpload::Begin(S3Connection& control) {
   const std::lock_guard lock(begin_mutex_);
-  if (!opened_.descriptor.is_open()) {
-    opened_ = files_->Open(*file_);
+  if (!has_begun_) {
+    has_begun_ = true;
+    try {
+      BeginOnce(control);
+    } catch (...) {
+      begin_failure_ = std::current_exception();
+    }
   }
-  if (has_several_parts() && upload_id_.empty()) {
+  if (begin_failure_) {
+    std::rethrow_exception(begin_failure_);
+  }
+}
+
+void FileUpload::BeginOnce(S3Connection& control) {
+  opened_ = files_->Open(*file_);
+  if (has_several_parts()) {
     etags_.resize(part_count_);
     upload_id_ = CreateUpload(control, bucket_, key_);
   }

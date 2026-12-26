@@ -156,6 +156,7 @@ set(TESTS
   engine_lifecycle_test
   engine_test
   file_failure_test
+  file_upload_test
   hardware_model_test
   local_files_test
   memory_limits_test
