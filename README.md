@@ -185,13 +185,19 @@ they are complete.
 It doesn't follow symlinks below the directory, also not one that takes the place of a file or a directory while it
 runs, and it lists everything it skipped. At the end it lists the prefix and
 checks the size of every object. `--skip-unchanged` looks only at size and date, not at the contents. If in doubt, for
-example because both dates are the same second, it uploads the file.
+example because both dates are the same second, it uploads the file. But a newer object with the same size is no proof
+that it has the contents of the file, see the next paragraph.
 
 **A file that changes while it is being uploaded** ends `cp` and `sync` with an error, also if only its permissions
 change or it gets another name. If verbs3 notices it before the object is stored, there is no new object, because that
 could be a mix of both versions. Otherwise the object has the file's content from before the change. verbs3 looks for
-the last time after the server has stored the object. A file that has data although its size says that it is empty, such
-as those in `/proc`, is an error, too.
+the last time after the server has stored the object, or after an error if the server may have stored it. A file that
+has data although its size says that it is empty, such as those in `/proc`, is an error, too.
+
+Such an object is newer than the change that it lacks, so `--skip-unchanged` would skip the file from then on. The error
+names the file and the object. Stop what writes to the file, and then upload it again: with `cp`, or with `sync` without
+`--skip-unchanged`. **A script that repeats a `sync` after an error has to leave out `--skip-unchanged`**, whatever the
+error was. The same goes after Ctrl-C, and if verbs3 was killed and couldn't say anything.
 
 **`bench`** uploads objects from memory, and then downloads those that it uploaded. After the warm-up it counts the
 requests whose complete reply arrives in the measured time, and nothing else. Latencies are those of the last attempt

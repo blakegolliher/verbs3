@@ -607,7 +607,10 @@ class LostAnswers(MultipartTest):
 class ChangingFile(MultipartTest):
     """Uploads of files that somebody changes meanwhile."""
 
+    # The first one ends there, because no new object exists.
     CHANGED = "file changed while it was being uploaded\n"
+    CHANGED_TOO_LATE = ("file changed while it was being uploaded, .*"
+                        "s3://bucket/key.*previous.*without --skip-unchanged")
 
     def edit(self, path):
         """Changes one byte in the second part, and nobody can see when."""
@@ -643,7 +646,7 @@ class ChangingFile(MultipartTest):
                     self.change_at(change, *where)
                     size = "5M" if where[0] == "POST" else "1G"
                     result = self.upload("--part-size", size)
-                    self.assert_failed(result, self.CHANGED)
+                    self.assert_failed(result, self.CHANGED_TOO_LATE)
                     # The upload is complete, so there is nothing to abort.
                     self.assertNotIn("abort", result.err)
 

@@ -6,6 +6,7 @@ import calendar
 import os
 import re
 import shutil
+import threading
 import time
 import unittest
 
@@ -345,6 +346,85 @@ class SkipUnchanged(SyncTest):
                 # The program knows that it sent nothing of the file.
                 self.assertNotIn("unknown", result.err)
                 self.assertTrue(first.exists())
+
+
+class Recovery(SyncTest):
+    """What to do after a sync that a changing file has ended.
+
+    The store has an object that is newer than the change, but doesn't have it.
+    So --skip-unchanged would skip the file from now on.
+    """
+
+    STALE = "{path} changed.*s3://bucket/x/{name}.*without --skip-unchanged"
+    # Before the date that the store has for its objects.
+    MODIFIED = 1_000_000_000
+
+    def write(self, name, data, modified=MODIFIED):
+        path = self.file(name, data)
+        os.utime(path, (modified, modified))
+        return path
+
+    def test_message_and_way_out(self):
+        path = self.write("file", b"old")
+
+        def hook(request):
+            if request.method == "PUT":
+                self.write("file", b"new", self.MODIFIED + 1)
+            return None
+
+        self.store.hook = hook
+        self.assert_failed(self.sync("--skip-unchanged"),
+                           self.STALE.format(path=path, name="file"))
+        self.assertEqual(self.store.objects["x/file"].data, b"old")
+        self.store.hook = None
+        # This is the limit of what size and date can tell. The message and the
+        # README have to say how to go on, because this can't fail.
+        self.assertIn("Skipped 1 unchanged file",
+                      self.sync("--skip-unchanged").out)
+        self.assertEqual(self.store.objects["x/file"].data, b"old")
+        self.assert_succeeded(self.sync())
+        self.assertEqual(self.store.objects["x/file"].data, b"new")
+
+    def test_change_during_an_upload_without_an_answer(self):
+        """Tests a file that another file's failure keeps from being checked."""
+        self.write("1", b"data")
+        path = self.write("2", b"old")
+        is_stored = threading.Event()
+
+        def hook(request):
+            if request.key == "x/1":
+                is_stored.wait(10)
+                return fake_s3.error(403, "AccessDenied")
+            if request.key == "x/2":
+                self.store.perform(request)
+                self.write("2", b"new", self.MODIFIED + 1)
+                is_stored.set()
+                # Until the program has gone.
+                fake_s3.wait_until(lambda: self.store.requests[-1].status, 2)
+                return fake_s3.NO_ANSWER
+            return None
+
+        self.store.hook = hook
+        result = self.sync()
+        self.assert_failed(result, self.STALE.format(path=path, name="2"))
+        self.assertRegex(result.err, "AccessDenied")
+        self.assertRegex(result.err, "unknown whether .* s3://bucket/x/2 ")
+        self.assertNotRegex(result.err, "/1 changed")
+
+    def test_change_before_anything_is_stored(self):
+        """Tests that nobody has to care about an object that doesn't exist."""
+        self.write("1", b"data")
+        path = self.write("2", b"old")
+
+        def hook(request):
+            if request.key == "x/1":
+                path.write_bytes(b"longer")
+            return None
+
+        self.store.hook = hook
+        result = self.sync("--concurrency", 1)
+        self.assert_failed(result, f"{path} changed before it was uploaded\n")
+        self.assertNotIn("--skip-unchanged", result.err)
 
 
 class Listings(SyncTest):
