@@ -77,8 +77,10 @@ class DirectoryReader {
     void operator()(DIR* stream) const { closedir(stream); }
   };
 
-  std::unique_ptr<DIR, CloseStream> stream_;
   std::string path_;
+  // Last, because it takes the directory over: if an earlier member failed
+  // after that, both the stream and the caller's descriptor would close it.
+  std::unique_ptr<DIR, CloseStream> stream_;
 };
 
 // Returns the names in the directory at `path`, sorted. There are none if there

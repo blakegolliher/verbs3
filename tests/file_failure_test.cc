@@ -13,8 +13,10 @@
 #include <climits>
 #include <cstddef>
 #include <ctime>
+#include <new>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "cancel.h"
@@ -201,6 +203,40 @@ TEST(DirectoriesThatCannotBeReadAreNamed) {
   FailFileCalls(FileCall::kOpenAt, EACCES);
   EXPECT_ERROR(NamesIn(directory.path()),
                "cannot read " + directory.path() + ": Permission denied");
+}
+
+// Whoever closes a descriptor for the second time can close a file that
+// somebody else has opened in the meantime.
+TEST(DirectoriesAreClosedExactlyOnce) {
+  // Too long for a std::string without an allocation.
+  const std::string path(100, 'x');
+  const auto open = [](const char* name) {
+    FileDescriptor opened = OpenAt(AT_FDCWD, name, O_RDONLY);
+    EXPECT(opened.is_open());
+    WatchDescriptor(opened.get());
+    return opened;
+  };
+  {
+    DirectoryReader reader(open("/"), path);
+    EXPECT(reader.Next().has_value());
+    EXPECT_EQ(TimesClosed(), 0);
+  }
+  EXPECT_EQ(TimesClosed(), 1);
+
+  EXPECT_ERROR(DirectoryReader(open("/dev/null"), path),
+               "cannot read " + path + ": Not a directory");
+  EXPECT_EQ(TimesClosed(), 1);
+
+  bool has_failed = false;
+  FileDescriptor directory = open("/");
+  try {
+    FailNextAllocation();
+    const DirectoryReader reader(std::move(directory), path);
+  } catch (const std::bad_alloc&) {
+    has_failed = true;
+  }
+  EXPECT(has_failed);
+  EXPECT_EQ(TimesClosed(), 1);
 }
 
 TEST(DownloadsNameTheErrorAndKeepTheOldFile) {

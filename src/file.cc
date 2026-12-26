@@ -46,7 +46,7 @@ void UseDirectIo(const FileDescriptor& file, const std::string& path) {
 
 DirectoryReader::DirectoryReader(FileDescriptor directory,
                                  const std::string& path)
-    : stream_(fdopendir(directory.get())), path_(path) {
+    : path_(path), stream_(fdopendir(directory.get())) {
   if (!stream_) {
     ThrowSystemError(errno, "cannot read " + path_);
   }
