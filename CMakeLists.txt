@@ -48,6 +48,7 @@ add_library(core STATIC
   src/download.cc
   src/engine.cc
   src/file.cc
+  src/file_upload.cc
   src/io_pool.cc
   src/latency_histogram.cc
   src/listing.cc
